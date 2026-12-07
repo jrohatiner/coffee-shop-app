@@ -326,6 +326,13 @@ export default function Inventory() {
       .get('/inventory')
       .then((r) => {
         if (seq !== requestSeqRef.current) return
+        if (!Array.isArray(r?.data)) {
+          productsRef.current = []
+          setProducts([])
+          setLoadError('Invalid inventory response from server')
+          setIsLoading(false)
+          return
+        }
         productsRef.current = r.data
         setProducts(r.data)
         setLoadError(null)

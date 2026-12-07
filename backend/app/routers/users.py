@@ -16,6 +16,7 @@ CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
 
 
 @router.post("/", response_model=schemas.UserOut)
+@router.post("", response_model=schemas.UserOut, include_in_schema=False)
 def create_user(
     user: schemas.UserCreate,
     db: DbSession,
@@ -52,6 +53,7 @@ def create_user(
 
 
 @router.get("/", response_model=list[schemas.UserOut])
+@router.get("", response_model=list[schemas.UserOut], include_in_schema=False)
 def list_users(
     db: DbSession,
     current_user: CurrentUser,

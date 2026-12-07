@@ -5,8 +5,11 @@ import type { AppProps } from 'next/app'
 import Head from 'next/head'
 import { Toaster } from '../components/ui/toaster'
 import Navbar from '../components/Navbar'
+import ErrorBoundary from '../components/ErrorBoundary'
 import { AuthProvider } from '../hooks/useAuth'
 import { useRouter } from 'next/router'
+
+export { ErrorBoundary }
 
 export type PageWithTitle<P = object, IP = P> = NextPage<P, IP> & {
   pageTitle?: string
@@ -31,6 +34,7 @@ export default function App({ Component, pageProps }: AppPropsWithTitle) {
   const hideNav = router.pathname === '/login'
   const pageTitle =
     Component.pageTitle || ROUTE_TITLES[router.pathname] || 'Coffee Shop Admin'
+  const routeResetKey = `${router?.pathname ?? ''}::${router?.asPath ?? ''}`
 
   return (
     <AuthProvider>
@@ -48,7 +52,9 @@ export default function App({ Component, pageProps }: AppPropsWithTitle) {
       )}
       {!hideNav && <Navbar />}
       <main id="main-content" tabIndex={-1} className={hideNav ? '' : 'p-6'}>
-        <Component {...pageProps} />
+        <ErrorBoundary resetKey={routeResetKey}>
+          <Component {...pageProps} />
+        </ErrorBoundary>
       </main>
       <Toaster />
     </AuthProvider>

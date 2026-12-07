@@ -50,16 +50,12 @@ jobs:
             assert.equal(firebaseConfig.hosting?.cleanUrls, true, "hosting.cleanUrls must be true");
 
             const rewrites = firebaseConfig.hosting?.rewrites ?? [];
-            const expectedSources = [
-              "/api/**",
-              "/auth/**",
-              "/dashboard/**",
-              "/orders/**",
-              "/inventory/**",
-              "/reports/**",
-              "/users/**",
-              "/ws/**",
-            ];
+            const expectedSources = ["/api/**", "/ws/**"];
+            assert.deepEqual(
+              rewrites.map((entry) => entry.source),
+              expectedSources,
+              "hosting.rewrites must only include /api/** and /ws/**"
+            );
             for (const source of expectedSources) {
               const rule = rewrites.find((entry) => entry.source === source);
               assert.ok(rule, `Missing rewrite for ${source}`);

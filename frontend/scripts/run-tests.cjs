@@ -36,6 +36,7 @@ Module._resolveFilename = function (request, parent, isMain, options) {
 
 Module._extensions['.ts'] = compileTs
 Module._extensions['.tsx'] = compileTs
+Module._extensions['.css'] = () => {}
 
 const testsDir = path.resolve(__dirname, '..', '__tests__')
 const testFiles = fs
