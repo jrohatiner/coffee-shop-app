@@ -1,19 +1,28 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
-import api from '../lib/api'
-import { clearToasts } from '../components/ui/use-toast'
-import { render, fireClick } from './test-dom'
-
-const routerModule = require('next/router')
-const socketIoModule = require('socket.io-client')
 
 const fakeRouter = {
   pathname: '/dashboard',
   push: () => Promise.resolve(true),
 }
 
+const mockUseRouter = jest.fn(() => fakeRouter)
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn(() => ({
+  on: () => {},
+  disconnect: () => {},
+}))
+jest.mock('socket.io-client', () => ({
+  io: () => mockIo(),
+}))
+
+import api from '../lib/api'
+import { clearToasts } from '../components/ui/use-toast'
+import { render, fireClick } from './test-dom'
 import Dashboard from '../pages/dashboard'
 import Reports from '../pages/reports'
 import Orders from '../pages/orders'
@@ -72,18 +81,14 @@ async function flushPromises() {
 
 describe('Route status live regions and FormErrorBanner alerts', () => {
   const originalApiGet = api.get
-  let originalUseRouter: any
-  let originalSocketIo: any
 
   beforeEach(() => {
     ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
-    originalUseRouter = routerModule.useRouter
-    originalSocketIo = socketIoModule.io
-    routerModule.useRouter = () => fakeRouter
-    socketIoModule.io = () => ({
+    mockUseRouter.mockImplementation(() => fakeRouter)
+    mockIo.mockImplementation(() => ({
       on: () => {},
       disconnect: () => {},
-    })
+    }))
     clearToasts()
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt())
@@ -92,8 +97,7 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
 
   afterEach(() => {
     api.get = originalApiGet
-    routerModule.useRouter = originalUseRouter
-    socketIoModule.io = originalSocketIo
+    jest.clearAllMocks()
     clearToasts()
   })
 

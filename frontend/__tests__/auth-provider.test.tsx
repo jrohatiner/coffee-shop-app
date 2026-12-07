@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React, { Profiler } from 'react'
 import { renderToString } from 'react-dom/server'
 import TestRenderer, { act } from 'react-test-renderer'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
 import Navbar from '../components/Navbar'
 import {
   AuthProvider,
@@ -13,6 +22,7 @@ import {
   useAuth,
 } from '../hooks/useAuth'
 import api from '../lib/api'
+import { ROUTE_TITLES } from '../pages/_app'
 import Dashboard from '../pages/dashboard'
 import Home from '../pages/index'
 import Inventory from '../pages/inventory'
@@ -20,14 +30,6 @@ import Login from '../pages/login'
 import Orders from '../pages/orders'
 import Reports from '../pages/reports'
 import Users from '../pages/users'
-
-const requireModule = createRequire(__filename)
-requireModule.extensions['.css'] = () => {}
-const { ROUTE_TITLES } = requireModule(
-  '../pages/_app'
-) as typeof import('../pages/_app')
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
 
 function makeJwt(
   sub = 'manager@coffee.test',
@@ -87,8 +89,6 @@ async function flushPromises() {
 }
 
 describe('AuthProvider and cached token store', () => {
-  let prevUseRouter: any
-  let prevIo: any
   let prevApiGet: any
   let prevApiPost: any
   let prevLocalStorage: any
@@ -111,8 +111,6 @@ describe('AuthProvider and cached token store', () => {
   beforeEach(() => {
     ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-    prevUseRouter = routerModule.useRouter
-    prevIo = socketIoModule.io
     prevApiGet = api.get
     prevApiPost = api.post
 
@@ -138,14 +136,14 @@ describe('AuthProvider and cached token store', () => {
       },
     }
 
-    routerModule.useRouter = () => currentRouter
-    socketIoModule.io = () => {
+    mockUseRouter.mockImplementation(() => currentRouter)
+    mockIo.mockImplementation(() => {
       socketConnections += 1
       return {
         on: () => {},
         disconnect: () => {},
       }
-    }
+    })
 
     api.get = (async (url: string) => {
       apiGetCalls.push(url)
@@ -172,8 +170,7 @@ describe('AuthProvider and cached token store', () => {
 
   afterEach(() => {
     clearAuthToken()
-    routerModule.useRouter = prevUseRouter
-    socketIoModule.io = prevIo
+    jest.clearAllMocks()
     api.get = prevApiGet
     api.post = prevApiPost
 

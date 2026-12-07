@@ -17,6 +17,30 @@ function createMockJwt(): string {
 const COLLIDING_STATIC_HTML =
   '<!DOCTYPE html><html><head><title>Static Page</title></head><body><main>Static HTML response</main></body></html>'
 
+const API_PREFIXES = [
+  '/auth',
+  '/dashboard',
+  '/orders',
+  '/inventory',
+  '/reports',
+  '/users',
+]
+
+function getApiPath(url: URL): string | null {
+  const { pathname } = url
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 async function authenticateAndMockHtmlPayloads(page: Page) {
   const token = createMockJwt()
   await page.addInitScript((jwt) => {
@@ -27,13 +51,20 @@ async function authenticateAndMockHtmlPayloads(page: Page) {
     await route.abort()
   })
 
-  await page.route('http://localhost:8000/**', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'text/html',
-      body: COLLIDING_STATIC_HTML,
-    })
-  })
+  await page.route(
+    (url) => getApiPath(url) !== null,
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: COLLIDING_STATIC_HTML,
+      })
+    }
+  )
 }
 
 test.describe('HTML gateway payload guards across POS routes', () => {

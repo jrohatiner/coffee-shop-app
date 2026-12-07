@@ -50,6 +50,23 @@ function createMockJwt(): string {
   return `${header}.${payload}.mock-signature`
 }
 
+const API_PREFIXES = ['/orders', '/inventory']
+
+function getApiPath(url: URL): string | null {
+  const { pathname } = url
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 async function setupOrdersPage(
   page: Page,
   initialOrders: MockOrder[] = INITIAL_ORDERS
@@ -66,9 +83,12 @@ async function setupOrdersPage(
   })
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+    (url) => getApiPath(url) === '/inventory',
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -78,9 +98,12 @@ async function setupOrdersPage(
   )
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+    (url) => getApiPath(url) === '/orders',
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
       if (route.request().method() === 'POST') {
         const body = route.request().postDataJSON()
         const created: MockOrder = {
@@ -118,10 +141,12 @@ async function setupOrdersPage(
   )
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' &&
-      /^\/orders\/\d+$/.test(url.pathname),
+    (url) => /^\/orders\/\d+$/.test(getApiPath(url) ?? ''),
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
       const orderId = Number(route.request().url().split('/').pop())
       const found = currentOrders.find((o) => o.id === orderId)
       if (!found) {
@@ -140,21 +165,28 @@ async function setupOrdersPage(
     }
   )
 
-  await page.route('http://localhost:8000/orders/*/cancel', async (route) => {
-    const match = route
-      .request()
-      .url()
-      .match(/\/orders\/(\d+)\/cancel$/)
-    const orderId = match ? Number(match[1]) : -1
-    currentOrders = currentOrders.map((o) =>
-      o.id === orderId ? { ...o, status: 'cancelled' } : o
-    )
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ ok: true }),
-    })
-  })
+  await page.route(
+    (url) => /^\/orders\/\d+\/cancel$/.test(getApiPath(url) ?? ''),
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
+      const match = route
+        .request()
+        .url()
+        .match(/\/orders\/(\d+)\/cancel$/)
+      const orderId = match ? Number(match[1]) : -1
+      currentOrders = currentOrders.map((o) =>
+        o.id === orderId ? { ...o, status: 'cancelled' } : o
+      )
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true }),
+      })
+    }
+  )
 
   await page.goto('/orders')
   await expect(

@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React, { useRef, useState } from 'react'
-import { createRequire } from 'node:module'
+import { act } from 'react-dom/test-utils'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: () => mockIo(),
+}))
+
 import api from '../lib/api'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { useFocusHandoff } from '../hooks/useFocusHandoff'
@@ -9,11 +19,6 @@ import { fireClick, render, TestElement, TestEvent } from './test-dom'
 import Orders from '../pages/orders'
 import Users from '../pages/users'
 import Inventory from '../pages/inventory'
-
-const requireModule = createRequire(__filename)
-const { act } = requireModule('react-dom/test-utils')
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
 
 if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'options')) {
   Object.defineProperty(TestElement.prototype, 'options', {
@@ -261,8 +266,6 @@ describe('useFocusHandoff hook unit behavior', () => {
 })
 
 describe('Page-level focus handoff integration across Orders, Users, and Inventory', () => {
-  const originalUseRouter = routerModule.useRouter
-  const originalIo = socketIoModule.io
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiPut = api.put
@@ -284,14 +287,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     storage.setItem('token', makeValidJwt())
     ;(globalThis as any).localStorage = storage
 
-    routerModule.useRouter = () => fakeRouter
-    socketIoModule.io = () => fakeSocket
+    mockUseRouter.mockImplementation(() => fakeRouter)
+    mockIo.mockImplementation(() => fakeSocket)
   })
 
   afterEach(() => {
     clearToasts()
-    routerModule.useRouter = originalUseRouter
-    socketIoModule.io = originalIo
+    jest.clearAllMocks()
     api.get = originalApiGet
     api.post = originalApiPost
     api.put = originalApiPut

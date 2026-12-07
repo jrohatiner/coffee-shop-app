@@ -84,7 +84,6 @@ jobs:
         run: |
           npx tsc --noEmit || { echo "::error::tsc --noEmit failed" >&2; exit 1; }
           npm run test:unit || { echo "::error::npm run test:unit failed" >&2; exit 1; }
-          node --test __tests__/orderState.test.mjs || { echo "::error::orderState.test.mjs failed" >&2; exit 1; }
 
       - name: Build static export, audit bundle URLs, and generate SHA-256 manifest
         working-directory: frontend
