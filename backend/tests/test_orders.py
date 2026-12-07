@@ -13,30 +13,38 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-_BOOTSTRAP_DB_FD, _BOOTSTRAP_DB_PATH = tempfile.mkstemp(suffix=".db")
-os.close(_BOOTSTRAP_DB_FD)
-_TEST_DB_FD, _TEST_DB_PATH = tempfile.mkstemp(suffix=".db")
-os.close(_TEST_DB_FD)
+from tests.conftest import (  # noqa: E402
+    build_test_engine,
+    get_configured_database_url,
+    reset_test_database,
+)
 
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{_BOOTSTRAP_DB_PATH}")
+_BOOTSTRAP_DB_PATH: str | None = None
+_TEST_DB_PATH: str | None = None
+if get_configured_database_url() is None:
+    _BOOTSTRAP_DB_FD, _BOOTSTRAP_DB_PATH = tempfile.mkstemp(suffix=".db")
+    os.close(_BOOTSTRAP_DB_FD)
+    _TEST_DB_FD, _TEST_DB_PATH = tempfile.mkstemp(suffix=".db")
+    os.close(_TEST_DB_FD)
+    os.environ.setdefault("DATABASE_URL", f"sqlite:///{_BOOTSTRAP_DB_PATH}")
+
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-order-tests")
 
 import pytest  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import TypeAdapter  # noqa: E402
-from sqlalchemy import create_engine, event  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
-test_engine = create_engine(
-    f"sqlite:///{_TEST_DB_PATH}",
-    connect_args={"check_same_thread": False},
+test_engine = build_test_engine(
+    f"sqlite:///{_TEST_DB_PATH}" if _TEST_DB_PATH else "sqlite:///:memory:"
 )
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 from app import auth, models, schemas  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
+from app.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import inventory as inventory_router  # noqa: E402
 from app.routers import orders as orders_router  # noqa: E402
@@ -65,7 +73,7 @@ def cleanup_bootstrap_db():
     yield
     test_engine.dispose()
     for path in (_BOOTSTRAP_DB_PATH, _TEST_DB_PATH):
-        if os.path.exists(path):
+        if path and os.path.exists(path):
             os.remove(path)
 
 
@@ -79,47 +87,46 @@ def override_get_db():
 
 @pytest.fixture()
 def test_context(monkeypatch):
-    engine = create_engine(
+    engine = build_test_engine(
         "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    models.Base.metadata.create_all(bind=engine)
+    reset_test_database(engine)
     LocalSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
     db = LocalSession()
-    staff = models.User(
-        username="staff",
-        hashed_password=auth.get_password_hash("staff123"),
-        is_manager=False,
-    )
-    espresso = models.Product(name="Espresso", price=3.0, stock=100)
-    latte = models.Product(name="Latte", price=4.5, stock=80)
-    db.add_all([staff, espresso, latte])
-    db.commit()
-    db.refresh(staff)
-    db.refresh(espresso)
-    db.refresh(latte)
-
-    def local_override_get_db():
-        s = LocalSession()
-        try:
-            yield s
-        finally:
-            s.close()
-
-    local_app = FastAPI()
-    local_app.include_router(orders_router.router, prefix="/orders")
-    local_app.include_router(inventory_router.router, prefix="/inventory")
-    init_websockets(local_app)
-    local_app.dependency_overrides[get_db] = local_override_get_db
-    local_app.dependency_overrides[auth.get_current_user] = lambda: staff
-
-    emit_mock = AsyncMock()
-    monkeypatch.setattr(sio, "emit", emit_mock)
-
-    test_client = TestClient(local_app)
     try:
+        staff = models.User(
+            username="staff",
+            hashed_password=auth.get_password_hash("staff123"),
+            is_manager=False,
+        )
+        espresso = models.Product(name="Espresso", price=3.0, stock=100)
+        latte = models.Product(name="Latte", price=4.5, stock=80)
+        db.add_all([staff, espresso, latte])
+        db.commit()
+        db.refresh(staff)
+        db.refresh(espresso)
+        db.refresh(latte)
+
+        def local_override_get_db():
+            s = LocalSession()
+            try:
+                yield s
+            finally:
+                s.close()
+
+        local_app = FastAPI()
+        local_app.include_router(orders_router.router, prefix="/orders")
+        local_app.include_router(inventory_router.router, prefix="/inventory")
+        init_websockets(local_app)
+        local_app.dependency_overrides[get_db] = local_override_get_db
+        local_app.dependency_overrides[auth.get_current_user] = lambda: staff
+
+        emit_mock = AsyncMock()
+        monkeypatch.setattr(sio, "emit", emit_mock)
+
+        test_client = TestClient(local_app)
         yield {
             "client": test_client,
             "SessionLocal": LocalSession,
@@ -129,7 +136,9 @@ def test_context(monkeypatch):
         }
     finally:
         db.close()
-        models.Base.metadata.drop_all(bind=engine)
+        if engine.dialect.name != "postgresql":
+            models.Base.metadata.drop_all(bind=engine)
+        engine.dispose()
 
 
 def test_list_orders_returns_lightweight_summaries_only(test_context):
@@ -407,12 +416,12 @@ def setup_db():
     had_prev = get_db in app.dependency_overrides
     prev_override = app.dependency_overrides.get(get_db)
     app.dependency_overrides[get_db] = override_get_db
-    Base.metadata.drop_all(bind=test_engine)
-    Base.metadata.create_all(bind=test_engine)
+    reset_test_database(test_engine)
     try:
         yield
     finally:
-        Base.metadata.drop_all(bind=test_engine)
+        if test_engine.dialect.name != "postgresql":
+            models.Base.metadata.drop_all(bind=test_engine)
         test_engine.dispose()
         if had_prev and prev_override is not None:
             app.dependency_overrides[get_db] = prev_override
@@ -526,8 +535,7 @@ def _assert_order_schema(order_json: dict[str, Any]):
 def test_list_orders_constant_query_count_across_dataset_sizes(auth_headers):
     counts = []
     for n_orders in (50, 200, 500):
-        models.Base.metadata.drop_all(bind=test_engine)
-        models.Base.metadata.create_all(bind=test_engine)
+        reset_test_database(test_engine)
         db = TestingSessionLocal()
         db.add(
             models.User(
@@ -562,8 +570,7 @@ def test_single_order_get_and_put_constant_query_count_across_item_counts(auth_h
     put_counts = []
 
     for k_items in (1, 4, 8):
-        models.Base.metadata.drop_all(bind=test_engine)
-        models.Base.metadata.create_all(bind=test_engine)
+        reset_test_database(test_engine)
         db = TestingSessionLocal()
         user = models.User(
             username="staff",

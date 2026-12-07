@@ -231,9 +231,10 @@ def _cancel_order_sync(
 
         qty_by_product: dict[int, int] = {}
         for it in items:
-            qty_by_product[it.product_id] = (
-                qty_by_product.get(it.product_id, 0) + it.quantity
-            )
+            if it.product_id is not None:
+                qty_by_product[it.product_id] = (
+                    qty_by_product.get(it.product_id, 0) + it.quantity
+                )
         product_ids = sorted(qty_by_product)
 
         if order.status == "cancelled":
@@ -246,7 +247,13 @@ def _cancel_order_sync(
                 ).all()
                 product_map = {prod.id: prod for prod in products}
             for it in items:
-                set_committed_value(it, "product", product_map.get(it.product_id))
+                set_committed_value(
+                    it,
+                    "product",
+                    product_map.get(it.product_id)
+                    if it.product_id is not None
+                    else None,
+                )
             return _serialize_order(order), None, None, False
 
         product_map = {}
@@ -298,7 +305,13 @@ def _cancel_order_sync(
             set_committed_value(order, "status", latest_status)
             set_committed_value(order, "items", items)
             for it in items:
-                set_committed_value(it, "product", refreshed_map.get(it.product_id))
+                set_committed_value(
+                    it,
+                    "product",
+                    refreshed_map.get(it.product_id)
+                    if it.product_id is not None
+                    else None,
+                )
             return _serialize_order(order), None, None, False
 
         existing_restocks = [
@@ -325,7 +338,11 @@ def _cancel_order_sync(
 
         set_committed_value(order, "status", "cancelled")
         for it in items:
-            set_committed_value(it, "product", product_map.get(it.product_id))
+            set_committed_value(
+                it,
+                "product",
+                product_map.get(it.product_id) if it.product_id is not None else None,
+            )
 
         order_out = _serialize_order(order)
         db.commit()
