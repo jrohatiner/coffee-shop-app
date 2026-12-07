@@ -1,14 +1,14 @@
 from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import false
-from sqlalchemy.engine import Row
+from sqlalchemy import case, false, insert, update
+from sqlalchemy.engine import CursorResult, Row
 from sqlalchemy.orm import Query as SAQuery
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app import auth, database, models, schemas
@@ -19,6 +19,7 @@ router = APIRouter()
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+WRITE_BATCH_SIZE = 500
 ALLOWED_ORDER_STATUSES = {s.value for s in schemas.OrderStatus}
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -110,18 +111,18 @@ def _create_order_sync(
             )
             product_map = {prod.id: prod for prod in products}
 
-        requested_quantities: dict[int, int] = {}
+        qty_by_product: dict[int, int] = {}
         for item in order.items:
             prod = product_map.get(item.product_id)
             if not prod:
                 raise HTTPException(400, f"Product {item.product_id} does not exist")
             if item.quantity <= 0:
                 raise HTTPException(400, f"Invalid quantity for product {prod.name}")
-            requested_quantities[item.product_id] = (
-                requested_quantities.get(item.product_id, 0) + item.quantity
+            qty_by_product[item.product_id] = (
+                qty_by_product.get(item.product_id, 0) + item.quantity
             )
 
-        for product_id, total_quantity in requested_quantities.items():
+        for product_id, total_quantity in qty_by_product.items():
             prod = product_map[product_id]
             if prod.stock < total_quantity:
                 raise HTTPException(
@@ -130,29 +131,74 @@ def _create_order_sync(
                     f"Available: {prod.stock}, requested: {total_quantity}",
                 )
 
-        for product_id, total_quantity in requested_quantities.items():
-            product_map[product_id].stock -= total_quantity
+        if qty_by_product:
+            sorted_deductions = [
+                (pid, qty_by_product[pid]) for pid in sorted(qty_by_product)
+            ]
+            for idx in range(0, len(sorted_deductions), WRITE_BATCH_SIZE):
+                chunk = sorted_deductions[idx : idx + WRITE_BATCH_SIZE]
+                chunk_ids = [pid for pid, _ in chunk]
+                stock_decrement = case(
+                    dict(chunk),
+                    value=models.Product.id,
+                    else_=0,
+                )
+                db.execute(
+                    update(models.Product)
+                    .where(models.Product.id.in_(chunk_ids))
+                    .values(stock=models.Product.stock - stock_decrement)
+                    .execution_options(synchronize_session=False)
+                )
+            for product_id, total_quantity in sorted_deductions:
+                prod = product_map[product_id]
+                set_committed_value(prod, "stock", prod.stock - total_quantity)
 
         db_order = models.Order(
             user_id=user_id,
             status=order.status if order.status is not None else "pending",
         )
-        db_order.items = [
-            models.OrderItem(
-                product_id=item.product_id,
-                quantity=item.quantity,
-                product=product_map[item.product_id],
-            )
-            for item in order.items
-        ]
         db.add(db_order)
         db.flush()
 
+        order_items: list[models.OrderItem] = []
+        if order.items:
+            item_rows = [
+                {
+                    "order_id": db_order.id,
+                    "product_id": item.product_id,
+                    "quantity": item.quantity,
+                }
+                for item in order.items
+            ]
+            inserted_ids: list[int] = []
+            for idx in range(0, len(item_rows), WRITE_BATCH_SIZE):
+                item_chunk = item_rows[idx : idx + WRITE_BATCH_SIZE]
+                chunk_inserted_ids = list(
+                    db.scalars(
+                        insert(models.OrderItem)
+                        .values(item_chunk)
+                        .returning(models.OrderItem.id)
+                    )
+                )
+                inserted_ids.extend(chunk_inserted_ids)
+
+            for item, item_id in zip(order.items, inserted_ids, strict=True):
+                db_item = models.OrderItem(
+                    id=item_id,
+                    order_id=db_order.id,
+                    product_id=item.product_id,
+                    quantity=item.quantity,
+                )
+                set_committed_value(db_item, "product", product_map[item.product_id])
+                order_items.append(db_item)
+
+        set_committed_value(db_order, "items", order_items)
         order_out = _serialize_order(db_order)
-        order_summary = _serialize_order_summary(order_out)
-        stock_delta = _serialize_order_stock_delta(order_out)
         db.commit()
-        return order_out, order_summary, stock_delta
+
+    order_summary = _serialize_order_summary(order_out)
+    stock_delta = _serialize_order_stock_delta(order_out)
+    return order_out, order_summary, stock_delta
 
 
 def _cancel_order_sync(
@@ -162,12 +208,7 @@ def _cancel_order_sync(
     request: Request,
 ) -> tuple[schemas.OrderOut, dict[str, Any] | None, dict[str, Any] | None, bool]:
     with database.session_scope(request) as db:
-        order = (
-            db.query(models.Order)
-            .options(selectinload(models.Order.items))
-            .filter(models.Order.id == order_id)
-            .first()
-        )
+        order = db.query(models.Order).filter(models.Order.id == order_id).first()
         if not order:
             raise HTTPException(404, "Order not found")
 
@@ -177,47 +218,126 @@ def _cancel_order_sync(
         if order.status in ("completed", "shipped"):
             raise HTTPException(400, "Cannot cancel order in current status")
 
-        product_ids = sorted({it.product_id for it in order.items})
-        product_map: dict[int, models.Product] = {}
+        items = (
+            db.query(models.OrderItem)
+            .filter(models.OrderItem.order_id == order_id)
+            .order_by(models.OrderItem.id)
+            .all()
+        )
+        set_committed_value(order, "items", items)
+
+        qty_by_product: dict[int, int] = {}
+        for it in items:
+            qty_by_product[it.product_id] = (
+                qty_by_product.get(it.product_id, 0) + it.quantity
+            )
+        product_ids = sorted(qty_by_product)
+
+        if order.status == "cancelled":
+            product_map: dict[int, models.Product] = {}
+            if product_ids:
+                products = (
+                    db.query(models.Product)
+                    .filter(models.Product.id.in_(product_ids))
+                    .order_by(models.Product.id)
+                    .all()
+                )
+                product_map = {prod.id: prod for prod in products}
+            for it in items:
+                set_committed_value(it, "product", product_map.get(it.product_id))
+            return _serialize_order(order), None, None, False
+
+        product_map = {}
         if product_ids:
-            product_query = (
+            products = (
                 db.query(models.Product)
                 .filter(models.Product.id.in_(product_ids))
                 .order_by(models.Product.id)
+                .with_for_update()
+                .all()
             )
-            if order.status != "cancelled":
-                product_query = product_query.with_for_update()
-            products = product_query.all()
             product_map = {prod.id: prod for prod in products}
 
-        for it in order.items:
-            set_committed_value(it, "product", product_map.get(it.product_id))
+        update_result = cast(
+            CursorResult[Any],
+            db.execute(
+                update(models.Order)
+                .where(
+                    models.Order.id == order_id,
+                    models.Order.status.notin_(("completed", "shipped", "cancelled")),
+                )
+                .values(status="cancelled")
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        if (update_result.rowcount or 0) == 0:
+            if order in db:
+                db.expunge(order)
+            for it in items:
+                if it in db:
+                    db.expunge(it)
+            db.rollback()
 
-        if order.status == "cancelled":
+            latest_status = (
+                db.query(models.Order.status)
+                .filter(models.Order.id == order_id)
+                .scalar()
+            )
+            if latest_status is None:
+                raise HTTPException(404, "Order not found")
+            if latest_status in ("completed", "shipped"):
+                raise HTTPException(400, "Cannot cancel order in current status")
+
+            refreshed_map: dict[int, models.Product] = {}
+            if product_ids:
+                refreshed_products = (
+                    db.query(models.Product)
+                    .filter(models.Product.id.in_(product_ids))
+                    .order_by(models.Product.id)
+                    .all()
+                )
+                refreshed_map = {prod.id: prod for prod in refreshed_products}
+            set_committed_value(order, "status", latest_status)
+            set_committed_value(order, "items", items)
+            for it in items:
+                set_committed_value(it, "product", refreshed_map.get(it.product_id))
             return _serialize_order(order), None, None, False
 
-        restock_quantities: dict[int, int] = {}
-        for it in order.items:
-            restock_quantities[it.product_id] = (
-                restock_quantities.get(it.product_id, 0) + it.quantity
-            )
+        existing_restocks = [
+            (pid, qty_by_product[pid]) for pid in product_ids if pid in product_map
+        ]
+        if existing_restocks:
+            for idx in range(0, len(existing_restocks), WRITE_BATCH_SIZE):
+                chunk = existing_restocks[idx : idx + WRITE_BATCH_SIZE]
+                chunk_ids = [pid for pid, _ in chunk]
+                stock_increment = case(
+                    dict(chunk),
+                    value=models.Product.id,
+                    else_=0,
+                )
+                db.execute(
+                    update(models.Product)
+                    .where(models.Product.id.in_(chunk_ids))
+                    .values(stock=models.Product.stock + stock_increment)
+                    .execution_options(synchronize_session=False)
+                )
+            for pid, total_quantity in existing_restocks:
+                prod = product_map[pid]
+                set_committed_value(prod, "stock", prod.stock + total_quantity)
 
-        for product_id, total_quantity in restock_quantities.items():
-            prod = product_map.get(product_id)
-            if prod:
-                prod.stock += total_quantity
-
-        order.status = "cancelled"
-        db.flush()
+        set_committed_value(order, "status", "cancelled")
+        for it in items:
+            set_committed_value(it, "product", product_map.get(it.product_id))
 
         order_out = _serialize_order(order)
-        cancelled_payload = {
-            **_serialize_order_summary(order_out),
-            "order_id": order_out.id,
-        }
-        stock_delta = _serialize_order_stock_delta(order_out)
         db.commit()
-        return order_out, cancelled_payload, stock_delta, True
+
+    cancelled_payload = {
+        **_serialize_order_summary(order_out),
+        "order_id": order_out.id,
+    }
+    stock_delta = _serialize_order_stock_delta(order_out)
+    return order_out, cancelled_payload, stock_delta, True
 
 
 @router.post("/", response_model=schemas.OrderOut)

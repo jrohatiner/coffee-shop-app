@@ -101,26 +101,41 @@ def validate_database_config() -> tuple[str, str | None]:
     return db_url, instance_socket
 
 
+def _normalize_database_url(db_url: str, instance_socket: str | None = None) -> str:
+    if db_url.startswith("postgres://"):
+        db_url = db_url.replace("postgres://", "postgresql+psycopg2://", 1)
+    elif db_url.startswith("postgresql://"):
+        if importlib.util.find_spec("psycopg") is None:
+            db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+
+    # If using Cloud SQL unix socket on Cloud Run (Postgres), rewrite host
+    if instance_socket and db_url.startswith("postgresql"):
+        db_url = db_url.replace("localhost", f"/cloudsql/{instance_socket}")
+    return db_url
+
+
+def _build_engine_kwargs(db_url: str) -> dict[str, Any]:
+    engine_connect_args: dict[str, Any] = {}
+    if db_url.startswith("sqlite"):
+        engine_connect_args = {"check_same_thread": False}
+
+    engine_kwargs: dict[str, Any] = {
+        "pool_pre_ping": True,
+        "connect_args": engine_connect_args,
+    }
+    if db_url.startswith("postgresql+psycopg2"):
+        engine_kwargs["executemany_mode"] = "values_plus_batch"
+    return engine_kwargs
+
+
 DATABASE_URL, INSTANCE_SOCKET = validate_database_config()
+DATABASE_URL = _normalize_database_url(DATABASE_URL, INSTANCE_SOCKET)
 
-if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg2://", 1)
-elif DATABASE_URL.startswith("postgresql://"):
-    if importlib.util.find_spec("psycopg") is None:
-        DATABASE_URL = DATABASE_URL.replace(
-            "postgresql://", "postgresql+psycopg2://", 1
-        )
-
-# If using Cloud SQL unix socket on Cloud Run (Postgres), rewrite host
-if INSTANCE_SOCKET and DATABASE_URL.startswith("postgresql"):
-    DATABASE_URL = DATABASE_URL.replace("localhost", f"/cloudsql/{INSTANCE_SOCKET}")
-
-connect_args: dict[str, Any] = {}
-if DATABASE_URL.startswith("sqlite"):
-    connect_args = {"check_same_thread": False}
+engine_kwargs = _build_engine_kwargs(DATABASE_URL)
+connect_args: dict[str, Any] = engine_kwargs["connect_args"]
 
 # Create the SQLAlchemy engine
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
+engine = create_engine(DATABASE_URL, **engine_kwargs)
 
 # Session factory
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
