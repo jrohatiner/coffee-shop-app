@@ -3,6 +3,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import auth, database, models, schemas
@@ -39,11 +40,9 @@ def _create_inventory_item_sync(
     request: Request,
 ) -> tuple[schemas.ProductOut, dict[str, Any]]:
     with database.session_scope(request) as db:
-        existing = (
-            db.query(models.Product)
-            .filter(models.Product.name == product_in.name)
-            .first()
-        )
+        existing = db.scalars(
+            select(models.Product).where(models.Product.name == product_in.name)
+        ).first()
         if existing:
             raise HTTPException(400, "Product name already exists")
 
@@ -62,9 +61,9 @@ def _update_inventory_sync(
     request: Request,
 ) -> tuple[schemas.ProductOut, dict[str, Any]]:
     with database.session_scope(request) as db:
-        product = (
-            db.query(models.Product).filter(models.Product.id == product_id).first()
-        )
+        product = db.scalars(
+            select(models.Product).where(models.Product.id == product_id)
+        ).first()
         if not product:
             raise HTTPException(404, "Product not found")
 
@@ -84,17 +83,17 @@ def _delete_inventory_item_sync(
     request: Request,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     with database.session_scope(request) as db:
-        product = (
-            db.query(models.Product).filter(models.Product.id == product_id).first()
-        )
+        product = db.scalars(
+            select(models.Product).where(models.Product.id == product_id)
+        ).first()
         if not product:
             raise HTTPException(404, "Product not found")
 
-        in_use = (
-            db.query(models.OrderItem)
-            .filter(models.OrderItem.product_id == product_id)
-            .first()
-        )
+        in_use = db.scalars(
+            select(models.OrderItem)
+            .where(models.OrderItem.product_id == product_id)
+            .limit(1)
+        ).first()
         if in_use:
             raise HTTPException(400, "Cannot delete a product used in existing orders")
 
@@ -106,14 +105,21 @@ def _delete_inventory_item_sync(
 
 
 @router.get("/", response_model=list[schemas.ProductOut])
+@router.get("", response_model=list[schemas.ProductOut], include_in_schema=False)
 def get_inventory(
     db: DbSession,
     current_user: CurrentUser,
 ) -> list[models.Product]:
-    return db.query(models.Product).all()
+    return list(db.scalars(select(models.Product)).all())
 
 
 @router.post("/", response_model=schemas.ProductOut, status_code=201)
+@router.post(
+    "",
+    response_model=schemas.ProductOut,
+    status_code=201,
+    include_in_schema=False,
+)
 async def create_inventory_item(
     product_in: schemas.ProductCreate,
     request: Request,

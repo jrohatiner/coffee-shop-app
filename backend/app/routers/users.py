@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,7 @@ CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
 
 
 @router.post("/", response_model=schemas.UserOut)
+@router.post("", response_model=schemas.UserOut, include_in_schema=False)
 def create_user(
     user: schemas.UserCreate,
     db: DbSession,
@@ -23,7 +25,9 @@ def create_user(
     try:
         if not current_user.is_manager:
             raise HTTPException(403, "Only managers can create users")
-        if db.query(models.User).filter(models.User.username == user.username).first():
+        if db.scalars(
+            select(models.User).where(models.User.username == user.username)
+        ).first():
             raise HTTPException(400, "Username already exists")
     finally:
         db.close()
@@ -49,13 +53,14 @@ def create_user(
 
 
 @router.get("/", response_model=list[schemas.UserOut])
+@router.get("", response_model=list[schemas.UserOut], include_in_schema=False)
 def list_users(
     db: DbSession,
     current_user: CurrentUser,
 ) -> list[models.User]:
     if not current_user.is_manager:
         raise HTTPException(403, "Only managers can view users")
-    return db.query(models.User).all()
+    return list(db.scalars(select(models.User)).all())
 
 
 @router.delete("/{user_id}")
@@ -67,7 +72,7 @@ def delete_user(
     if not current_user.is_manager:
         raise HTTPException(403, "Only managers can delete users")
 
-    u = db.query(models.User).filter(models.User.id == user_id).first()
+    u = db.scalars(select(models.User).where(models.User.id == user_id)).first()
     if not u:
         raise HTTPException(404, "User not found")
 
