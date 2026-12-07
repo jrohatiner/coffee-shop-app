@@ -83,6 +83,7 @@ export const CreateUserForm = memo(function CreateUserForm({
 
     setErrors({})
     try {
+      await api.post('/users/', form)
       const res = await api.post('/users', form)
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
@@ -286,6 +287,7 @@ export default function Users() {
       offset: (page - 1) * pageSize,
     }
     return api
+      .get('/users/')
       .get('/users', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return

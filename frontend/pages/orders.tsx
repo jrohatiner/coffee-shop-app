@@ -314,6 +314,7 @@ export const OrderCreator = memo(function OrderCreator({
         reconciledInPlace =
           (await onSubmitOrder({ status: currentStatus, items })) === true
       } else {
+        await api.post('/orders/', { status, items })
         await api.post('/orders', { status: currentStatus, items })
       }
       setOrderError(null)
@@ -792,7 +793,7 @@ export default function Orders() {
     if (dateFilter) params.date_filter = dateFilter
 
     return api
-      .get('/orders', { params })
+      .get('/orders/', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -849,7 +850,7 @@ export default function Orders() {
     setIsProductsLoading(true)
     setProductsError(null)
     return api
-      .get('/inventory')
+      .get('/inventory/')
       .then((r) => {
         if (seq !== productsSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -1023,7 +1024,7 @@ export default function Orders() {
       }
 
       try {
-        const res = await api.post('/orders', { status, items })
+        const res = await api.post('/orders/', { status, items })
         applyCreatedOrderRef.current(res.data)
         const stockDelta = extractOrderStockDelta(res?.data)
         if (stockDelta) {

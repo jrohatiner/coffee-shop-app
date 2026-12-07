@@ -329,9 +329,9 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       { id: 102, status: 'in_progress', created_at: '2026-11-18T10:05:00Z' },
     ]
     api.get = (async (url: string) => {
-      if (url === '/orders')
+      if (url === '/orders/')
         return { data: ordersData, headers: { 'x-has-more': 'false' } }
-      if (url === '/inventory') return { data: [] satisfies ProductOut[] }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
     api.post = (async (url: string) => {
@@ -379,14 +379,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     ]
 
     api.get = (async (url: string, config?: MockGetConfig) => {
-      if (url === '/orders') {
+      if (url === '/orders/') {
         const status = config?.params?.status
         const filtered = status
           ? serverOrders.filter((o) => o.status === status)
           : serverOrders
         return { data: filtered, headers: { 'x-has-more': 'false' } }
       }
-      if (url === '/inventory') return { data: [] satisfies ProductOut[] }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
 
@@ -455,7 +455,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     let page1HasMore = true
 
     api.get = (async (url: string, config?: MockGetConfig) => {
-      if (url === '/orders') {
+      if (url === '/orders/') {
         const offset = config?.params?.offset ?? 0
         if (offset === 0) {
           return {
@@ -476,7 +476,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
           headers: { 'x-has-more': String(page2HasMore) },
         }
       }
-      if (url === '/inventory') return { data: [] satisfies ProductOut[] }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
 
@@ -584,6 +584,10 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     let deleteGate: ReturnType<typeof createDeferred<void>> | null = null
     let getCalls = 0
 
+    api.get = (async (url: string) => {
+      assert.equal(url, '/users/')
+      if (reloadGate) {
+        await reloadGate.promise
     api.get = (async (url: string, config?: MockGetConfig) => {
       assert.equal(url, '/users')
       getCalls += 1
@@ -678,7 +682,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     let reloadGate: ReturnType<typeof createDeferred<void>> | null = null
 
     api.get = (async (url: string) => {
-      assert.equal(url, '/inventory')
+      assert.equal(url, '/inventory/')
       if (reloadGate) {
         await reloadGate.promise
       }

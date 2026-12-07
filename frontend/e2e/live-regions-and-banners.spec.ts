@@ -197,22 +197,31 @@ test.describe('Unified live-region toasts and async route banners', () => {
   }) => {
     await authenticatePage(page)
 
-    await page.route('http://localhost:8000/inventory', async (route) => {
-      await route.fulfill({
-        status: 500,
-        contentType: 'application/json',
-        body: JSON.stringify({ detail: 'Inventory database unreachable' }),
-      })
-    })
+    await page.route(
+      (url) =>
+        url.origin === 'http://localhost:8000' &&
+        url.pathname === '/inventory/',
+      async (route) => {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Inventory database unreachable' }),
+        })
+      }
+    )
 
-    await page.route('http://localhost:8000/orders*', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'x-has-more': 'false' },
-        body: JSON.stringify([]),
-      })
-    })
+    await page.route(
+      (url) =>
+        url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'x-has-more': 'false' },
+          body: JSON.stringify([]),
+        })
+      }
+    )
 
     await page.goto('/orders')
     await expect(page.locator('main [role="alert"]')).toHaveText(
