@@ -70,10 +70,13 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
 
     return (
       <div
-        className={twMerge(
-          'min-w-0',
-          wrapperClassName || (hideLabel ? '' : 'space-y-1')
-        )}
+        className={
+          wrapperClassName
+            ? twMerge('min-w-0', wrapperClassName)
+            : hideLabel
+              ? 'min-w-0'
+              : 'min-w-0 space-y-1'
+        }
       >
         {label && (
           <label

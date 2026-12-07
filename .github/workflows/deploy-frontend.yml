@@ -29,10 +29,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
           cache: 'npm'
@@ -78,11 +80,12 @@ jobs:
             echo "::error::npm ci failed in frontend/" >&2
             exit 1
           }
+          ./node_modules/.bin/firebase --version
 
       - name: Run TypeScript typecheck and unit tests
         working-directory: frontend
         run: |
-          npx tsc --noEmit || { echo "::error::tsc --noEmit failed" >&2; exit 1; }
+          ./node_modules/.bin/tsc --noEmit || { echo "::error::tsc --noEmit failed" >&2; exit 1; }
           npm run test:unit || { echo "::error::npm run test:unit failed" >&2; exit 1; }
           node --test __tests__/orderState.test.mjs || { echo "::error::orderState.test.mjs failed" >&2; exit 1; }
 
@@ -145,12 +148,24 @@ jobs:
             sha256sum -c manifest.sha256
           )
 
-      - name: Upload static manifest artifact (PR verification)
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
+      - name: Package verified Firebase Hosting bundle
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          rm -rf -- release-assets
+          mkdir -p -- release-assets
+          tar -czf "release-assets/frontend-hosting-bundle-${COMMIT_SHA}.tar.gz" \
+            frontend/firebase.json \
+            frontend/.firebaserc \
+            frontend/out
+          ls -lh -- "release-assets/frontend-hosting-bundle-${COMMIT_SHA}.tar.gz"
+
+      - name: Upload verified Firebase Hosting bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: frontend-static-manifest-${{ github.sha }}
-          path: frontend/out/manifest.sha256
+          name: frontend-hosting-bundle-${{ github.sha }}
+          path: release-assets/frontend-hosting-bundle-${{ github.sha }}.tar.gz
           if-no-files-found: error
 
   deploy:
@@ -192,28 +207,73 @@ jobs:
           fi
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
 
-      - name: Install frontend dependencies
+      - name: Install locked Firebase CLI dependencies
         working-directory: frontend
-        run: npm ci --no-audit --no-fund
-
-      - name: Build static export, audit bundle URLs, and generate SHA-256 manifest
-        working-directory: frontend
-        env:
-          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || secrets.NEXT_PUBLIC_API_URL }}
-          NEXT_PUBLIC_SOCKET_URL: ${{ vars.NEXT_PUBLIC_SOCKET_URL || secrets.NEXT_PUBLIC_SOCKET_URL }}
         run: |
           set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/firebase --version
 
-          npm run build
+      - name: Download verified Firebase Hosting bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: frontend-hosting-bundle-${{ github.sha }}
+          path: release-assets
+
+      - name: Extract and verify Firebase Hosting bundle
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          archive_path="release-assets/frontend-hosting-bundle-${COMMIT_SHA}.tar.gz"
+          if [ ! -f "$archive_path" ]; then
+            echo "::error::Expected verified archive at $archive_path" >&2
+            exit 1
+          fi
+
+          rm -rf -- frontend/out frontend/firebase.json frontend/.firebaserc
+          tar -xzf "$archive_path"
+
+          node -e '
+            const fs = require("node:fs");
+            const assert = require("node:assert/strict");
+
+            const firebaseConfig = JSON.parse(fs.readFileSync("frontend/firebase.json", "utf8"));
+            assert.equal(firebaseConfig.hosting?.public, "out", "hosting.public must be out");
+            assert.equal(firebaseConfig.hosting?.cleanUrls, true, "hosting.cleanUrls must be true");
+
+            const rewrites = firebaseConfig.hosting?.rewrites ?? [];
+            const expectedSources = ["/api/**", "/ws/**"];
+            assert.deepEqual(
+              rewrites.map((entry) => entry.source),
+              expectedSources,
+              "hosting.rewrites must only include /api/** and /ws/**"
+            );
+            for (const source of expectedSources) {
+              const rule = rewrites.find((entry) => entry.source === source);
+              assert.ok(rule, `Missing rewrite for ${source}`);
+              assert.equal(rule.run?.serviceId, "coffee-backend", `Rewrite ${source} must target coffee-backend`);
+              assert.equal(rule.run?.region, "us-central1", `Rewrite ${source} must target us-central1`);
+            }
+
+            const firebasercRaw = fs.readFileSync("frontend/.firebaserc", "utf8");
+            assert.ok(
+              !firebasercRaw.includes("YOUR_FIREBASE_PROJECT_ID"),
+              ".firebaserc must not contain YOUR_FIREBASE_PROJECT_ID placeholder"
+            );
+            JSON.parse(firebasercRaw);
+          '
 
           expected_pages=(
             "index.html"
@@ -226,39 +286,44 @@ jobs:
             "404.html"
           )
           for page in "${expected_pages[@]}"; do
-            if [ ! -f "out/$page" ]; then
-              echo "::error::Missing expected static page out/$page" >&2
+            if [ ! -f "frontend/out/$page" ]; then
+              echo "::error::Missing expected static page frontend/out/$page" >&2
               exit 1
             fi
           done
 
-          if grep -rnF 'http://localhost:8000' out/; then
+          html_count="$(find frontend/out -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')"
+          if [ "$html_count" -ne 8 ]; then
+            echo "::error::Expected 8 HTML files in frontend/out, found $html_count" >&2
+            exit 1
+          fi
+
+          if grep -rnF 'http://localhost:8000' frontend/out/; then
             echo "::error::Found forbidden http://localhost:8000 reference in frontend/out" >&2
             exit 1
           fi
 
           (
-            cd out
-            find . -type f ! -name 'manifest.sha256' -print0 \
-              | LC_ALL=C sort -z \
-              | xargs -0 sha256sum > manifest.sha256
+            cd frontend/out
+            test -f manifest.sha256
             sha256sum -c manifest.sha256
+            expected_list="$(sed -E 's/^[0-9a-f]{64} [ *]//' manifest.sha256 | LC_ALL=C sort)"
+            actual_list="$(find . -type f ! -name 'manifest.sha256' | LC_ALL=C sort)"
+            if [ "$expected_list" != "$actual_list" ]; then
+              echo "::error::Extracted files in frontend/out do not match manifest.sha256 file list." >&2
+              exit 1
+            fi
           )
 
-      - name: Upload static manifest artifact
-        uses: actions/upload-artifact@v4
+      - name: Attest static export bundle and manifest provenance
+        uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018
         with:
-          name: frontend-static-manifest-${{ github.sha }}
-          path: frontend/out/manifest.sha256
-          if-no-files-found: error
-
-      - name: Attest static export manifest provenance
-        uses: actions/attest-build-provenance@v1
-        with:
-          subject-path: frontend/out/manifest.sha256
+          subject-path: |
+            release-assets/frontend-hosting-bundle-${{ github.sha }}.tar.gz
+            frontend/out/manifest.sha256
 
       - name: Authenticate to Google Cloud via Workload Identity Federation
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
@@ -267,4 +332,4 @@ jobs:
         working-directory: frontend
         env:
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || secrets.FIREBASE_PROJECT_ID }}
-        run: npx --yes firebase-tools deploy --only hosting --project "$FIREBASE_PROJECT_ID"
+        run: ./node_modules/.bin/firebase deploy --only hosting --project "$FIREBASE_PROJECT_ID"

@@ -7,6 +7,7 @@ import { Toaster } from '../components/ui/toaster'
 import Navbar from '../components/Navbar'
 import ErrorBoundary from '../components/ErrorBoundary'
 import { AuthProvider, useAuthUser } from '../hooks/useAuth'
+import { SocketProvider } from '../hooks/useSocket'
 import { useRouter } from 'next/router'
 
 export { ErrorBoundary }
@@ -69,7 +70,9 @@ function AppShell({ Component, pageProps }: AppPropsWithTitle) {
 export default function App(props: AppPropsWithTitle) {
   return (
     <AuthProvider>
-      <AppShell {...props} />
+      <SocketProvider>
+        <AppShell {...props} />
+      </SocketProvider>
     </AuthProvider>
   )
 }
