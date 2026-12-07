@@ -55,6 +55,7 @@ let currentAuthUser: {
 jest.mock('../hooks/useAuth', () => ({
   useAuth: () => currentAuthUser,
   useAuthUser: () => currentAuthUser,
+  clearAuthToken: jest.fn(),
 }))
 
 type Listener = (...args: unknown[]) => void
@@ -374,7 +375,7 @@ describe('Staff pages state isolation and row memoization', () => {
       )[0].findAllByType('input')
       expect(updatedFirstRowInputs[2].props.value).toBe('6')
 
-      // Deleting a row invokes DELETE /inventory/:id
+      // Deleting a row opens confirmation dialog and invokes DELETE /inventory/:id after confirm
       const secondRowDelete = findButtonByText(
         findAllMemo(renderer.root, ProductRow)[1],
         'Delete'
@@ -383,7 +384,12 @@ describe('Staff pages state isolation and row memoization', () => {
         data: initialProducts.filter((p) => p.id !== 2),
       })
       await act(async () => {
-        await secondRowDelete.props.onClick()
+        secondRowDelete.props.onClick()
+      })
+      expect(mockApi.delete).not.toHaveBeenCalled()
+      const confirmDeleteBtn = findButtonByText(renderer.root, 'Delete Product')
+      await act(async () => {
+        await confirmDeleteBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.delete).toHaveBeenCalledWith('/inventory/2')
@@ -500,7 +506,14 @@ describe('Staff pages state isolation and row memoization', () => {
         'Delete'
       )
       await act(async () => {
-        await row4Delete.props.onClick()
+        row4Delete.props.onClick()
+      })
+      const confirmRow4Delete = findButtonByText(
+        renderer.root,
+        'Delete Product'
+      )
+      await act(async () => {
+        await confirmRow4Delete.props.onClick()
         await flushPromises()
       })
 
@@ -669,11 +682,19 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(afterSuccessUserInputs[1].props.value).toBe('')
       expect(afterSuccessUserInputs[2].props.checked).toBe(false)
 
-      // Delete user via memoized UserRow callback
+      // Delete user via memoized UserRow callback after confirming modal
       const userRows = findAllMemo(renderer.root, UserRow)
       const secondDeleteBtn = findButtonByText(userRows[1], 'Delete')
       await act(async () => {
-        await secondDeleteBtn.props.onClick()
+        secondDeleteBtn.props.onClick()
+      })
+      expect(mockApi.delete).not.toHaveBeenCalled()
+      const confirmUserDeleteBtn = findButtonByText(
+        renderer.root,
+        'Delete User'
+      )
+      await act(async () => {
+        await confirmUserDeleteBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.delete).toHaveBeenCalledWith('/users/2')
@@ -1074,13 +1095,18 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(buttonRenderSpy).toHaveBeenCalledTimes(0)
       expect(findAllMemo(renderer.root, OrderCreator)).toHaveLength(1)
 
-      // Cancel action on active order still works via memoized callback
+      // Cancel action on active order opens confirmation modal and executes after confirm
       const cancelButtons = renderer.root
         .findAllByType('button')
         .filter((b) => getVisibleButtonText(b) === 'Cancel')
       expect(cancelButtons).toHaveLength(2) // pending + in_progress (completed has no Cancel button)
       await act(async () => {
-        await cancelButtons[0].props.onClick()
+        cancelButtons[0].props.onClick()
+      })
+      expect(mockApi.post).not.toHaveBeenCalledWith('/orders/101/cancel')
+      const confirmCancelBtn = findButtonByText(renderer.root, 'Cancel Order')
+      await act(async () => {
+        await confirmCancelBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.post).toHaveBeenCalledWith('/orders/101/cancel')
@@ -1271,7 +1297,14 @@ describe('Staff pages state isolation and row memoization', () => {
         .findAllByType('button')
         .filter((b) => getVisibleButtonText(b) === 'Cancel')
       await act(async () => {
-        await cancelButtons[0].props.onClick()
+        cancelButtons[0].props.onClick()
+      })
+      const confirmCancelOrderBtn = findButtonByText(
+        renderer.root,
+        'Cancel Order'
+      )
+      await act(async () => {
+        await confirmCancelOrderBtn.props.onClick()
         await flushPromises()
       })
 

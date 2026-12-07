@@ -13,6 +13,7 @@ jest.mock('socket.io-client', () => ({
 }))
 
 import api, { SOCKET_ID_HEADER } from '../lib/api'
+import { clearAuthToken, setAuthToken } from '../hooks/useAuth'
 import { getActiveSocketId } from '../hooks/useSocket'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import Orders from '../pages/orders'
@@ -230,10 +231,15 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
       await flushPromises()
     })
 
+    const expectedToken = (
+      (globalThis as Record<string, unknown>).localStorage as {
+        getItem: (k: string) => string | null
+      }
+    ).getItem('token')
     assert.equal(ioCalls.length, 1)
     assert.deepEqual(ioCalls[0].options, {
       path: '/ws/socket.io',
-      auth: { view: 'orders' },
+      auth: { token: expectedToken, view: 'orders' },
       query: { view: 'orders' },
     })
     assert.equal(getActiveSocketId(), 'sid-orders-live-1')
@@ -311,10 +317,15 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
       await flushPromises()
     })
 
+    const expectedToken = (
+      (globalThis as Record<string, unknown>).localStorage as {
+        getItem: (k: string) => string | null
+      }
+    ).getItem('token')
     assert.equal(ioCalls.length, 1)
     assert.deepEqual(ioCalls[0].options, {
       path: '/ws/socket.io',
-      auth: { view: 'inventory' },
+      auth: { token: expectedToken, view: 'inventory' },
       query: { view: 'inventory' },
     })
     assert.equal('transports' in ioCalls[0].options, false)
@@ -324,5 +335,68 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
       renderer.unmount()
     })
     assert.equal(getActiveSocketId(), null)
+  })
+
+  it('skips socket connection when token is missing or expired and reconnects/disconnects when token changes or clears', async () => {
+    api.defaults.adapter = async (config) => ({
+      data: [],
+      status: 200,
+      statusText: 'OK',
+      headers: { 'x-has-more': 'false' },
+      config,
+    })
+
+    // Missing token -> zero socket connections
+    clearAuthToken()
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Orders />)
+      await flushPromises()
+    })
+    assert.equal(ioCalls.length, 0)
+
+    // Setting a valid token connects immediately with the bearer token in auth
+    const firstToken = makeValidJwt('alice@coffee.test')
+    nextConnectedState = { connected: true, id: 'sid-alice-1' }
+    await act(async () => {
+      setAuthToken(firstToken)
+      await flushPromises()
+    })
+    assert.equal(ioCalls.length, 1)
+    assert.deepEqual(ioCalls[0].options, {
+      path: '/ws/socket.io',
+      auth: { token: firstToken, view: 'orders' },
+      query: { view: 'orders' },
+    })
+    assert.equal(createdSockets[0].connected, true)
+
+    // Switching token disconnects the previous socket and reconnects with the new token
+    const secondToken = makeValidJwt('bob@coffee.test')
+    nextConnectedState = { connected: true, id: 'sid-bob-2' }
+    await act(async () => {
+      setAuthToken(secondToken)
+      await flushPromises()
+    })
+    assert.equal(createdSockets[0].connected, false)
+    assert.equal(ioCalls.length, 2)
+    assert.deepEqual(ioCalls[1].options, {
+      path: '/ws/socket.io',
+      auth: { token: secondToken, view: 'orders' },
+      query: { view: 'orders' },
+    })
+    assert.equal(createdSockets[1].connected, true)
+
+    // Clearing token disconnects active socket without reconnecting
+    await act(async () => {
+      clearAuthToken()
+      await flushPromises()
+    })
+    assert.equal(createdSockets[1].connected, false)
+    assert.equal(ioCalls.length, 2)
+    assert.equal(getActiveSocketId(), null)
+
+    await act(async () => {
+      renderer.unmount()
+    })
   })
 })

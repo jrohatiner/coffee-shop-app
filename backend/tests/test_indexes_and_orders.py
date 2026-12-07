@@ -1,13 +1,28 @@
 import os
+import sys
 import tempfile
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from tests.conftest import (  # noqa: E402
+    build_test_engine,
+    get_configured_database_url,
+    reset_test_database,
+)
+
 # Point app.database at an isolated temp SQLite database during standalone import
-_IMPORT_DB = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-_IMPORT_DB.close()
+_IMPORT_DB_NAME: str | None = None
+if get_configured_database_url() is None:
+    _IMPORT_DB = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    _IMPORT_DB.close()
+    _IMPORT_DB_NAME = _IMPORT_DB.name
+    os.environ.setdefault("DATABASE_URL", f"sqlite:///{_IMPORT_DB_NAME}")
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-auth-tests")
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{_IMPORT_DB.name}")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -25,37 +40,58 @@ from sqlalchemy import (  # noqa: E402
     text,
 )
 from sqlalchemy.dialects import postgresql, sqlite  # noqa: E402
+from sqlalchemy.engine import Engine  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.schema import CreateIndex  # noqa: E402
 
 from app import auth, models  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
+from app.database import Base, enable_sqlite_foreign_keys, get_db  # noqa: E402
 from app.main import app, ensure_indexes  # noqa: E402
 
 
 def teardown_module(module):
-    if os.path.exists(_IMPORT_DB.name):
-        os.unlink(_IMPORT_DB.name)
+    if _IMPORT_DB_NAME and os.path.exists(_IMPORT_DB_NAME):
+        os.unlink(_IMPORT_DB_NAME)
+
+
+@pytest.fixture()
+def sqlite_engine_factory(tmp_path):
+    created_engines: list[Engine] = []
+
+    def _create(filename: str) -> Engine:
+        db_file = tmp_path / filename
+        eng = enable_sqlite_foreign_keys(
+            create_engine(
+                f"sqlite:///{db_file}",
+                connect_args={"check_same_thread": False},
+            )
+        )
+        created_engines.append(eng)
+        return eng
+
+    try:
+        yield _create
+    finally:
+        for eng in created_engines:
+            eng.dispose()
+
+
+@pytest.fixture()
+def sqlite_db_env(sqlite_engine_factory):
+    engine = sqlite_engine_factory("isolated_sqlite_plan.db")
+    with engine.begin() as conn:
+        Base.metadata.create_all(bind=conn)
+        ensure_indexes(bind_engine=conn)
+    SqliteSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    yield engine, SqliteSessionLocal
 
 
 @pytest.fixture()
 def db_env(tmp_path):
     db_file = tmp_path / "test_coffee_shop.db"
-    engine = create_engine(
-        f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False},
-    )
-
-    @event.listens_for(engine, "connect")
-    def _enable_sqlite_fks(dbapi_conn, _record):
-        cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    with engine.begin() as conn:
-        Base.metadata.create_all(bind=conn)
-        ensure_indexes(bind_engine=conn)
+    engine = build_test_engine(f"sqlite:///{db_file}")
+    reset_test_database(engine)
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
     def override_get_db():
@@ -133,12 +169,8 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     assert ("report_type", "created_at") in report_index_cols
 
 
-def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
-    legacy_db = tmp_path / "legacy.db"
-    legacy_engine = create_engine(
-        f"sqlite:///{legacy_db}",
-        connect_args={"check_same_thread": False},
-    )
+def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_factory):
+    legacy_engine = sqlite_engine_factory("legacy.db")
 
     # Simulate an existing deployment created before secondary indexes existed
     with legacy_engine.begin() as conn:
@@ -289,13 +321,9 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
 
 
 def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflection(
-    tmp_path,
+    sqlite_engine_factory,
 ):
-    db_path = tmp_path / "warm_startup.db"
-    warm_engine = create_engine(
-        f"sqlite:///{db_path}",
-        connect_args={"check_same_thread": False},
-    )
+    warm_engine = sqlite_engine_factory("warm_startup.db")
     with warm_engine.begin() as conn:
         Base.metadata.create_all(bind=conn)
         ensure_indexes(bind_engine=conn)
@@ -331,12 +359,10 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
     warm_engine.dispose()
 
 
-def test_ensure_indexes_handles_missing_tables_unnamed_and_duplicate_indexes(tmp_path):
-    empty_db = tmp_path / "empty.db"
-    empty_engine = create_engine(
-        f"sqlite:///{empty_db}",
-        connect_args={"check_same_thread": False},
-    )
+def test_ensure_indexes_handles_missing_tables_unnamed_and_duplicate_indexes(
+    sqlite_engine_factory,
+):
+    empty_engine = sqlite_engine_factory("empty.db")
 
     checkouts = []
     statements = []
@@ -490,8 +516,8 @@ def test_orders_date_filter_utc_boundaries_and_combined_status(db_env):
     assert resp_invalid.status_code == 422
 
 
-def test_explain_query_plan_uses_indexes_across_all_five_routers(db_env):
-    engine, SessionLocal, _ = db_env
+def test_explain_query_plan_uses_indexes_across_all_five_routers(sqlite_db_env):
+    engine, SessionLocal = sqlite_db_env
     db = SessionLocal()
     try:
         target_day = date(2026, 11, 18)
@@ -843,13 +869,16 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
     assert del_unused.status_code == 200
     assert del_unused.json() == {"detail": "Product deleted"}
 
-    # Users allows deleting staff with no orders, enforces FK when orders reference user
+    # Users allows deleting staff with no orders, returns 400 when orders exist
     del_staff_ok = client.delete(f"/users/{staff_unused_id}", headers=headers)
     assert del_staff_ok.status_code == 200
     assert del_staff_ok.json() == {"detail": "User deleted"}
 
-    with pytest.raises(IntegrityError):
-        client.delete(f"/users/{staff_with_orders_id}", headers=headers)
+    del_staff_with_orders = client.delete(
+        f"/users/{staff_with_orders_id}", headers=headers
+    )
+    assert del_staff_with_orders.status_code == 400
+    assert "existing orders" in del_staff_with_orders.json()["detail"]
 
     # Non-manager staff can GET /inventory/ but gets 403 on manager routes/mutations
     staff_headers = _auth_headers("busy_staff")
@@ -897,8 +926,11 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
     assert del_user_resp.status_code == 403
 
 
-def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
-    engine, SessionLocal, client = db_env
+def test_reports_pagination_ordering_has_more_and_exact_multiples(
+    db_env, sqlite_db_env
+):
+    _, SessionLocal, client = db_env
+    sqlite_engine, _ = sqlite_db_env
     db = SessionLocal()
     try:
         mgr = models.User(
@@ -967,8 +999,8 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
         db.commit()
 
         # Verify EXPLAIN QUERY PLAN for paginated non-zero offset report queries
-        # across report types
-        with engine.connect() as conn:
+        # across report types using isolated SQLite fixture
+        with sqlite_engine.connect() as conn:
             for rtype in ("daily", "weekly", "monthly"):
                 q = (
                     db.query(models.SalesReport)
@@ -1075,3 +1107,93 @@ def test_reports_pagination_bounds_return_422(db_env):
                 f"Expected 422 for /reports/{rtype}?{invalid_query}, "
                 f"got {resp.status_code}"
             )
+
+
+def test_sqlite_foreign_keys_enabled_on_every_checkout_and_order_item_fk_enforced(
+    db_env, tmp_path
+):
+    import subprocess
+
+    # 1. Verify default SQLite fallback in app.database enables PRAGMA foreign_keys=ON
+    #    on initial connect AND re-enables it on every subsequent pool checkout.
+    env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
+    env["JWT_SECRET"] = "super-secret-test-key-for-fk-checkout"
+    env["PYTHONPATH"] = str(BACKEND_DIR)
+    check_script = (
+        "from sqlalchemy import text\n"
+        "from app import database\n"
+        "assert database.engine.dialect.name == 'sqlite'\n"
+        "with database.engine.connect() as conn:\n"
+        "    assert conn.execute(text('PRAGMA foreign_keys')).scalar() == 1\n"
+        "    conn.execute(text('PRAGMA foreign_keys=OFF'))\n"
+        "    assert conn.execute(text('PRAGMA foreign_keys')).scalar() == 0\n"
+        "with database.engine.connect() as conn2:\n"
+        "    assert conn2.execute(text('PRAGMA foreign_keys')).scalar() == 1\n"
+        "database.engine.dispose()\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", check_script],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Subprocess failed: {proc.stderr}"
+
+    # 2. Verify OrderItem.product_id foreign-key constraint on active test engine
+    #    (PostgreSQL 15 when DATABASE_URL is set, SQLite with FK=ON when unset).
+    engine, SessionLocal, client = db_env
+    if engine.dialect.name == "sqlite":
+        with engine.connect() as conn:
+            assert conn.execute(text("PRAGMA foreign_keys")).scalar() == 1
+
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="fk_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="FK Roast", price=4.5, stock=10)
+        db.add_all([mgr, prod])
+        db.commit()
+        db.refresh(mgr)
+        db.refresh(prod)
+
+        order = models.Order(user_id=mgr.id, status="pending")
+        db.add(order)
+        db.commit()
+        db.refresh(order)
+
+        # Invalid product_id violates foreign key constraint on both Postgres & SQLite
+        db.add(models.OrderItem(order_id=order.id, product_id=999999, quantity=1))
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+
+        valid_item = models.OrderItem(order_id=order.id, product_id=prod.id, quantity=2)
+        db.add(valid_item)
+        db.commit()
+        item_id = valid_item.id
+        prod_id = prod.id
+    finally:
+        db.close()
+
+    # REST DELETE /inventory/{id} still guards referenced products with HTTP 400
+    headers = _auth_headers("fk_mgr")
+    del_resp = client.delete(f"/inventory/{prod_id}", headers=headers)
+    assert del_resp.status_code == 400
+    assert "existing orders" in del_resp.json()["detail"]
+
+    # Direct SQL Product deletion honors ON DELETE SET NULL on order_items.product_id
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM products WHERE id = :pid"), {"pid": prod_id})
+
+    db = SessionLocal()
+    try:
+        refreshed_item = db.get(models.OrderItem, item_id)
+        assert refreshed_item is not None
+        assert refreshed_item.product_id is None
+    finally:
+        db.close()

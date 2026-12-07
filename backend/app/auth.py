@@ -362,6 +362,43 @@ def create_access_token(
     return encoded_jwt
 
 
+def get_user_from_token(
+    token: str,
+    request: Request | None = None,
+    *,
+    app: Any = None,
+) -> models.User | None:
+    if not token or not token.strip():
+        return None
+    raw_token = token.strip()
+    if raw_token.lower().startswith("bearer "):
+        raw_token = raw_token[7:].strip()
+    if not raw_token:
+        return None
+    try:
+        payload = jwt.decode(raw_token, get_jwt_secret(), algorithms=[ALGORITHM])
+        username = payload.get("sub")
+        if not isinstance(username, str) or not username:
+            return None
+    except JWTError:
+        return None
+
+    with database.session_scope(request, app=app) as db:
+        user = db.scalars(
+            select(models.User).where(models.User.username == username)
+        ).first()
+        if user is None:
+            return None
+        _ = (user.id, user.username, user.hashed_password, user.is_manager)
+        db.expunge(user)
+        return user
+
+
+def get_current_user(
+    request: Request,
+    token: Annotated[str, Depends(oauth2_scheme)],
+) -> models.User:
+    credentials_exception = HTTPException(
 AsyncAuthContext = models.User | schemas.TokenData
 
 

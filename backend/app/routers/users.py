@@ -162,6 +162,30 @@ def delete_user(
     if not u:
         raise HTTPException(404, "User not found")
 
-    db.delete(u)
-    db.commit()
+    if u.id == current_user.id:
+        raise HTTPException(400, "Cannot delete your own account")
+
+    if u.is_manager:
+        other_manager = db.scalars(
+            select(models.User.id)
+            .where(models.User.is_manager.is_(True), models.User.id != u.id)
+            .limit(1)
+        ).first()
+        if other_manager is None:
+            raise HTTPException(400, "Cannot delete the last remaining manager account")
+
+    has_orders = db.scalars(
+        select(models.Order.id).where(models.Order.user_id == user_id).limit(1)
+    ).first()
+    if has_orders is not None:
+        raise HTTPException(400, "Cannot delete a user who owns existing orders")
+
+    try:
+        db.delete(u)
+        db.commit()
+    except IntegrityError as err:
+        db.rollback()
+        raise HTTPException(
+            400, "Cannot delete a user who owns existing orders"
+        ) from err
     return {"detail": "User deleted"}

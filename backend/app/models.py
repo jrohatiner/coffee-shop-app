@@ -94,8 +94,11 @@ class OrderItem(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     order_id: Mapped[int] = mapped_column(Integer, ForeignKey("orders.id"), index=True)
-    product_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("products.id"), index=True
+    product_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("products.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
     )
     quantity: Mapped[int] = mapped_column(Integer)
     order: Mapped[Order] = relationship("Order", back_populates="items")
