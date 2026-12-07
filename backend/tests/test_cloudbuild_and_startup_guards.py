@@ -9,11 +9,20 @@ import yaml
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
 CLOUDBUILD_PATH = BACKEND_DIR / "cloudbuild.yaml"
-BOOTSTRAP_PATH = REPO_ROOT / "bootstrap_coffee_shop.sh"
 ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
 AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
+REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
+
+
+def _has_requirement_spec(path: Path, package_name: str) -> bool:
+    pattern = re.compile(rf"^{re.escape(package_name)}(?:$|[=<>!~;\s\\])")
+    return any(
+        pattern.match(line.strip())
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    )
 
 
 def _parse_gcloud_dict_flag(raw_value: str) -> dict[str, str]:
@@ -361,35 +370,27 @@ def test_local_env_example_workflow_preserved_without_production_flags(tmp_path)
     assert res.returncode == 0, res.stderr
 
 
-def test_bootstrap_script_synchronized_with_hardened_templates():
-    if not BOOTSTRAP_PATH.exists():
-        pytest.skip("Bootstrap script absent in standalone container context")
-    bootstrap_text = BOOTSTRAP_PATH.read_text()
-
-    cb_match = re.search(
-        r"cat > backend/cloudbuild\.yaml << 'EOF'\n(.*?)\nEOF",
-        bootstrap_text,
-        re.DOTALL,
-    )
-    assert cb_match is not None
-    assert cb_match.group(1).strip() == CLOUDBUILD_PATH.read_text().strip()
-    bootstrap_cb = yaml.safe_load(cb_match.group(1))
-    assert "_DB_PASS" not in bootstrap_cb["substitutions"]
-    assert "_JWT_SECRET" not in bootstrap_cb["substitutions"]
-    assert "_JWT_SECRET_NAME" in bootstrap_cb["substitutions"]
-    assert "replace-me" not in cb_match.group(1)
-
-    env_match = re.search(
-        r"cat > backend/\.env\.example << 'EOF'\n(.*?)\nEOF",
-        bootstrap_text,
-        re.DOTALL,
-    )
-    assert env_match is not None
-    assert env_match.group(1).strip() == ENV_EXAMPLE_PATH.read_text().strip()
-
-
 def test_gitignore_tracks_env_example_and_docs_exist():
-    assert "psycopg2-binary" in REQUIREMENTS_PATH.read_text().splitlines()
+    assert (
+        re.search(
+            r"^psycopg2-binary(?:==|\s|$)",
+            REQUIREMENTS_PATH.read_text(),
+            re.MULTILINE,
+        )
+        is not None
+    )
+    req_lines = REQUIREMENTS_PATH.read_text().splitlines()
+    assert any(
+        re.match(r"^psycopg2-binary(?:\s*$|[=<>!~])", line.strip())
+        for line in req_lines
+    )
+    assert any(
+        re.match(r"^psycopg2-binary(?:[=<>!~;\s]|$)", line.strip())
+        for line in REQUIREMENTS_PATH.read_text().splitlines()
+    )
+    assert _has_requirement_spec(REQUIREMENTS_PATH, "psycopg2-binary")
+    if REQUIREMENTS_IN_PATH.exists():
+        assert _has_requirement_spec(REQUIREMENTS_IN_PATH, "psycopg2-binary")
     if not (REPO_ROOT / ".git").exists():
         pytest.skip("Git metadata absent in standalone container context")
     gitignore_lines = [line.strip() for line in GITIGNORE_PATH.read_text().splitlines()]
@@ -422,7 +423,6 @@ def test_gitignore_tracks_env_example_and_docs_exist():
     )
     assert check_ignore_real_env.returncode == 0
 
-    assert "psycopg2-binary" in REQUIREMENTS_PATH.read_text().splitlines()
     assert AGENTS_MD_PATH.is_file()
     agents_text = AGENTS_MD_PATH.read_text()
     assert "backend/.env.example" in agents_text

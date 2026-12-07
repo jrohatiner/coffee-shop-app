@@ -7,6 +7,7 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { useSocket } from '../hooks/useSocket'
+import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import type { Socket } from 'socket.io-client'
 import {
   hasDeleteDetail,
@@ -32,6 +33,7 @@ export const CreateProductForm = memo(function CreateProductForm({
     stock: number
   }) => Promise<void>
 }) {
+  const createErrorId = useId()
   const [newItem, setNewItem] = useState<{
     name: string
     price: string
@@ -41,12 +43,17 @@ export const CreateProductForm = memo(function CreateProductForm({
     price: '',
     stock: '',
   })
+  const [nameError, setNameError] = useState<string | undefined>(undefined)
+  const [createError, setCreateError] = useState<string | null>(null)
 
   const create = async () => {
+    setCreateError(null)
     if (!newItem.name.trim()) {
+      setNameError('Product name is required.')
       toast({ title: 'Name required', variant: 'destructive' })
       return
     }
+    setNameError(undefined)
     const parsedPrice =
       newItem.price.trim() === '' ? 0 : parseFloat(newItem.price)
     const parsedStock =
@@ -66,9 +73,11 @@ export const CreateProductForm = memo(function CreateProductForm({
       toast({ title: 'Product created', description: newItem.name })
       setNewItem({ name: '', price: '', stock: '' })
     } catch (e: unknown) {
+      const detail = getApiErrorDetail(e, 'Failed to create')
+      setCreateError(detail)
       toast({
         title: 'Error',
-        description: getApiErrorDetail(e, 'Failed to create'),
+        description: detail,
         variant: 'destructive',
       })
     }
@@ -82,12 +91,16 @@ export const CreateProductForm = memo(function CreateProductForm({
           label="Name"
           placeholder="e.g. Flat White"
           value={newItem.name}
-          onChange={(e) =>
-            setNewItem((prev) => ({
-              ...prev,
-              name: (e.target as HTMLInputElement).value,
-            }))
-          }
+          error={nameError}
+          aria-invalid={Boolean(nameError || createError) || undefined}
+          aria-describedby={createError ? createErrorId : undefined}
+          onChange={(e) => {
+            const val = (e.target as HTMLInputElement).value
+            setNewItem((prev) => ({ ...prev, name: val }))
+            if (val.trim()) {
+              setNameError((prev) => (prev ? undefined : prev))
+            }
+          }}
         />
         <Input
           label="Price"
@@ -116,6 +129,7 @@ export const CreateProductForm = memo(function CreateProductForm({
             }))
           }
         />
+        <FormErrorBanner id={createErrorId} message={createError} />
         <Button onClick={create}>Add Product</Button>
       </div>
     </section>
@@ -126,10 +140,12 @@ export const ProductRow = memo(function ProductRow({
   product,
   onSave,
   onDelete,
+  onRegisterDeleteButton,
 }: {
   product: Product
   onSave: (p: Product) => void
   onDelete: (id: number) => void
+  onRegisterDeleteButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
   const baseId = useId()
   const legendId = `${baseId}-legend`
@@ -142,6 +158,7 @@ export const ProductRow = memo(function ProductRow({
     price: String(product.price),
     stock: String(product.stock),
   })
+  const [nameError, setNameError] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     setDraft({
@@ -149,9 +166,16 @@ export const ProductRow = memo(function ProductRow({
       price: String(product.price),
       stock: String(product.stock),
     })
+    setNameError((prev) => (prev ? undefined : prev))
   }, [product.name, product.price, product.stock])
 
   const handleSave = () => {
+    if (!draft.name.trim()) {
+      setNameError('Product name is required.')
+      toast({ title: 'Name required', variant: 'destructive' })
+      return
+    }
+    setNameError((prev) => (prev ? undefined : prev))
     const parsedPrice = draft.price.trim() === '' ? 0 : parseFloat(draft.price)
     const parsedStock =
       draft.stock.trim() === '' ? 0 : parseInt(draft.stock, 10)
@@ -162,6 +186,13 @@ export const ProductRow = memo(function ProductRow({
       stock: Number.isNaN(parsedStock) ? 0 : parsedStock,
     })
   }
+
+  const setDeleteButtonRef = useCallback(
+    (el: HTMLButtonElement | null) => {
+      onRegisterDeleteButton?.(product.id, el)
+    },
+    [onRegisterDeleteButton, product.id]
+  )
 
   const productLabel = product.name.trim() || `Product #${product.id}`
 
@@ -176,12 +207,14 @@ export const ProductRow = memo(function ProductRow({
           labelId={nameLabelId}
           aria-labelledby={`${legendId} ${nameLabelId}`}
           value={draft.name}
-          onChange={(e) =>
-            setDraft((prev) => ({
-              ...prev,
-              name: (e.target as HTMLInputElement).value,
-            }))
-          }
+          error={nameError}
+          onChange={(e) => {
+            const val = (e.target as HTMLInputElement).value
+            setDraft((prev) => ({ ...prev, name: val }))
+            if (val.trim()) {
+              setNameError((prev) => (prev ? undefined : prev))
+            }
+          }}
         />
         <Input
           label="Price"
@@ -216,6 +249,7 @@ export const ProductRow = memo(function ProductRow({
           Save
         </Button>
         <Button
+          ref={setDeleteButtonRef}
           type="button"
           contextLabel={productLabel}
           onClick={() => onDelete(product.id)}
@@ -251,7 +285,55 @@ export default function Inventory() {
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const requestSeqRef = useRef(0)
+  const productsRef = useRef<Product[]>(products)
+  productsRef.current = products
+  const productsHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const deleteButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  const activeDeleteHandoffIdsRef = useRef<Set<number>>(new Set())
   const pendingLocalStockRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const { prepareFocusHandoff } = useFocusHandoff()
+
+  const registerDeleteButton = useCallback(
+    (id: number, el: HTMLButtonElement | null) => {
+      if (el) {
+        deleteButtonRefs.current.set(id, el)
+      } else {
+        deleteButtonRefs.current.delete(id)
+      }
+    },
+    []
+  )
+
+  const buildDeleteFocusTargets = useCallback(
+    (deletedId: number, snapshot: Product[]) => {
+      const deletedIdx = snapshot.findIndex((p) => p.id === deletedId)
+      const nextNeighborId =
+        deletedIdx >= 0 ? snapshot[deletedIdx + 1]?.id : undefined
+      const prevNeighborId =
+        deletedIdx > 0 ? snapshot[deletedIdx - 1]?.id : undefined
+
+      return () => {
+        const currentProducts = productsRef.current
+        const candidates: (HTMLElement | string | null | undefined)[] = []
+        if (nextNeighborId !== undefined) {
+          candidates.push(deleteButtonRefs.current.get(nextNeighborId))
+        }
+        if (deletedIdx >= 0 && currentProducts.length > 0) {
+          const adjacentProduct =
+            currentProducts[Math.min(deletedIdx, currentProducts.length - 1)]
+          if (adjacentProduct) {
+            candidates.push(deleteButtonRefs.current.get(adjacentProduct.id))
+          }
+        }
+        if (prevNeighborId !== undefined) {
+          candidates.push(deleteButtonRefs.current.get(prevNeighborId))
+        }
+        candidates.push(productsHeadingRef.current, '#products-heading')
+        return candidates
+      }
+    },
+    []
+  )
 
   const load = useCallback(() => {
     const seq = ++requestSeqRef.current
@@ -261,6 +343,7 @@ export default function Inventory() {
       .get('/inventory')
       .then((r) => {
         if (seq !== requestSeqRef.current) return
+        productsRef.current = r.data
         setProducts(r.data)
         setLoadError(null)
         setIsLoading(false)
@@ -269,6 +352,7 @@ export default function Inventory() {
         if (seq !== requestSeqRef.current) return
         const fallback = 'Failed to load inventory'
         const detail = getApiErrorDetail(err, fallback)
+        productsRef.current = []
         setProducts([])
         setLoadError(detail.trim() || fallback)
         setIsLoading(false)
@@ -280,7 +364,9 @@ export default function Inventory() {
   }, [username, load])
 
   useEffect(() => {
+    const activeDeletes = activeDeleteHandoffIdsRef.current
     return () => {
+      activeDeletes.clear()
       pendingLocalStockRef.current.forEach((t) => clearTimeout(t))
       pendingLocalStockRef.current = []
     }
@@ -312,6 +398,28 @@ export default function Inventory() {
     []
   )
 
+  const applyProductsDeltaWithHandoff = useCallback(
+    (delta: { updated: ProductItem[]; deleted_ids: number[] }) => {
+      let remoteHandoff: FocusHandoffHandle | null = null
+      for (const deletedId of delta.deleted_ids) {
+        if (!activeDeleteHandoffIdsRef.current.has(deletedId)) {
+          const candidateHandoff = prepareFocusHandoff(
+            deleteButtonRefs.current.get(deletedId),
+            buildDeleteFocusTargets(deletedId, productsRef.current)
+          )
+          remoteHandoff = candidateHandoff
+        }
+      }
+      setProducts((prev) => {
+        const next = reconcileProductsDelta(prev, delta)
+        productsRef.current = next
+        return next
+      })
+      remoteHandoff?.commit()
+    },
+    [buildDeleteFocusTargets, prepareFocusHandoff]
+  )
+
   const handleSocket = useCallback(
     (s: Socket) => {
       s.on('stock_update', (payload?: unknown) => {
@@ -320,19 +428,19 @@ export default function Inventory() {
           const timer = pendingLocalStockRef.current.shift()
           if (timer) clearTimeout(timer)
           if (delta) {
-            setProducts((prev) => reconcileProductsDelta(prev, delta))
+            applyProductsDeltaWithHandoff(delta)
           }
           return
         }
         toast({ title: 'Inventory Changed' })
         if (delta) {
-          setProducts((prev) => reconcileProductsDelta(prev, delta))
+          applyProductsDeltaWithHandoff(delta)
           return
         }
         load()
       })
     },
-    [load]
+    [applyProductsDeltaWithHandoff, load]
   )
   useSocket(handleSocket, Boolean(user))
 
@@ -348,12 +456,14 @@ export default function Inventory() {
         if (created) {
           armLocalEchoToken(stockEchoToken)
           setLoadError(null)
-          setProducts((prev) =>
-            reconcileProductsDelta(prev, {
+          setProducts((prev) => {
+            const next = reconcileProductsDelta(prev, {
               updated: [created],
               deleted_ids: [],
             })
-          )
+            productsRef.current = next
+            return next
+          })
         } else {
           disarmLocalEchoToken(stockEchoToken)
           load()
@@ -377,9 +487,14 @@ export default function Inventory() {
         unrefTimer(expiry)
         pendingLocalStockRef.current.push(expiry)
         setLoadError(null)
-        setProducts((prev) =>
-          reconcileProductsDelta(prev, { updated: [parsed], deleted_ids: [] })
-        )
+        setProducts((prev) => {
+          const next = reconcileProductsDelta(prev, {
+            updated: [parsed],
+            deleted_ids: [],
+          })
+          productsRef.current = next
+          return next
+        })
         return
       }
       load()
@@ -398,12 +513,14 @@ export default function Inventory() {
         const updated = toProductItem(res?.data)
         if (updated) {
           armLocalEchoToken(stockEchoToken)
-          setProducts((prev) =>
-            reconcileProductsDelta(prev, {
+          setProducts((prev) => {
+            const next = reconcileProductsDelta(prev, {
               updated: [updated],
               deleted_ids: [],
             })
-          )
+            productsRef.current = next
+            return next
+          })
           toast({ title: 'Saved', description: updated.name })
         } else {
           disarmLocalEchoToken(stockEchoToken)
@@ -424,6 +541,11 @@ export default function Inventory() {
 
   const del = useCallback(
     async (id: number) => {
+      const handoff = prepareFocusHandoff(
+        deleteButtonRefs.current.get(id),
+        buildDeleteFocusTargets(id, productsRef.current)
+      )
+      activeDeleteHandoffIdsRef.current.add(id)
       const stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
       clearTimeout(stockEchoToken)
       pendingLocalStockRef.current.push(stockEchoToken)
@@ -432,16 +554,27 @@ export default function Inventory() {
         const res = await api.delete(`/inventory/${id}`)
         if (hasDeleteDetail(res?.data)) {
           armLocalEchoToken(stockEchoToken)
-          setProducts((prev) =>
-            reconcileProductsDelta(prev, { updated: [], deleted_ids: [id] })
-          )
+          setProducts((prev) => {
+            const next = reconcileProductsDelta(prev, {
+              updated: [],
+              deleted_ids: [id],
+            })
+            productsRef.current = next
+            return next
+          })
+          activeDeleteHandoffIdsRef.current.delete(id)
+          handoff.commit()
           toast({ title: 'Product deleted' })
         } else {
           disarmLocalEchoToken(stockEchoToken)
           toast({ title: 'Product deleted' })
-          load()
+          await load()
+          activeDeleteHandoffIdsRef.current.delete(id)
+          handoff.commit()
         }
       } catch (e: unknown) {
+        activeDeleteHandoffIdsRef.current.delete(id)
+        handoff.cancel()
         disarmLocalEchoToken(stockEchoToken)
         toast({
           title: 'Error',
@@ -450,7 +583,13 @@ export default function Inventory() {
         })
       }
     },
-    [armLocalEchoToken, disarmLocalEchoToken, load]
+    [
+      armLocalEchoToken,
+      buildDeleteFocusTargets,
+      disarmLocalEchoToken,
+      load,
+      prepareFocusHandoff,
+    ]
   )
 
   if (!user) return null
@@ -471,7 +610,12 @@ export default function Inventory() {
 
       {/* Existing Products */}
       <section className="space-y-3">
-        <h2 id="inventory-products-heading" className="font-semibold text-lg">
+        <h2
+          id="products-heading"
+          ref={productsHeadingRef}
+          tabIndex={-1}
+          className="font-semibold text-lg"
+        >
           Products
         </h2>
         {isLoading && (
@@ -496,10 +640,7 @@ export default function Inventory() {
         {!loadError &&
           (isReadOnly
             ? products.length > 0 && (
-                <ul
-                  aria-labelledby="inventory-products-heading"
-                  className="space-y-3"
-                >
+                <ul aria-labelledby="products-heading" className="space-y-3">
                   {products.map((p) => (
                     <ReadOnlyProductRow key={p.id} product={p} />
                   ))}
@@ -511,6 +652,7 @@ export default function Inventory() {
                   product={p}
                   onSave={save}
                   onDelete={del}
+                  onRegisterDeleteButton={registerDeleteButton}
                 />
               )))}
       </section>

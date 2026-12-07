@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import auth, models, schemas
@@ -37,13 +38,16 @@ def _list_reports_by_type(
     limit: int,
     offset: int,
 ) -> list[models.SalesReport]:
-    rows = (
-        db.query(models.SalesReport)
-        .filter(models.SalesReport.report_type == report_type)
-        .order_by(models.SalesReport.created_at.desc(), models.SalesReport.id.desc())
-        .offset(offset)
-        .limit(limit + 1)
-        .all()
+    rows = list(
+        db.scalars(
+            select(models.SalesReport)
+            .where(models.SalesReport.report_type == report_type)
+            .order_by(
+                models.SalesReport.created_at.desc(), models.SalesReport.id.desc()
+            )
+            .offset(offset)
+            .limit(limit + 1)
+        ).all()
     )
     has_more = len(rows) > limit
     response.headers["X-Has-More"] = "true" if has_more else "false"
