@@ -11,7 +11,6 @@ from app import auth, models, schemas
 from app.routers.orders import _serialize_order
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-REPO_ROOT = BACKEND_DIR.parent
 SCHEMAS_PATH = BACKEND_DIR / "app" / "schemas.py"
 INVENTORY_ROUTER_PATH = BACKEND_DIR / "app" / "routers" / "inventory.py"
 ORDERS_ROUTER_PATH = BACKEND_DIR / "app" / "routers" / "orders.py"

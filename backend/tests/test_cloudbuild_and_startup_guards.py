@@ -18,6 +18,10 @@ REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
 
 def _has_requirement_spec(path: Path, package_name: str) -> bool:
     pattern = re.compile(rf"^{re.escape(package_name)}(?:$|[=<>!~;\[\s\\])")
+    pattern = re.compile(
+        rf"^{re.escape(package_name)}(?:$|[\s=<>!~\[;\\])",
+        re.IGNORECASE,
+    )
     return any(
         pattern.match(line.strip()) is not None
         for line in path.read_text().splitlines()
