@@ -378,6 +378,10 @@ def test_gitignore_tracks_env_example_and_docs_exist():
             re.MULTILINE,
         )
         is not None
+    req_lines = REQUIREMENTS_PATH.read_text().splitlines()
+    assert any(
+        re.match(r"^psycopg2-binary(?:\s*$|[=<>!~])", line.strip())
+        for line in req_lines
     )
     assert any(
         re.match(r"^psycopg2-binary(?:[=<>!~;\s]|$)", line.strip())
