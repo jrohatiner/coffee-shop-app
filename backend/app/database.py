@@ -156,20 +156,25 @@ def get_db() -> Generator[Session, None, None]:
 
 
 @contextmanager
-def session_scope(request: Request | None = None) -> Generator[Session, None, None]:
+def session_scope(
+    request: Request | None = None,
+    *,
+    app: Any = None,
+) -> Generator[Session, None, None]:
     """Open a short-lived DB session on the current worker thread.
 
     Uses `SessionLocal()` in normal execution while honoring FastAPI
     `app.dependency_overrides[get_db]` when tests override `get_db`.
     """
     override: Callable[[], Any] | None = None
-    if request is not None:
+    app_obj = app
+    if app_obj is None and request is not None:
         app_obj = request.scope.get("app")
-        if app_obj is not None:
-            overrides: dict[Any, Callable[[], Any]] = getattr(
-                app_obj, "dependency_overrides", {}
-            )
-            override = overrides.get(get_db)
+    if app_obj is not None:
+        overrides: dict[Any, Callable[[], Any]] = getattr(
+            app_obj, "dependency_overrides", {}
+        )
+        override = overrides.get(get_db)
 
     if override is not None:
         resolved = override()

@@ -1,5 +1,6 @@
 import { MutableRefObject, useEffect, useRef } from 'react'
 import { io, Socket } from 'socket.io-client'
+import { useAuthToken } from './useAuth'
 
 export type SocketView = 'orders' | 'inventory'
 
@@ -41,6 +42,7 @@ export const useSocket = (
   enabled = true,
   view?: SocketView
 ): MutableRefObject<Socket | null> => {
+  const token = useAuthToken()
   const ref = useRef<Socket | null>(null)
   const onReadyRef = useRef(onReady)
 
@@ -49,16 +51,20 @@ export const useSocket = (
   }, [onReady])
 
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !token) {
       ref.current = null
       return
     }
     let disposed = false
+    const auth: Record<string, string> = { token }
+    if (view) {
+      auth.view = view
+    }
     const s = io(
       getSocketOrigin(),
       view
-        ? { path: '/ws/socket.io', auth: { view }, query: { view } }
-        : { path: '/ws/socket.io' }
+        ? { path: '/ws/socket.io', auth, query: { view } }
+        : { path: '/ws/socket.io', auth }
     )
     ref.current = s
     activeSocket = s
@@ -78,6 +84,6 @@ export const useSocket = (
         activeSocket = null
       }
     }
-  }, [enabled, view])
+  }, [enabled, view, token])
   return ref
 }
