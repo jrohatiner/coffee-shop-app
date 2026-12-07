@@ -416,7 +416,8 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         (n) =>
           n.type === 'div' &&
           typeof n.props.className === 'string' &&
-          n.props.className.includes('space-y-2')
+          n.props.className.includes('flex-col') &&
+          n.props.className.includes('gap-2')
       )
       // Total height invariant: startIndex * 70 + mountedRows * 70 - 8 + (500 - endIndex) * 70 === 34992
       const initialPadTop = parseInt(

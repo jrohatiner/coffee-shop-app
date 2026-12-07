@@ -59,8 +59,9 @@ export default function Login() {
 
   return (
     <div className="px-4 py-6 sm:p-6 max-w-md mx-auto space-y-3">
+    <div className="p-6 max-w-md mx-auto flex flex-col gap-3">
       <h1 className="text-2xl font-bold">Login</h1>
-      <form onSubmit={submit} className="space-y-3" noValidate>
+      <form onSubmit={submit} className="flex flex-col gap-3" noValidate>
         <Input
           id="login-username"
           label="Username"
@@ -103,7 +104,9 @@ export default function Login() {
           }}
         />
         <FormErrorBanner id="login-form-error" message={formError} />
-        <Button type="submit">Sign in</Button>
+        <Button type="submit" className="self-start">
+          Sign in
+        </Button>
       </form>
     </div>
   )

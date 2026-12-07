@@ -14,6 +14,7 @@ import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import { toast } from '../components/ui/use-toast'
 import Button from '../components/ui/Button'
+import ConfirmDialog from '../components/ui/ConfirmDialog'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import {
   Table,
@@ -176,7 +177,7 @@ const ProductPickerList = memo(function ProductPickerList({
 
   return (
     <div onScroll={handleScroll} className="max-h-80 overflow-auto pr-2">
-      <div className="space-y-2" style={spacerStyle}>
+      <div className="flex flex-col gap-2" style={spacerStyle}>
         {visibleProducts.map((p) => (
           <ProductOrderRow
             key={p.id}
@@ -224,7 +225,7 @@ const CartSummary = memo(function CartSummary({
   return (
     <div className="border rounded p-3">
       <div className="font-medium mb-2">Cart</div>
-      <ul className="space-y-1">
+      <ul className="flex flex-col gap-1">
         {entries.map(([pid, qty]) => {
           const p = productById.get(Number(pid))
           if (!p) return null
@@ -337,10 +338,10 @@ export const OrderCreator = memo(function OrderCreator({
   }, [onOrderCreated, onSubmitOrder])
 
   return (
-    <section className="border rounded p-4 space-y-3 max-w-3xl">
+    <section className="border rounded p-4 flex flex-col gap-3 max-w-3xl">
       <h2 className="font-semibold text-lg">Create New Order</h2>
       <div className="grid md:grid-cols-2 gap-4">
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <div className="font-medium">Pick Products</div>
           {isProductsLoading && (
             <div
@@ -372,7 +373,7 @@ export const OrderCreator = memo(function OrderCreator({
           )}
         </div>
 
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
           <OrderStatusField
             status={status}
             onStatusChange={handleStatusChange}
@@ -381,7 +382,10 @@ export const OrderCreator = memo(function OrderCreator({
           <CartSummary cart={cart} productById={productById} />
 
           <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button onClick={createOrder}>Create Order</Button>
+          <Button className="self-start" onClick={createOrder}>
+          <Button variant="primary" onClick={createOrder}>
+            Create Order
+          </Button>
         </div>
       </div>
     </section>
@@ -427,6 +431,8 @@ export const OrderRow = memo(function OrderRow({
         <div className="flex flex-wrap gap-2">
           <Button
             ref={setViewButtonRef}
+            ref={setCancelButtonRef}
+            variant="destructive"
             contextLabel={contextLabel}
             onClick={() => onSelect(order)}
           >
@@ -492,16 +498,40 @@ export const OrdersTable = memo(function OrdersTable({
           />
         ))}
         {orders.length === 0 && (
+    <div className="relative overflow-x-auto">
+      <Table caption="Orders" hideCaption>
+        <TableHeader>
           <TableRow>
-            <TableCell colSpan={4} className="p-4 text-center text-gray-700">
-              <div role="status" aria-live="polite">
-                No orders found.
-              </div>
-            </TableCell>
+            <TableHead>ID</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Created</TableHead>
+            <TableHead>Actions</TableHead>
           </TableRow>
-        )}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {orderRows.map(({ order: o, formattedCreatedAt }) => (
+            <OrderRow
+              key={o.id}
+              order={o}
+              formattedCreatedAt={formattedCreatedAt}
+              onSelect={onSelect}
+              onCancel={onCancel}
+              onRegisterViewButton={onRegisterViewButton}
+              onRegisterCancelButton={onRegisterCancelButton}
+            />
+          ))}
+          {orders.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={4} className="p-4 text-center text-gray-700">
+                <div role="status" aria-live="polite">
+                  No orders found.
+                </div>
+              </TableCell>
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
+    </div>
   )
 })
 
@@ -615,6 +645,9 @@ export default function Orders() {
   const [isOrdersLoading, setIsOrdersLoading] = useState<boolean>(true)
   const [ordersError, setOrdersError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [pendingCancelOrder, setPendingCancelOrder] =
+    useState<OrderSummary | null>(null)
+  const [isCancelling, setIsCancelling] = useState<boolean>(false)
   const [products, setProducts] = useState<Product[]>([])
   const [isProductsLoading, setIsProductsLoading] = useState<boolean>(true)
   const [productsError, setProductsError] = useState<string | null>(null)
@@ -632,6 +665,8 @@ export default function Orders() {
   const nextPageButtonRef = useRef<HTMLButtonElement>(null)
   const viewButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
   const cancelButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  const confirmCancelButtonRef = useRef<HTMLButtonElement>(null)
+  const isCancellingRef = useRef(false)
   const paginationHandoffRef = useRef<FocusHandoffHandle | null>(null)
   const activeCancelHandoffIdsRef = useRef<Set<number>>(new Set())
 
@@ -1067,10 +1102,23 @@ export default function Orders() {
 
   const handleOrderCreated = useCallback(() => loadProductsRef.current(), [])
 
+  const requestCancelOrder = useCallback((id: number) => {
+    const target = ordersRef.current.find((o) => o.id === id)
+    if (target) {
+      setPendingCancelOrder(target)
+    }
+  }, [])
+
+  const handleDismissCancelModal = useCallback(() => {
+    if (!isCancellingRef.current) {
+      setPendingCancelOrder(null)
+    }
+  }, [])
+
   const cancelOrder = useCallback(
     async (id: number) => {
       const handoff = prepareFocusHandoff(
-        cancelButtonRefs.current.get(id),
+        confirmCancelButtonRef.current ?? cancelButtonRefs.current.get(id),
         buildCancelFocusTargets(id, ordersRef.current)
       )
       activeCancelHandoffIdsRef.current.add(id)
@@ -1095,6 +1143,7 @@ export default function Orders() {
             : { order_id: id, status: 'cancelled' }
         applyCancelledOrderRef.current(cancelPayload)
         activeCancelHandoffIdsRef.current.delete(id)
+        setPendingCancelOrder(null)
         handoff.commit()
         toast({ title: 'Order cancelled' })
 
@@ -1127,6 +1176,7 @@ export default function Orders() {
       } catch (e: unknown) {
         activeCancelHandoffIdsRef.current.delete(id)
         handoff.cancel()
+        setPendingCancelOrder(null)
         if (trackLocalEcho) {
           const existing = pendingLocalCancelsRef.current.get(id)
           if (existing) clearTimeout(existing)
@@ -1145,6 +1195,18 @@ export default function Orders() {
     },
     [buildCancelFocusTargets, prepareFocusHandoff]
   )
+
+  const handleConfirmCancelOrder = useCallback(async () => {
+    if (!pendingCancelOrder || isCancellingRef.current) return
+    isCancellingRef.current = true
+    setIsCancelling(true)
+    try {
+      await cancelOrder(pendingCancelOrder.id)
+    } finally {
+      isCancellingRef.current = false
+      setIsCancelling(false)
+    }
+  }, [cancelOrder, pendingCancelOrder])
 
   const handleSelectOrder = useCallback((order: OrderSummary) => {
     setSelectedId(order.id)
@@ -1216,6 +1278,7 @@ export default function Orders() {
 
   return (
     <div className="space-y-8">
+    <div className="flex flex-col gap-8">
       <h1
         id="orders-heading"
         ref={ordersHeadingRef}
@@ -1235,7 +1298,7 @@ export default function Orders() {
       />
 
       {/* Orders table & pagination */}
-      <section className="space-y-4">
+      <section className="flex flex-col gap-4">
         <OrdersFilters
           statusFilter={statusFilter}
           dateFilter={dateFilter}
@@ -1265,7 +1328,7 @@ export default function Orders() {
           <OrdersTable
             orders={orders}
             onSelect={handleSelectOrder}
-            onCancel={cancelOrder}
+            onCancel={requestCancelOrder}
             onRegisterViewButton={registerViewButton}
             onRegisterCancelButton={registerCancelButton}
           />
@@ -1284,6 +1347,21 @@ export default function Orders() {
 
       {selected && (
         <OrderDetailModal order={selected} onClose={handleCloseModal} />
+      )}
+
+      {pendingCancelOrder && (
+        <ConfirmDialog
+          open={Boolean(pendingCancelOrder)}
+          title={`Cancel order #${pendingCancelOrder.id}?`}
+          description={`Order #${pendingCancelOrder.id} will be marked as cancelled and its items will be restocked to inventory.`}
+          confirmLabel="Cancel Order"
+          cancelLabel="Keep Order"
+          confirmVariant="destructive"
+          isPending={isCancelling}
+          confirmButtonRef={confirmCancelButtonRef}
+          onConfirm={handleConfirmCancelOrder}
+          onCancel={handleDismissCancelModal}
+        />
       )}
     </div>
   )

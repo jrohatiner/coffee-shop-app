@@ -8,49 +8,74 @@ import time
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
-import httpx
-import pytest
-import uvicorn
-import websockets
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.pool import StaticPool
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+import uvicorn  # noqa: E402
+import websockets  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
 
-os.environ.setdefault("DATABASE_URL", "sqlite://")
+from tests.conftest import (  # noqa: E402
+    build_test_engine,
+    get_configured_database_url,
+    reset_test_database,
+)
+
+if get_configured_database_url() is None:
+    os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
-from app import database  # noqa: E402
+from app import auth, database, models  # noqa: E402
+from app.main import app  # noqa: E402
 
-test_engine = create_engine(
+test_engine = build_test_engine(
     "sqlite://",
-    connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
-database.engine = test_engine
-database.SessionLocal.configure(bind=test_engine)
+_MANAGER_HASH = auth.get_password_hash("manager123")
 
-from app import auth, models  # noqa: E402
-from app.main import app  # noqa: E402
+
+@pytest.fixture(scope="session", autouse=True)
+def _dispose_ws_test_engine():
+    yield
+    test_engine.dispose()
 
 
 @pytest.fixture(autouse=True)
 def reset_db():
+    prev_engine = database.engine
+    prev_bind = database.SessionLocal.kw.get("bind")
+    database.engine = test_engine
+    database.SessionLocal.configure(bind=test_engine)
     models.Base.metadata.drop_all(bind=test_engine)
     models.Base.metadata.create_all(bind=test_engine)
+def reset_db(monkeypatch):
+    monkeypatch.setattr(database, "engine", test_engine)
+    database.SessionLocal.configure(bind=test_engine)
+    reset_test_database(test_engine)
     db = database.SessionLocal()
     try:
         user = models.User(
             username="manager",
-            hashed_password=auth.get_password_hash("manager123"),
+            hashed_password=_MANAGER_HASH,
             is_manager=True,
         )
         db.add(user)
         db.commit()
     finally:
         db.close()
+    try:
+        yield
+    finally:
+        database.engine = prev_engine
+        if prev_bind is not None:
+            database.SessionLocal.configure(bind=prev_bind)
     yield
+    test_engine.dispose()
 
 
 @pytest.fixture
@@ -105,16 +130,25 @@ def test_engineio_polling_to_websocket_upgrade_and_live_broadcasts(live_server):
 
     async def run_scenario():
         async with httpx.AsyncClient(base_url=base_url) as http_client:
+            # Authenticate REST client first to obtain JWT for Socket.IO handshake
+            token_res = await http_client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert token_res.status_code == 200
+            access_token = token_res.json()["access_token"]
+            headers = {"Authorization": f"Bearer {access_token}"}
+
             # 1. Engine.IO polling handshake -> 200 OK open packet
             open_res = await http_client.get("/ws/socket.io/?EIO=4&transport=polling")
             assert open_res.status_code == 200
             assert open_res.text.startswith("0{")
             sid = json.loads(open_res.text[1:])["sid"]
 
-            # 2. Connect to Socket.IO default '/' namespace over polling
+            # 2. Connect to Socket.IO default '/' namespace over polling with token
             post_res = await http_client.post(
                 f"/ws/socket.io/?EIO=4&transport=polling&sid={sid}",
-                content="40",
+                content=f"40{json.dumps({'token': access_token})}",
                 headers={"Content-Type": "text/plain"},
             )
             assert post_res.status_code == 200
@@ -132,16 +166,6 @@ def test_engineio_polling_to_websocket_upgrade_and_live_broadcasts(live_server):
                 probe_reply = await asyncio.wait_for(ws.recv(), timeout=2)
                 assert probe_reply == "3probe"
                 await ws.send("5")
-
-                # Authenticate REST client and trigger mutations
-                token_res = await http_client.post(
-                    "/auth/token",
-                    data={"username": "manager", "password": "manager123"},
-                )
-                assert token_res.status_code == 200
-                headers = {
-                    "Authorization": f"Bearer {token_res.json()['access_token']}"
-                }
 
                 prod_res = await http_client.post(
                     "/inventory/",
@@ -281,26 +305,40 @@ async def _connect_ws_client(
     http_client: httpx.AsyncClient,
     port: int,
     *,
+    token: str | None = None,
+    auth_header: str | None = None,
     query_view: str | None = None,
     auth_view: str | None = None,
 ) -> tuple[str, str, Any]:
     view_qs = f"&view={query_view}" if query_view else ""
-    open_res = await http_client.get(f"/ws/socket.io/?EIO=4&transport=polling{view_qs}")
+    req_headers: dict[str, str] = {}
+    if auth_header is not None:
+        req_headers["Authorization"] = auth_header
+
+    open_res = await http_client.get(
+        f"/ws/socket.io/?EIO=4&transport=polling{view_qs}",
+        headers=req_headers,
+    )
     assert open_res.status_code == 200
     eio_sid = json.loads(open_res.text[1:])["sid"]
 
-    connect_packet = (
-        f"40{json.dumps({'view': auth_view})}" if auth_view is not None else "40"
-    )
+    auth_payload: dict[str, str] = {}
+    if token is not None:
+        auth_payload["token"] = token
+    if auth_view is not None:
+        auth_payload["view"] = auth_view
+    connect_packet = f"40{json.dumps(auth_payload)}" if auth_payload else "40"
+
     post_res = await http_client.post(
         f"/ws/socket.io/?EIO=4&transport=polling&sid={eio_sid}{view_qs}",
         content=connect_packet,
-        headers={"Content-Type": "text/plain"},
+        headers={**req_headers, "Content-Type": "text/plain"},
     )
     assert post_res.status_code == 200
 
     poll_res = await http_client.get(
-        f"/ws/socket.io/?EIO=4&transport=polling&sid={eio_sid}"
+        f"/ws/socket.io/?EIO=4&transport=polling&sid={eio_sid}",
+        headers=req_headers,
     )
     assert poll_res.status_code == 200
     idx = poll_res.text.index("40{")
@@ -364,20 +402,21 @@ def test_view_scoped_rooms_and_caller_echo_suppression(live_server):
                 data={"username": "manager", "password": "manager123"},
             )
             assert token_res.status_code == 200
-            base_headers = {
-                "Authorization": f"Bearer {token_res.json()['access_token']}"
-            }
+            access_token = token_res.json()["access_token"]
+            base_headers = {"Authorization": f"Bearer {access_token}"}
 
             _, orders_caller_sid, ws_orders_caller = await _connect_ws_client(
-                http_client, port, auth_view="orders"
+                http_client, port, token=access_token, auth_view="orders"
             )
             _, _, ws_orders_peer = await _connect_ws_client(
-                http_client, port, query_view="orders"
+                http_client, port, token=access_token, query_view="orders"
             )
             _, inv_caller_sid, ws_inventory = await _connect_ws_client(
-                http_client, port, auth_view="inventory"
+                http_client, port, token=access_token, auth_view="inventory"
             )
-            _, _, ws_unscoped = await _connect_ws_client(http_client, port)
+            _, _, ws_unscoped = await _connect_ws_client(
+                http_client, port, token=access_token
+            )
 
             try:
                 # 1. Inventory tab creates product with X-Socket-Id -> 0 echo to caller
@@ -454,12 +493,13 @@ import sys
 import websockets
 
 port = int(sys.argv[1])
+token = sys.argv[2]
 
 async def connect_one(view: str):
     url = f"ws://127.0.0.1:{port}/ws/socket.io/?EIO=4&transport=websocket&view={view}"
     ws = await websockets.connect(url)
     await ws.recv()
-    await ws.send("40" + json.dumps({"view": view}))
+    await ws.send("40" + json.dumps({"token": token, "view": view}))
     await ws.recv()
     return ws
 
@@ -532,7 +572,8 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                 data={"username": "manager", "password": "manager123"},
             )
             assert token_res.status_code == 200
-            headers = {"Authorization": f"Bearer {token_res.json()['access_token']}"}
+            access_token = token_res.json()["access_token"]
+            headers = {"Authorization": f"Bearer {access_token}"}
 
             prod_res = await http_client.post(
                 "/inventory/",
@@ -574,7 +615,13 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
             # Connect 100 WebSocket clients (70 orders, 30 inventory) in a separate
             # client process so client-side frame parsing does not share server GIL
             swarm_proc = subprocess.Popen(
-                [sys.executable, "-c", _WS_SWARM_CLIENT_SCRIPT, str(port)],
+                [
+                    sys.executable,
+                    "-c",
+                    _WS_SWARM_CLIENT_SCRIPT,
+                    str(port),
+                    access_token,
+                ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -603,9 +650,17 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     assert r.status_code == 200
                     await asyncio.sleep(0.07)
                 p50_hundred_clients = statistics.median(hundred_client_latencies_ms)
-                assert abs(p50_hundred_clients - p50_zero_clients) <= 3.0, (
-                    f"Expected p50 delta <= 3ms between 0 ({p50_zero_clients:.2f}ms) "
-                    f"and 100 ({p50_hundred_clients:.2f}ms) clients"
+                max_swarm_delta_ms = (
+                    3.0
+                    if test_engine.dialect.name == "sqlite"
+                    else max(3.0, p50_zero_clients * 0.5)
+                )
+                assert (
+                    abs(p50_hundred_clients - p50_zero_clients) <= max_swarm_delta_ms
+                ), (
+                    f"Expected p50 delta <= {max_swarm_delta_ms:.2f}ms between "
+                    f"0 ({p50_zero_clients:.2f}ms) and 100 "
+                    f"({p50_hundred_clients:.2f}ms) clients"
                 )
 
                 await asyncio.sleep(0.3)
@@ -626,10 +681,10 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
 
             # Connect one 80 ms slow reader and one healthy orders reader
             slow_eio_sid, _, ws_slow = await _connect_ws_client(
-                http_client, port, auth_view="orders"
+                http_client, port, token=access_token, auth_view="orders"
             )
             _, _, ws_healthy = await _connect_ws_client(
-                http_client, port, auth_view="orders"
+                http_client, port, token=access_token, auth_view="orders"
             )
             orig_send = ws_mod.sio.eio.send_packet
 
@@ -667,8 +722,13 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     cancel_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                     assert cn.status_code == 200
 
-                assert statistics.median(create_latencies_ms) < 15.0
-                assert statistics.median(cancel_latencies_ms) < 15.0
+                max_slow_reader_p50_ms = (
+                    15.0
+                    if test_engine.dialect.name == "sqlite"
+                    else min(60.0, p50_zero_clients + 15.0)
+                )
+                assert statistics.median(create_latencies_ms) < max_slow_reader_p50_ms
+                assert statistics.median(cancel_latencies_ms) < max_slow_reader_p50_ms
 
                 # Both healthy and slow readers receive the live updates shortly after
                 healthy_events = await _drain_ws_events(ws_healthy, 20, timeout=4.0)
@@ -695,17 +755,51 @@ def test_stalled_session_timeout_bounded_queue_and_nonblocking_logging(
             entered_rooms.append((sid, room))
 
         monkeypatch.setattr(ws_mod.sio, "enter_room", _fake_enter_room)
-        await ws_mod.connect("sid-default", {"QUERY_STRING": ""})
-        await ws_mod.connect("sid-orders", {"QUERY_STRING": ""}, {"view": "orders"})
-        await ws_mod.connect("sid-inv", {"QUERY_STRING": "view=inventory"}, None)
+        manager_token = auth.create_access_token({"sub": "manager"})
+        assert await ws_mod.connect("sid-unauth", {"QUERY_STRING": ""}) is False
+        assert (
+            await ws_mod.connect(
+                "sid-default", {"QUERY_STRING": ""}, {"token": manager_token}
+            )
+            is True
+        )
+        assert (
+            await ws_mod.connect(
+                "sid-orders",
+                {"QUERY_STRING": ""},
+                {"token": manager_token, "view": "orders"},
+            )
+            is True
+        )
+        assert (
+            await ws_mod.connect(
+                "sid-inv",
+                {"QUERY_STRING": "view=inventory"},
+                {"token": manager_token},
+            )
+            is True
+        )
         await ws_mod.disconnect("sid-default")
 
         captured = capsys.readouterr()
         assert captured.out == ""
         assert entered_rooms == [
+            ("sid-default", "authenticated"),
+            ("sid-default", "user:1"),
+            ("sid-default", "managers"),
             ("sid-default", "orders"),
             ("sid-default", "inventory"),
+            ("sid-default", "orders:user:1"),
+            ("sid-default", "orders:managers"),
+            ("sid-orders", "authenticated"),
+            ("sid-orders", "user:1"),
+            ("sid-orders", "managers"),
             ("sid-orders", "orders"),
+            ("sid-orders", "orders:user:1"),
+            ("sid-orders", "orders:managers"),
+            ("sid-inv", "authenticated"),
+            ("sid-inv", "user:1"),
+            ("sid-inv", "managers"),
             ("sid-inv", "inventory"),
         ]
 
@@ -745,5 +839,297 @@ def test_stalled_session_timeout_bounded_queue_and_nonblocking_logging(
         finally:
             hold_first.set()
             await ws_mod.stop_broadcast_worker()
+
+    asyncio.run(run_scenario())
+
+
+def test_unauthenticated_and_expired_socket_handshakes_rejected(live_server):
+    from datetime import timedelta
+
+    base_url, port = live_server
+
+    async def run_scenario():
+        async with httpx.AsyncClient(base_url=base_url) as http_client:
+            expired_token = auth.create_access_token(
+                {"sub": "manager"},
+                expires_delta=timedelta(seconds=-10),
+            )
+            unknown_user_token = auth.create_access_token({"sub": "ghost_user"})
+
+            rejected_packets = [
+                ("missing_token", "40"),
+                ("malformed_token", f"40{json.dumps({'token': 'not-a-jwt'})}"),
+                ("expired_token", f"40{json.dumps({'token': expired_token})}"),
+                ("unknown_user", f"40{json.dumps({'token': unknown_user_token})}"),
+            ]
+
+            for label, connect_packet in rejected_packets:
+                open_res = await http_client.get(
+                    "/ws/socket.io/?EIO=4&transport=polling"
+                )
+                assert open_res.status_code == 200, label
+                eio_sid = json.loads(open_res.text[1:])["sid"]
+
+                post_res = await http_client.post(
+                    f"/ws/socket.io/?EIO=4&transport=polling&sid={eio_sid}",
+                    content=connect_packet,
+                    headers={"Content-Type": "text/plain"},
+                )
+                assert post_res.status_code == 200, label
+
+                poll_res = await http_client.get(
+                    f"/ws/socket.io/?EIO=4&transport=polling&sid={eio_sid}"
+                )
+                assert poll_res.status_code == 200, label
+                assert "44" in poll_res.text, f"{label}: {poll_res.text}"
+                assert "40{" not in poll_res.text, f"{label}: {poll_res.text}"
+
+            # Valid Authorization: Bearer <token> header fallback succeeds
+            token_res = await http_client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert token_res.status_code == 200
+            access_token = token_res.json()["access_token"]
+            _, _, ws_header = await _connect_ws_client(
+                http_client,
+                port,
+                auth_header=f"Bearer {access_token}",
+                query_view="orders",
+            )
+            await ws_header.close()
+
+    asyncio.run(run_scenario())
+
+
+def test_order_events_isolated_by_owner_and_manager_rooms(live_server):
+    base_url, port = live_server
+
+    db = database.SessionLocal()
+    try:
+        alice = models.User(
+            username="staff_alice",
+            hashed_password=auth.get_password_hash("alice123"),
+            is_manager=False,
+        )
+        bob = models.User(
+            username="staff_bob",
+            hashed_password=auth.get_password_hash("bob123"),
+            is_manager=False,
+        )
+        db.add_all([alice, bob])
+        db.commit()
+    finally:
+        db.close()
+
+    async def run_scenario():
+        async with httpx.AsyncClient(base_url=base_url) as http_client:
+            mgr_token = (
+                await http_client.post(
+                    "/auth/token",
+                    data={"username": "manager", "password": "manager123"},
+                )
+            ).json()["access_token"]
+            alice_token = (
+                await http_client.post(
+                    "/auth/token",
+                    data={"username": "staff_alice", "password": "alice123"},
+                )
+            ).json()["access_token"]
+            bob_token = (
+                await http_client.post(
+                    "/auth/token",
+                    data={"username": "staff_bob", "password": "bob123"},
+                )
+            ).json()["access_token"]
+
+            mgr_headers = {"Authorization": f"Bearer {mgr_token}"}
+            alice_headers = {"Authorization": f"Bearer {alice_token}"}
+            bob_headers = {"Authorization": f"Bearer {bob_token}"}
+
+            prod_res = await http_client.post(
+                "/inventory/",
+                json={"name": "Cortado", "price": 4.25, "stock": 50},
+                headers=mgr_headers,
+            )
+            assert prod_res.status_code == 201
+            prod_id = prod_res.json()["id"]
+
+            _, _, ws_alice_orders = await _connect_ws_client(
+                http_client, port, token=alice_token, auth_view="orders"
+            )
+            _, _, ws_alice_inv = await _connect_ws_client(
+                http_client, port, token=alice_token, auth_view="inventory"
+            )
+            _, _, ws_bob_orders = await _connect_ws_client(
+                http_client, port, token=bob_token, auth_view="orders"
+            )
+            _, _, ws_mgr_orders = await _connect_ws_client(
+                http_client, port, token=mgr_token, auth_view="orders"
+            )
+            _, _, ws_mgr_inv = await _connect_ws_client(
+                http_client, port, token=mgr_token, auth_view="inventory"
+            )
+
+            try:
+                # 1. Staff Bob creates and cancels his own order
+                bob_create = await http_client.post(
+                    "/orders/",
+                    json={
+                        "status": "pending",
+                        "items": [{"product_id": prod_id, "quantity": 1}],
+                    },
+                    headers=bob_headers,
+                )
+                assert bob_create.status_code == 200
+                bob_order_id = bob_create.json()["id"]
+
+                bob_cancel = await http_client.post(
+                    f"/orders/{bob_order_id}/cancel",
+                    headers=bob_headers,
+                )
+                assert bob_cancel.status_code == 200
+
+                # Bob and Manager (orders view) each get 1 new_order,
+                # 2 stock_update, and 1 order_cancelled
+                for target_ws in (ws_bob_orders, ws_mgr_orders):
+                    evts = await _drain_ws_events(target_ws, 4)
+                    assert [e[0] for e in evts] == [
+                        "new_order",
+                        "stock_update",
+                        "stock_update",
+                        "order_cancelled",
+                    ]
+                    await _assert_no_ws_events(target_ws)
+
+                # Staff Alice (orders + inventory) and Manager (inventory)
+                # get ONLY stock_update
+                for target_ws in (ws_alice_orders, ws_alice_inv, ws_mgr_inv):
+                    evts = await _drain_ws_events(target_ws, 2)
+                    assert [e[0] for e in evts] == ["stock_update", "stock_update"]
+                    await _assert_no_ws_events(target_ws)
+
+                # 2. Manager creates and cancels own order -> Manager receives
+                #    exactly 1 of each (no duplicate!)
+                mgr_create = await http_client.post(
+                    "/orders/",
+                    json={
+                        "status": "pending",
+                        "items": [{"product_id": prod_id, "quantity": 2}],
+                    },
+                    headers=mgr_headers,
+                )
+                assert mgr_create.status_code == 200
+                mgr_order_id = mgr_create.json()["id"]
+
+                mgr_cancel = await http_client.post(
+                    f"/orders/{mgr_order_id}/cancel",
+                    headers=mgr_headers,
+                )
+                assert mgr_cancel.status_code == 200
+
+                mgr_evts = await _drain_ws_events(ws_mgr_orders, 4)
+                assert [e[0] for e in mgr_evts] == [
+                    "new_order",
+                    "stock_update",
+                    "stock_update",
+                    "order_cancelled",
+                ]
+                await _assert_no_ws_events(ws_mgr_orders)
+
+                for staff_ws in (
+                    ws_alice_orders,
+                    ws_bob_orders,
+                    ws_alice_inv,
+                    ws_mgr_inv,
+                ):
+                    evts = await _drain_ws_events(staff_ws, 2)
+                    assert [e[0] for e in evts] == ["stock_update", "stock_update"]
+                    await _assert_no_ws_events(staff_ws)
+
+                # 3. Manager cancels Staff Alice's order -> Alice & Manager
+                #    receive order_cancelled; Bob does not
+                alice_create = await http_client.post(
+                    "/orders/",
+                    json={
+                        "status": "pending",
+                        "items": [{"product_id": prod_id, "quantity": 1}],
+                    },
+                    headers=alice_headers,
+                )
+                assert alice_create.status_code == 200
+                alice_order_id = alice_create.json()["id"]
+
+                mgr_cancels_alice = await http_client.post(
+                    f"/orders/{alice_order_id}/cancel",
+                    headers=mgr_headers,
+                )
+                assert mgr_cancels_alice.status_code == 200
+
+                for target_ws in (ws_alice_orders, ws_mgr_orders):
+                    evts = await _drain_ws_events(target_ws, 4)
+                    assert [e[0] for e in evts] == [
+                        "new_order",
+                        "stock_update",
+                        "stock_update",
+                        "order_cancelled",
+                    ]
+                    await _assert_no_ws_events(target_ws)
+
+                for other_ws in (ws_bob_orders, ws_alice_inv, ws_mgr_inv):
+                    evts = await _drain_ws_events(other_ws, 2)
+                    assert [e[0] for e in evts] == ["stock_update", "stock_update"]
+                    await _assert_no_ws_events(other_ws)
+
+                # 4. Ownerless order (user_id=None) cancelled by Manager ->
+                #    ONLY Manager receives order_cancelled
+                db_inner = database.SessionLocal()
+                try:
+                    ownerless = models.Order(user_id=None, status="pending")
+                    db_inner.add(ownerless)
+                    db_inner.flush()
+                    db_inner.add(
+                        models.OrderItem(
+                            order_id=ownerless.id,
+                            product_id=prod_id,
+                            quantity=1,
+                        )
+                    )
+                    db_inner.commit()
+                    ownerless_id = ownerless.id
+                finally:
+                    db_inner.close()
+
+                ownerless_cancel = await http_client.post(
+                    f"/orders/{ownerless_id}/cancel",
+                    headers=mgr_headers,
+                )
+                assert ownerless_cancel.status_code == 200
+
+                mgr_ownerless_evts = await _drain_ws_events(ws_mgr_orders, 2)
+                assert [e[0] for e in mgr_ownerless_evts] == [
+                    "stock_update",
+                    "order_cancelled",
+                ]
+                await _assert_no_ws_events(ws_mgr_orders)
+
+                for non_mgr_ws in (
+                    ws_alice_orders,
+                    ws_bob_orders,
+                    ws_alice_inv,
+                    ws_mgr_inv,
+                ):
+                    evts = await _drain_ws_events(non_mgr_ws, 1)
+                    assert [e[0] for e in evts] == ["stock_update"]
+                    await _assert_no_ws_events(non_mgr_ws)
+            finally:
+                for ws in (
+                    ws_alice_orders,
+                    ws_alice_inv,
+                    ws_bob_orders,
+                    ws_mgr_orders,
+                    ws_mgr_inv,
+                ):
+                    await ws.close()
 
     asyncio.run(run_scenario())

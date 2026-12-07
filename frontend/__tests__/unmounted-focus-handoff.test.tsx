@@ -356,6 +356,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
 
       await act(async () => {
         fireClick(cancel101)
+      })
+      const confirmCancel101 = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Cancel Order')!
+      await act(async () => {
+        fireClick(confirmCancel101)
         await flushAsync()
       })
 
@@ -419,6 +426,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Cancel order #101')!
       await act(async () => {
         fireClick(cancel101)
+      })
+      await act(async () => {
+        const confirmBtn = container
+          .querySelector('dialog')!
+          .querySelectorAll('button')
+          .find((b) => b.textContent === 'Cancel Order')!
+        fireClick(confirmBtn)
         await flushAsync()
       })
       const view102 = container
@@ -432,6 +446,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Cancel order #103')!
       await act(async () => {
         fireClick(cancel103)
+      })
+      await act(async () => {
+        const confirmBtn = container
+          .querySelector('dialog')!
+          .querySelectorAll('button')
+          .find((b) => b.textContent === 'Cancel Order')!
+        fireClick(confirmBtn)
         await flushAsync()
       })
       assert.equal(document.activeElement, view102)
@@ -442,6 +463,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Cancel order #102')!
       await act(async () => {
         fireClick(cancel102)
+      })
+      await act(async () => {
+        const confirmBtn = container
+          .querySelector('dialog')!
+          .querySelectorAll('button')
+          .find((b) => b.textContent === 'Cancel Order')!
+        fireClick(confirmBtn)
         await flushAsync()
       })
       const ordersHeading = container.querySelector('#orders-heading')!
@@ -625,15 +653,17 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete user bob')!
 
-      act(() => {
-        bobDelete.focus()
-        bobDelete.dispatchEvent(
-          new TestEvent('click', { bubbles: true, cancelable: true })
-        )
-      })
+      fireClick(bobDelete)
+      const confirmBobDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete User')!
       await act(async () => {
+        fireClick(confirmBobDelete)
         await flushAsync()
       })
+      // Reload has not resolved yet: dialog stays open with confirm disabled and focus hasn't prematurely jumped
+      assert.equal(confirmBobDelete.disabled, true)
       // Delete has not resolved yet: bob row is still mounted and focus hasn't prematurely jumped
       assert.equal(document.activeElement, bobDelete)
 
@@ -649,6 +679,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Delete user carol')!
       assert.equal(document.activeElement, carolDelete)
 
+      // 2. Delete last deletable user (carol) -> alice is disabled (self/sole manager), so focus falls back to #existing-users-heading
       // 2. Delete last user (carol) -> focus moves to previous user (alice)'s Delete button with 0 GET /users refetches
       await act(async () => {
         fireClick(carolDelete)
@@ -658,11 +689,15 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       const aliceDelete = container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete user alice')!
-      assert.equal(document.activeElement, aliceDelete)
+      assert.equal(aliceDelete.disabled, true)
 
-      // 3. Delete final user (alice) -> focus moves to #existing-users-heading with tabIndex=-1
+      fireClick(carolDelete)
+      const confirmCarolDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete User')!
       await act(async () => {
-        fireClick(aliceDelete)
+        fireClick(confirmCarolDelete)
         await flushAsync()
       })
       assert.equal(getCalls, 1)
@@ -709,8 +744,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       const latteDelete = container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete Latte')!
+      fireClick(latteDelete)
+      const confirmLatteDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
-        fireClick(latteDelete)
+        fireClick(confirmLatteDelete)
         await flushAsync()
       })
 
@@ -722,16 +762,16 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       // 2. Delete last product (Mocha) via reload fallback -> awaits GET /inventory, then focuses Espresso's Delete
       useDeltaResponse = false
       reloadGate = createDeferred<void>()
-      act(() => {
-        mochaDelete.focus()
-        mochaDelete.dispatchEvent(
-          new TestEvent('click', { bubbles: true, cancelable: true })
-        )
-      })
+      fireClick(mochaDelete)
+      const confirmMochaDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
+        fireClick(confirmMochaDelete)
         await flushAsync()
       })
-      assert.equal(document.activeElement, mochaDelete)
+      assert.equal(confirmMochaDelete.disabled, true)
 
       await act(async () => {
         reloadGate!.resolve()
@@ -745,8 +785,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
 
       // 3. Delete final product (Espresso) -> focuses #products-heading with tabIndex=-1
       useDeltaResponse = true
+      fireClick(espressoDelete)
+      const confirmEspressoDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
-        fireClick(espressoDelete)
+        fireClick(confirmEspressoDelete)
         await flushAsync()
       })
       const productsHeading = container.querySelector('#products-heading')!

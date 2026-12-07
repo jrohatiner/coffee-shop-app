@@ -93,6 +93,7 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Dashboard</h1>
       {isLoading && (
         <div role="status" aria-live="polite" className="text-sm text-gray-700">

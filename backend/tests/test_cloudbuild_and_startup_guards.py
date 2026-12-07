@@ -9,11 +9,24 @@ import yaml
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
 CLOUDBUILD_PATH = BACKEND_DIR / "cloudbuild.yaml"
+DOCKERIGNORE_PATH = BACKEND_DIR / ".dockerignore"
 ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
 AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
+DEPLOY_BACKEND_WORKFLOW_PATH = (
+    REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml"
+)
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
 REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
+
+CLOUD_SDK_DIGEST = (
+    "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    "@sha256:40b952d2f5144e5333b8f133a18f5e55c0a7f4a76c5348f8b9345874c6dd0ba7"
+)
+DOCKER_BUILDER_DIGEST = (
+    "gcr.io/cloud-builders/docker"
+    "@sha256:2d89b48c704ddcc4a199dd1cc70c21813fb675227600f19cb77e5bbf368012bc"
+)
 
 
 def _has_requirement_spec(path: Path, package_name: str) -> bool:
@@ -117,6 +130,7 @@ def test_cloudbuild_yaml_hardened_structure_and_no_plaintext_secrets():
 
     cfg = yaml.safe_load(raw_text)
     assert isinstance(cfg, dict)
+    assert cfg.get("timeout") == "1200s"
     assert (
         cfg.get("serviceAccount")
         == "projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}"
@@ -130,6 +144,7 @@ def test_cloudbuild_yaml_hardened_structure_and_no_plaintext_secrets():
     assert "availableSecrets" not in cfg
 
     subs = cfg.get("substitutions", {})
+    assert "_REGION" in subs
     assert "_DB_PASS" not in subs
     assert "_JWT_SECRET" not in subs
     assert "_DB_URL_SECRET" in subs
@@ -141,6 +156,9 @@ def test_cloudbuild_yaml_hardened_structure_and_no_plaintext_secrets():
     for step in cfg["steps"]:
         assert "secretEnv" not in step
         assert "availableSecrets" not in step
+        assert step.get("dir") == "backend"
+        assert step.get("entrypoint") == "bash"
+        assert re.search(r"@sha256:[0-9a-f]{64}$", step["name"])
 
     step_ids = [step.get("id") for step in cfg["steps"]]
     assert step_ids == [
@@ -150,6 +168,19 @@ def test_cloudbuild_yaml_hardened_structure_and_no_plaintext_secrets():
         "push-image",
         "deploy-cloud-run",
     ]
+    assert cfg["steps"][0]["name"] == CLOUD_SDK_DIGEST
+    assert cfg["steps"][1]["name"] == DOCKER_BUILDER_DIGEST
+    assert cfg["steps"][2]["name"] == DOCKER_BUILDER_DIGEST
+    assert cfg["steps"][3]["name"] == DOCKER_BUILDER_DIGEST
+    assert cfg["steps"][4]["name"] == CLOUD_SDK_DIGEST
+
+    for step in cfg["steps"][1:]:
+        script_body = step["args"][1]
+        positional_args = step["args"][2:]
+        assert "${_REGION}" not in script_body
+        assert "$_REGION" not in script_body
+        assert "${_REGION}" in positional_args
+        assert "/workspace/Dockerfile" in script_body
 
     deploy_step = cfg["steps"][-1]
     assert deploy_step["entrypoint"] == "bash"
@@ -279,6 +310,7 @@ def test_cloudbuild_predeploy_step_rejects_placeholders(overrides, expected_var)
 def test_cloudbuild_predeploy_step_accepts_configured_substitutions():
     res = _run_predeploy_step(
         {
+            "_REGION": "us-central1",
             "_CLOUD_SQL_INSTANCE": "prod-coffee-123:us-central1:coffee-db",
             "_BUILD_SERVICE_ACCOUNT": VALID_BUILD_SA,
             "_RUN_SERVICE_ACCOUNT": VALID_RUN_SA,
@@ -287,6 +319,144 @@ def test_cloudbuild_predeploy_step_accepts_configured_substitutions():
         }
     )
     assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize(
+    "bad_region",
+    [
+        "",
+        "   ",
+        "YOUR_REGION",
+        "replace-me",
+        "US-CENTRAL1",
+        "us-central",
+        "us_central1",
+        "us-central1; id",
+        "$(whoami)",
+        "`id`",
+        "us-central1\nid",
+    ],
+)
+def test_cloudbuild_predeploy_step_rejects_invalid_region(bad_region):
+    res = _run_predeploy_step(
+        {
+            "_REGION": bad_region,
+            "_CLOUD_SQL_INSTANCE": "prod-coffee-123:us-central1:coffee-db",
+            "_BUILD_SERVICE_ACCOUNT": VALID_BUILD_SA,
+            "_RUN_SERVICE_ACCOUNT": VALID_RUN_SA,
+            "_DB_URL_SECRET": "coffee-db-url",
+            "_JWT_SECRET_NAME": "coffee-jwt-secret",
+        }
+    )
+    assert res.returncode != 0
+    assert "_REGION" in res.stderr
+
+
+@pytest.mark.parametrize("secret_var", ["_DB_URL_SECRET", "_JWT_SECRET_NAME"])
+@pytest.mark.parametrize(
+    "bad_secret_name",
+    [
+        "",
+        "replace-me",
+        "YOUR_SECRET_NAME",
+        "coffee-secret:latest",
+        "coffee-secret,OTHER=val",
+        "coffee-secret;id",
+        "$(whoami)",
+        "--flag-injection",
+        "projects/p/secrets/s",
+    ],
+)
+def test_cloudbuild_predeploy_step_rejects_invalid_secret_names(
+    secret_var, bad_secret_name
+):
+    res = _run_predeploy_step(
+        {
+            "_REGION": "us-central1",
+            "_CLOUD_SQL_INSTANCE": "prod-coffee-123:us-central1:coffee-db",
+            "_BUILD_SERVICE_ACCOUNT": VALID_BUILD_SA,
+            "_RUN_SERVICE_ACCOUNT": VALID_RUN_SA,
+            "_DB_URL_SECRET": "coffee-db-url",
+            "_JWT_SECRET_NAME": "coffee-jwt-secret",
+            secret_var: bad_secret_name,
+        }
+    )
+    assert res.returncode != 0
+    assert secret_var in res.stderr
+
+
+def test_dockerignore_excludes_packaging_inputs_and_tool_caches():
+    if not DOCKERIGNORE_PATH.exists():
+        pytest.skip(".dockerignore excluded from standalone container context")
+    entries = {
+        line.strip()
+        for line in DOCKERIGNORE_PATH.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    for required in (
+        "Dockerfile",
+        ".dockerignore",
+        "cloudbuild.yaml",
+        "pyproject.toml",
+        "requirements.in",
+        "seed.py",
+        "tests/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+    ):
+        assert required in entries
+
+
+def test_deploy_backend_workflow_hardening_and_sha_pins():
+    if not DEPLOY_BACKEND_WORKFLOW_PATH.exists():
+        pytest.skip("deploy-backend.yml excluded from standalone container context")
+    cfg = yaml.safe_load(DEPLOY_BACKEND_WORKFLOW_PATH.read_text())
+    assert isinstance(cfg, dict)
+    assert cfg.get("permissions") == {"contents": "read"}
+
+    triggers = cfg.get("on") or cfg.get(True)
+    assert isinstance(triggers, dict)
+    assert "pull_request" in triggers
+    assert "paths" not in (triggers["pull_request"] or {})
+    assert "push" in triggers
+    assert "workflow_dispatch" in triggers
+
+    jobs = cfg.get("jobs", {})
+    assert "verify" in jobs and "deploy" in jobs
+    verify_job = jobs["verify"]
+    deploy_job = jobs["deploy"]
+    assert "permissions" not in verify_job or verify_job["permissions"] == {
+        "contents": "read"
+    }
+    assert deploy_job.get("needs") == "verify"
+    assert "refs/heads/main" in str(deploy_job.get("if", ""))
+    assert deploy_job.get("permissions") == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+
+    artifact_names: list[str] = []
+    uses_steps: list[str] = []
+    for job in jobs.values():
+        for step in job.get("steps", []):
+            if "uses" not in step:
+                continue
+            uses_val = step["uses"]
+            uses_steps.append(uses_val)
+            assert re.search(r"@[0-9a-f]{40}$", uses_val), (
+                f"Unpinned action in deploy-backend.yml: {uses_val}"
+            )
+            if uses_val.startswith("actions/checkout@"):
+                assert step.get("with", {}).get("persist-credentials") is False
+            if uses_val.startswith("actions/upload-artifact@"):
+                name = step.get("with", {}).get("name", "")
+                assert "${{ github.sha }}" in name
+                artifact_names.append(name)
+
+    assert len(uses_steps) > 0
+    assert len(artifact_names) >= 2
+    assert len(set(artifact_names)) == len(artifact_names)
 
 
 @pytest.mark.parametrize(

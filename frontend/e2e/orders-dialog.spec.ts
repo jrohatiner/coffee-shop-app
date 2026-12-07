@@ -393,9 +393,81 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
 
-    // Cancel an order
+    // Cancel an order via confirmation dialog
     const pendingRow = page.locator('tbody tr', { hasText: '101' })
     await pendingRow.getByRole('button', { name: 'Cancel' }).click()
+    const cancelDialog = page.getByRole('dialog', {
+      name: 'Cancel order #101?',
+    })
+    await expect(cancelDialog).toBeVisible()
+    await expect(
+      cancelDialog.getByRole('button', { name: 'Keep Order' })
+    ).toBeFocused()
+    await cancelDialog.getByRole('button', { name: 'Cancel Order' }).click()
     await expect(pendingRow).toContainText('cancelled')
+  })
+
+  test('fits 320x640 viewport without horizontal overflow, preserves 12px Close separation, and shows native 2px skip-link outline', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    await setupOrdersPage(page)
+
+    // Keyboard focus on skip link shows native 2px solid outline
+    await page.keyboard.press('Tab')
+    const skipLinkStyle = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null
+      const cs = el ? window.getComputedStyle(el) : null
+      return {
+        text: el?.textContent?.trim(),
+        outlineStyle: cs?.outlineStyle,
+        outlineWidth: cs?.outlineWidth,
+        outlineOffset: cs?.outlineOffset,
+      }
+    })
+    expect(skipLinkStyle).toEqual({
+      text: 'Skip to main content',
+      outlineStyle: 'solid',
+      outlineWidth: '2px',
+      outlineOffset: '2px',
+    })
+
+    // Open OrderDetailModal and verify 320px containment + 12px Close button separation
+    const row = page.locator('tbody tr', { hasText: '101' })
+    await row.getByRole('button', { name: 'View' }).click()
+
+    const dialog = page.getByRole('dialog', { name: 'Order #101' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByText('Espresso × 2')).toBeVisible()
+
+    const metrics = await page.evaluate(() => {
+      const main = document.getElementById('main-content')
+      const routeRoot = main?.firstElementChild as HTMLElement | null
+      const dlg = document.querySelector('dialog')
+      const card = dlg?.firstElementChild as HTMLElement | null
+      const ul = dlg?.querySelector('ul')
+      const closeBtn = dlg?.querySelector('button')
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        routeContentWidth: routeRoot
+          ? Math.round(routeRoot.getBoundingClientRect().width)
+          : null,
+        closeButtonGap:
+          closeBtn && ul
+            ? Math.round(
+                closeBtn.getBoundingClientRect().top -
+                  ul.getBoundingClientRect().bottom
+              )
+            : null,
+        closeButtonWidth: closeBtn?.getBoundingClientRect().width ?? 0,
+        cardInnerWidth: card ? card.clientWidth - 32 : 0,
+      }
+    })
+
+    expect(metrics.scrollWidth).toBeLessThanOrEqual(320)
+    expect(metrics.routeContentWidth).toBe(272)
+    expect(metrics.closeButtonGap).toBe(12)
+    expect(metrics.closeButtonWidth).toBeGreaterThan(0)
+    expect(metrics.closeButtonWidth).toBeLessThan(metrics.cardInnerWidth)
   })
 })

@@ -1,5 +1,6 @@
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import { formatReportDate } from '../lib/dateFormat'
 import type { InputProps } from '../components/ui/Input'
 import type { ButtonProps } from '../components/ui/Button'
 import type OrderDetailModalComponent from '../components/OrderDetailModal'
@@ -55,6 +56,7 @@ let currentAuthUser: {
 jest.mock('../hooks/useAuth', () => ({
   useAuth: () => currentAuthUser,
   useAuthUser: () => currentAuthUser,
+  clearAuthToken: jest.fn(),
 }))
 
 type Listener = (...args: unknown[]) => void
@@ -374,7 +376,7 @@ describe('Staff pages state isolation and row memoization', () => {
       )[0].findAllByType('input')
       expect(updatedFirstRowInputs[2].props.value).toBe('6')
 
-      // Deleting a row invokes DELETE /inventory/:id
+      // Deleting a row opens confirmation dialog and invokes DELETE /inventory/:id after confirm
       const secondRowDelete = findButtonByText(
         findAllMemo(renderer.root, ProductRow)[1],
         'Delete'
@@ -383,7 +385,12 @@ describe('Staff pages state isolation and row memoization', () => {
         data: initialProducts.filter((p) => p.id !== 2),
       })
       await act(async () => {
-        await secondRowDelete.props.onClick()
+        secondRowDelete.props.onClick()
+      })
+      expect(mockApi.delete).not.toHaveBeenCalled()
+      const confirmDeleteBtn = findButtonByText(renderer.root, 'Delete Product')
+      await act(async () => {
+        await confirmDeleteBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.delete).toHaveBeenCalledWith('/inventory/2')
@@ -500,7 +507,14 @@ describe('Staff pages state isolation and row memoization', () => {
         'Delete'
       )
       await act(async () => {
-        await row4Delete.props.onClick()
+        row4Delete.props.onClick()
+      })
+      const confirmRow4Delete = findButtonByText(
+        renderer.root,
+        'Delete Product'
+      )
+      await act(async () => {
+        await confirmRow4Delete.props.onClick()
         await flushPromises()
       })
 
@@ -669,11 +683,19 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(afterSuccessUserInputs[1].props.value).toBe('')
       expect(afterSuccessUserInputs[2].props.checked).toBe(false)
 
-      // Delete user via memoized UserRow callback
+      // Delete user via memoized UserRow callback after confirming modal
       const userRows = findAllMemo(renderer.root, UserRow)
       const secondDeleteBtn = findButtonByText(userRows[1], 'Delete')
       await act(async () => {
-        await secondDeleteBtn.props.onClick()
+        secondDeleteBtn.props.onClick()
+      })
+      expect(mockApi.delete).not.toHaveBeenCalled()
+      const confirmUserDeleteBtn = findButtonByText(
+        renderer.root,
+        'Delete User'
+      )
+      await act(async () => {
+        await confirmUserDeleteBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.delete).toHaveBeenCalledWith('/users/2')
@@ -1074,13 +1096,18 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(buttonRenderSpy).toHaveBeenCalledTimes(0)
       expect(findAllMemo(renderer.root, OrderCreator)).toHaveLength(1)
 
-      // Cancel action on active order still works via memoized callback
+      // Cancel action on active order opens confirmation modal and executes after confirm
       const cancelButtons = renderer.root
         .findAllByType('button')
         .filter((b) => getVisibleButtonText(b) === 'Cancel')
       expect(cancelButtons).toHaveLength(2) // pending + in_progress (completed has no Cancel button)
       await act(async () => {
-        await cancelButtons[0].props.onClick()
+        cancelButtons[0].props.onClick()
+      })
+      expect(mockApi.post).not.toHaveBeenCalledWith('/orders/101/cancel')
+      const confirmCancelBtn = findButtonByText(renderer.root, 'Cancel Order')
+      await act(async () => {
+        await confirmCancelBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.post).toHaveBeenCalledWith('/orders/101/cancel')
@@ -1271,7 +1298,14 @@ describe('Staff pages state isolation and row memoization', () => {
         .findAllByType('button')
         .filter((b) => getVisibleButtonText(b) === 'Cancel')
       await act(async () => {
-        await cancelButtons[0].props.onClick()
+        cancelButtons[0].props.onClick()
+      })
+      const confirmCancelOrderBtn = findButtonByText(
+        renderer.root,
+        'Cancel Order'
+      )
+      await act(async () => {
+        await confirmCancelOrderBtn.props.onClick()
         await flushPromises()
       })
 
@@ -1483,7 +1517,9 @@ describe('Staff pages state isolation and row memoization', () => {
       // Active panel keeps <ul> and <li> markup and enables Next when x-has-more is true
       const dailyItems = renderer.root.findByType('ul').findAllByType('li')
       expect(dailyItems).toHaveLength(20)
-      expect(getTextContent(dailyItems[0])).toBe('DAILY — $150.00')
+      expect(getTextContent(dailyItems[0])).toBe(
+        `DAILY — ${formatReportDate(dailyPage1[0].created_at, 'daily')} — $150.00`
+      )
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         true
       )
@@ -1506,7 +1542,9 @@ describe('Staff pages state isolation and row memoization', () => {
       )
       const weeklyItems = renderer.root.findByType('ul').findAllByType('li')
       expect(weeklyItems).toHaveLength(3)
-      expect(getTextContent(weeklyItems[0])).toBe('WEEKLY — $900.00')
+      expect(getTextContent(weeklyItems[0])).toBe(
+        `WEEKLY — ${formatReportDate(weeklyPage1[0].created_at, 'weekly')} — $900.00`
+      )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
       // Switch back to Daily -> skips network request and restores cached Daily slice
@@ -1521,7 +1559,9 @@ describe('Staff pages state isolation and row memoization', () => {
         .findByType('ul')
         .findAllByType('li')
       expect(restoredDailyItems).toHaveLength(20)
-      expect(getTextContent(restoredDailyItems[0])).toBe('DAILY — $150.00')
+      expect(getTextContent(restoredDailyItems[0])).toBe(
+        `DAILY — ${formatReportDate(dailyPage1[0].created_at, 'daily')} — $150.00`
+      )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
 
       renderer.unmount()
@@ -1581,7 +1621,9 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(renderer.root.findByType('ul').findAllByType('li')).toHaveLength(5)
       expect(
         getTextContent(renderer.root.findByType('ul').findAllByType('li')[0])
-      ).toBe('DAILY — $400.00')
+      ).toBe(
+        `DAILY — ${formatReportDate(dailyPage2[0].created_at, 'daily')} — $400.00`
+      )
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         false
       )
@@ -1713,7 +1755,14 @@ describe('Staff pages state isolation and row memoization', () => {
       // Final in-flight Monthly request resolves cleanly
       await act(async () => {
         pendingCalls[4].resolve({
-          data: [{ id: 501, report_type: 'monthly', total_sales: 3600 }],
+          data: [
+            {
+              id: 501,
+              report_type: 'monthly',
+              total_sales: 3600,
+              created_at: '2026-11-01T00:00:00Z',
+            },
+          ],
           headers: { 'x-has-more': 'false' },
         })
         await flushPromises()
@@ -1723,7 +1772,9 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(pendingCalls[4].signal.aborted).toBe(false)
       const items = renderer.root.findByType('ul').findAllByType('li')
       expect(items).toHaveLength(1)
-      expect(getTextContent(items[0])).toBe('MONTHLY — $3600.00')
+      expect(getTextContent(items[0])).toBe(
+        `MONTHLY — ${formatReportDate('2026-11-01T00:00:00Z', 'monthly')} — $3600.00`
+      )
 
       renderer.unmount()
     })

@@ -8,16 +8,37 @@ from weakref import WeakKeyDictionary
 
 from engineio import packet as eio_packet
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from socketio import AsyncManager, AsyncServer
 from socketio import packet as sio_packet
 from socketio.asgi import ASGIApp
+
+from app import auth as auth_mod
 
 logger = logging.getLogger(__name__)
 
 ORDERS_ROOM = "orders"
 INVENTORY_ROOM = "inventory"
-STOCK_ROOMS: list[str] = [ORDERS_ROOM, INVENTORY_ROOM]
+AUTHENTICATED_ROOM = "authenticated"
+MANAGERS_ROOM = "managers"
+ORDERS_MANAGERS_ROOM = "orders:managers"
+STOCK_ROOMS: list[str] = [AUTHENTICATED_ROOM]
 SOCKET_ID_HEADER = "X-Socket-Id"
+
+
+def get_user_room(user_id: int) -> str:
+    return f"user:{user_id}"
+
+
+def get_order_user_room(user_id: int) -> str:
+    return f"orders:user:{user_id}"
+
+
+def get_order_event_rooms(owner_user_id: int | None) -> list[str]:
+    if owner_user_id is None:
+        return [ORDERS_MANAGERS_ROOM]
+    return [get_order_user_room(owner_user_id), ORDERS_MANAGERS_ROOM]
+
 
 BROADCAST_QUEUE_MAXSIZE = 1024
 BROADCAST_TIMEOUT_SECONDS = 0.5
@@ -161,9 +182,16 @@ def _get_or_create_loop_state(
 
 
 async def _broadcast_worker(queue: asyncio.Queue[_BroadcastItem]) -> None:
+    current_task = asyncio.current_task()
     while True:
+        if current_task is not None and current_task.cancelling() > 0:
+            raise asyncio.CancelledError
         item = await queue.get()
         try:
+            if current_task is not None and current_task.cancelling() > 0:
+                raise asyncio.CancelledError
+            await asyncio.wait_for(
+                sio.emit(
             async with asyncio.timeout(BROADCAST_TIMEOUT_SECONDS):
                 await sio.emit(
                     item.event,
@@ -263,8 +291,30 @@ def enqueue_broadcast(
     _ensure_worker_started(loop, state)
 
 
+_fastapi_app: FastAPI | None = None
+
+
 def init_websockets(app: FastAPI) -> None:
+    global _fastapi_app
+    _fastapi_app = app
     app.mount("/ws", socket_app)
+
+
+def _extract_auth_token(
+    environ: dict[str, Any],
+    auth: Any = None,
+) -> str | None:
+    if isinstance(auth, dict):
+        raw_token = auth.get("token")
+        if isinstance(raw_token, str) and raw_token.strip():
+            return raw_token.strip()
+
+    auth_header = environ.get("HTTP_AUTHORIZATION")
+    if isinstance(auth_header, bytes):
+        auth_header = auth_header.decode("latin-1", errors="ignore")
+    if isinstance(auth_header, str) and auth_header.strip():
+        return auth_header.strip()
+    return None
 
 
 def _extract_requested_view(
@@ -294,19 +344,51 @@ async def connect(
     sid: str,
     environ: dict[str, Any],
     auth: Any = None,
-) -> None:
+) -> bool:
+    token = _extract_auth_token(environ, auth)
+    if not token:
+        logger.debug("Rejected unauthenticated Socket.IO connection: %s", sid)
+        return False
+
+    user = await run_in_threadpool(
+        auth_mod.get_user_from_token,
+        token,
+        app=_fastapi_app,
+    )
+    if user is None:
+        logger.debug("Rejected Socket.IO connection with invalid token: %s", sid)
+        return False
+
+    is_manager = bool(user.is_manager)
     view = _extract_requested_view(environ, auth)
+    rooms_to_join: list[str] = [AUTHENTICATED_ROOM, get_user_room(user.id)]
+    if is_manager:
+        rooms_to_join.append(MANAGERS_ROOM)
+
     if view == ORDERS_ROOM:
-        await sio.enter_room(sid, ORDERS_ROOM)
-        rooms: tuple[str, ...] = (ORDERS_ROOM,)
+        rooms_to_join.append(ORDERS_ROOM)
+        rooms_to_join.append(get_order_user_room(user.id))
+        if is_manager:
+            rooms_to_join.append(ORDERS_MANAGERS_ROOM)
     elif view == INVENTORY_ROOM:
-        await sio.enter_room(sid, INVENTORY_ROOM)
-        rooms = (INVENTORY_ROOM,)
+        rooms_to_join.append(INVENTORY_ROOM)
     else:
-        await sio.enter_room(sid, ORDERS_ROOM)
-        await sio.enter_room(sid, INVENTORY_ROOM)
-        rooms = (ORDERS_ROOM, INVENTORY_ROOM)
-    logger.debug("Client connected: %s (rooms=%s)", sid, rooms)
+        rooms_to_join.append(ORDERS_ROOM)
+        rooms_to_join.append(INVENTORY_ROOM)
+        rooms_to_join.append(get_order_user_room(user.id))
+        if is_manager:
+            rooms_to_join.append(ORDERS_MANAGERS_ROOM)
+
+    for room_name in rooms_to_join:
+        await sio.enter_room(sid, room_name)
+    logger.debug(
+        "Client connected: %s (user_id=%s, is_manager=%s, rooms=%s)",
+        sid,
+        user.id,
+        is_manager,
+        tuple(rooms_to_join),
+    )
+    return True
 
 
 async def disconnect(sid: str) -> None:

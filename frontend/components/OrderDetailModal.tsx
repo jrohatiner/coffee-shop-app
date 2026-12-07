@@ -73,6 +73,8 @@ export default function OrderDetailModal({
     >
       <div className="space-y-2 min-w-0 break-words">
         <h2 id={titleId} className="text-lg font-semibold break-words">
+      <div className="flex flex-col items-start gap-2">
+        <h2 id={titleId} className="text-lg font-semibold">
           Order #{order.id}
         </h2>
         <div className="break-words">Status: {displayStatus}</div>
@@ -96,7 +98,7 @@ export default function OrderDetailModal({
             ))}
           </ul>
         )}
-        <Button type="button" className="mt-3" onClick={onClose}>
+        <Button type="button" className="mt-1" onClick={onClose}>
           Close
         </Button>
       </div>

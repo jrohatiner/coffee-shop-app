@@ -80,6 +80,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
               ? 'min-w-0'
               : 'min-w-0 space-y-1'
         }
+        className={wrapperClassName || (hideLabel ? '' : 'flex flex-col gap-1')}
       >
         {label && (
           <label
@@ -105,7 +106,10 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
         {error && (
           <p
             id={resolvedErrorId}
-            className="mt-1 flex items-start gap-1.5 text-sm font-medium text-red-800"
+            className={twMerge(
+              'flex items-start gap-1.5 text-sm font-medium text-red-800',
+              hideLabel && 'mt-1'
+            )}
           >
             <span>{error}</span>
           </p>
