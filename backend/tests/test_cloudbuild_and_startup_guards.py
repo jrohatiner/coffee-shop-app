@@ -371,22 +371,6 @@ def test_local_env_example_workflow_preserved_without_production_flags(tmp_path)
 
 
 def test_gitignore_tracks_env_example_and_docs_exist():
-    assert (
-        re.search(
-            r"^psycopg2-binary(?:==|\s|$)",
-            REQUIREMENTS_PATH.read_text(),
-            re.MULTILINE,
-        )
-        is not None
-    req_lines = REQUIREMENTS_PATH.read_text().splitlines()
-    assert any(
-        re.match(r"^psycopg2-binary(?:\s*$|[=<>!~])", line.strip())
-        for line in req_lines
-    )
-    assert any(
-        re.match(r"^psycopg2-binary(?:[=<>!~;\s]|$)", line.strip())
-        for line in REQUIREMENTS_PATH.read_text().splitlines()
-    )
     assert _has_requirement_spec(REQUIREMENTS_PATH, "psycopg2-binary")
     if REQUIREMENTS_IN_PATH.exists():
         assert _has_requirement_spec(REQUIREMENTS_IN_PATH, "psycopg2-binary")
