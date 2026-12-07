@@ -444,3 +444,337 @@ def test_dependency_override_get_db_preserved(tmp_path, monkeypatch):
         override_engine.dispose()
 
     assert checkedout_samples == [("verify", 0), ("hash", 0)]
+
+
+def test_auth_and_create_user_execute_on_dedicated_pool_with_zero_anyio_tokens(
+    pool_env, monkeypatch
+):
+    import anyio.to_thread
+
+    observations: list[tuple[str, str, int, int]] = []
+    original_verify = auth.verify_password
+    original_hash = auth.get_password_hash
+    active_limiter: list[anyio.CapacityLimiter] = []
+
+    def spy_verify(plain_password: str, hashed_password: str) -> bool:
+        borrowed = int(active_limiter[0].borrowed_tokens)
+        observations.append(
+            (
+                "verify",
+                threading.current_thread().name,
+                borrowed,
+                pool_env.pool.checkedout(),
+            )
+        )
+        return original_verify(plain_password, hashed_password)
+
+    def spy_hash(password: str) -> str:
+        borrowed = int(active_limiter[0].borrowed_tokens)
+        observations.append(
+            (
+                "hash",
+                threading.current_thread().name,
+                borrowed,
+                pool_env.pool.checkedout(),
+            )
+        )
+        return original_hash(password)
+
+    # Patch only auth.* (not users_router.*) to also verify dynamic lookup on auth
+    monkeypatch.setattr(auth, "verify_password", spy_verify)
+    monkeypatch.setattr(auth, "get_password_hash", spy_hash)
+
+    async def run_checks():
+        active_limiter.append(anyio.to_thread.current_default_thread_limiter())
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            login_resp = await client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert login_resp.status_code == 200
+            token = login_resp.json()["access_token"]
+
+            create_resp = await client.post(
+                "/users/",
+                json={
+                    "username": "isolated_pool_barista",
+                    "password": "barista_password_123",
+                    "is_manager": False,
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert create_resp.status_code == 200
+            assert create_resp.json()["username"] == "isolated_pool_barista"
+
+    asyncio.run(run_checks())
+
+    assert len(observations) == 2
+    for kind, thread_name, borrowed_tokens, db_checkedout in observations:
+        assert thread_name.startswith(auth.BCRYPT_THREAD_NAME_PREFIX), (
+            f"Expected {kind} to run on {auth.BCRYPT_THREAD_NAME_PREFIX}*, "
+            f"got {thread_name!r}"
+        )
+        assert borrowed_tokens == 0
+        assert db_checkedout == 0
+    assert [obs[0] for obs in observations] == ["verify", "hash"]
+    assert pool_env.pool.checkedout() == 0
+
+
+def test_orders_and_inventory_p95_latency_under_60_concurrent_logins(
+    pool_env, monkeypatch
+):
+    import anyio.to_thread
+
+    seed_db = database_module.SessionLocal()
+    try:
+        mgr = seed_db.query(models.User).filter_by(username="manager").one()
+        prod = seed_db.query(models.Product).filter_by(name="Espresso").one()
+        order = models.Order(user_id=mgr.id, status="pending")
+        seed_db.add(order)
+        seed_db.flush()
+        seed_db.add(models.OrderItem(order_id=order.id, product_id=prod.id, quantity=2))
+        seed_db.commit()
+    finally:
+        seed_db.close()
+
+    lock = threading.Lock()
+    active_verify = 0
+    peak_active_verify = 0
+    verify_threads: set[str] = set()
+    checkedout_during_verify: list[int] = []
+    original_verify = auth.verify_password
+
+    def tracked_verify(plain_password: str, hashed_password: str) -> bool:
+        nonlocal active_verify, peak_active_verify
+        with lock:
+            active_verify += 1
+            if active_verify > peak_active_verify:
+                peak_active_verify = active_verify
+            verify_threads.add(threading.current_thread().name)
+            checkedout_during_verify.append(pool_env.pool.checkedout())
+        try:
+            return original_verify(plain_password, hashed_password)
+        finally:
+            with lock:
+                active_verify -= 1
+
+    monkeypatch.setattr(auth, "verify_password", tracked_verify)
+    manager_token = auth.create_access_token({"sub": "manager"})
+    headers = {"Authorization": f"Bearer {manager_token}"}
+
+    async def timed_read(client: httpx.AsyncClient, path: str, delay_s: float) -> float:
+        await asyncio.sleep(delay_s)
+        t0 = time.perf_counter()
+        resp = await client.get(path, headers=headers)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert resp.status_code == 200
+        return elapsed_ms
+
+    async def run_60_login_burst():
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            assert (await client.get("/orders/", headers=headers)).status_code == 200
+            assert (await client.get("/inventory/", headers=headers)).status_code == 200
+
+            login_tasks = [
+                asyncio.create_task(
+                    client.post(
+                        "/auth/token",
+                        data={"username": "manager", "password": "manager123"},
+                    )
+                )
+                for _ in range(60)
+            ]
+
+            for _ in range(100):
+                if auth.get_password_pool_stats()["in_flight"] >= 40:
+                    break
+                await asyncio.sleep(0.005)
+
+            # Wait briefly for in-flight DB user lookups to settle into bcrypt queue
+            for _ in range(40):
+                if limiter.borrowed_tokens == 0:
+                    break
+                await asyncio.sleep(0.005)
+
+            borrowed_snapshot = int(limiter.borrowed_tokens)
+            pool_stats_snapshot = auth.get_password_pool_stats()
+
+            order_probes = [
+                asyncio.create_task(timed_read(client, "/orders/", idx * 0.04))
+                for idx in range(20)
+            ]
+            inventory_probes = [
+                asyncio.create_task(timed_read(client, "/inventory/", idx * 0.04))
+                for idx in range(20)
+            ]
+
+            orders_ms = await asyncio.gather(*order_probes)
+            inventory_ms = await asyncio.gather(*inventory_probes)
+            login_responses = await asyncio.gather(*login_tasks)
+            return (
+                borrowed_snapshot,
+                pool_stats_snapshot,
+                orders_ms,
+                inventory_ms,
+                login_responses,
+            )
+
+    (
+        borrowed_snapshot,
+        pool_stats_snapshot,
+        orders_ms,
+        inventory_ms,
+        login_responses,
+    ) = asyncio.run(run_60_login_burst())
+
+    orders_p95 = sorted(orders_ms)[int(len(orders_ms) * 0.95) - 1]
+    inventory_p95 = sorted(inventory_ms)[int(len(inventory_ms) * 0.95) - 1]
+
+    assert all(r.status_code == 200 for r in login_responses)
+    assert borrowed_snapshot == 0
+    assert pool_stats_snapshot["in_flight"] >= 40
+    assert peak_active_verify <= auth.BCRYPT_MAX_WORKERS
+    assert all(
+        name.startswith(auth.BCRYPT_THREAD_NAME_PREFIX) for name in verify_threads
+    )
+    assert orders_p95 < 250.0, (
+        f"Expected GET /orders/ p95 < 250 ms under 60 logins, got {orders_p95:.2f} ms"
+    )
+    assert inventory_p95 < 250.0, (
+        "Expected GET /inventory/ p95 < 250 ms under 60 logins, "
+        f"got {inventory_p95:.2f} ms"
+    )
+    assert pool_env.pool.checkedout() == 0
+
+
+def test_authentication_backlog_cap_returns_503_on_overflow(pool_env, monkeypatch):
+    auth.shutdown_password_executor()
+    monkeypatch.setattr(auth, "BCRYPT_MAX_WORKERS", 2)
+    monkeypatch.setattr(auth, "BCRYPT_MAX_QUEUE_SIZE", 2)
+
+    workers_occupied = threading.Barrier(2)
+    both_workers_pinned = threading.Event()
+    release_workers = threading.Event()
+    original_verify = auth.verify_password
+
+    def blocking_verify(plain_password: str, hashed_password: str) -> bool:
+        if not both_workers_pinned.is_set():
+            try:
+                if workers_occupied.wait(timeout=5.0) == 0:
+                    both_workers_pinned.set()
+                else:
+                    both_workers_pinned.wait(timeout=5.0)
+            except threading.BrokenBarrierError:
+                pass
+            release_workers.wait(timeout=5.0)
+        return original_verify(plain_password, hashed_password)
+
+    monkeypatch.setattr(auth, "verify_password", blocking_verify)
+    manager_token = auth.create_access_token({"sub": "manager"})
+    headers = {"Authorization": f"Bearer {manager_token}"}
+
+    async def exercise_cap():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            # Fill 2 active worker slots + 2 queued backlog slots (total capacity = 4)
+            admitted_tasks = [
+                asyncio.create_task(
+                    client.post(
+                        "/auth/token",
+                        data={"username": "manager", "password": "manager123"},
+                    )
+                )
+                for _ in range(4)
+            ]
+
+            pinned = await asyncio.to_thread(both_workers_pinned.wait, 5.0)
+            assert pinned, "Expected 2 dedicated workers to be occupied"
+
+            for _ in range(100):
+                if auth.get_password_pool_stats()["in_flight"] == 4:
+                    break
+                await asyncio.sleep(0.005)
+            assert auth.get_password_pool_stats()["in_flight"] == 4
+            assert auth.get_password_pool_stats()["queued"] == 2
+
+            # 5th login and concurrent user-creation exceed backlog cap -> HTTP 503
+            overflow_login = await client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert overflow_login.status_code == 503
+            assert overflow_login.headers.get("retry-after") == "1"
+
+            overflow_create = await client.post(
+                "/users/",
+                json={
+                    "username": "overflow_staff",
+                    "password": "pw123",
+                    "is_manager": False,
+                },
+                headers=headers,
+            )
+            assert overflow_create.status_code == 503
+
+            # Non-auth endpoints remain completely unblocked
+            inv_resp = await client.get("/inventory/", headers=headers)
+            assert inv_resp.status_code == 200
+
+            release_workers.set()
+            admitted_responses = await asyncio.gather(*admitted_tasks)
+            assert all(r.status_code == 200 for r in admitted_responses)
+            assert auth.get_password_pool_stats()["in_flight"] == 0
+
+            # Subsequent auth requests succeed normally after backlog drains
+            recovered = await client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert recovered.status_code == 200
+
+    try:
+        asyncio.run(exercise_cap())
+    finally:
+        release_workers.set()
+        auth.shutdown_password_executor()
+
+
+def test_lifespan_cleanly_shuts_down_and_recreates_password_executor(pool_env):
+    auth.shutdown_password_executor()
+    assert auth.get_password_pool_stats()["active_executor"] == 0
+
+    with TestClient(app) as client:
+        assert auth.get_password_pool_stats()["active_executor"] == 1
+        assert auth._password_pool_bucket is not None
+        first_executor = auth._password_pool_bucket.executor
+        res = client.post(
+            "/auth/token",
+            data={"username": "manager", "password": "manager123"},
+        )
+        assert res.status_code == 200
+
+    assert auth.get_password_pool_stats()["active_executor"] == 0
+    assert first_executor._shutdown is True
+
+    with TestClient(app) as client:
+        assert auth.get_password_pool_stats()["active_executor"] == 1
+        assert auth._password_pool_bucket is not None
+        second_executor = auth._password_pool_bucket.executor
+        assert second_executor is not first_executor
+        res = client.post(
+            "/auth/token",
+            data={"username": "manager", "password": "manager123"},
+        )
+        assert res.status_code == 200
+
+    assert auth.get_password_pool_stats()["active_executor"] == 0
+    assert second_executor._shutdown is True
