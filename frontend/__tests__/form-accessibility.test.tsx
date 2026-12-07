@@ -324,7 +324,7 @@ describe('Reconciled page forms accessibility and error handling', () => {
   it('reconciles /orders with ProductOrderRow unique IDs, Select controls, and FormErrorBanner', async () => {
     assert.equal(ProductOrderRow, ProductPickerRow)
     api.get = (async (url: string) => {
-      if (url === '/inventory') {
+      if (url === '/inventory/') {
         return {
           data: [
             { id: 1, name: 'Espresso', price: 3.0, stock: 10 },

@@ -81,7 +81,8 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
 
     await page.route(
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+        url.origin === 'http://localhost:8000' &&
+        url.pathname === '/inventory/',
       async (route) => {
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
@@ -100,7 +101,7 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
 
     await page.route(
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+        url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
       async (route) => {
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
@@ -246,7 +247,7 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
 
     await page.route(
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/users',
+        url.origin === 'http://localhost:8000' && url.pathname === '/users/',
       async (route) => {
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
@@ -321,7 +322,8 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
 
     await page.route(
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+        url.origin === 'http://localhost:8000' &&
+        url.pathname === '/inventory/',
       async (route) => {
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })

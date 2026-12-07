@@ -67,7 +67,7 @@ export const CreateProductForm = memo(function CreateProductForm({
       if (onSubmitCreate) {
         await onSubmitCreate(payload)
       } else {
-        const res = await api.post('/inventory', payload)
+        const res = await api.post('/inventory/', payload)
         onCreated(res?.data)
       }
       toast({ title: 'Product created', description: newItem.name })
@@ -341,7 +341,7 @@ export default function Inventory() {
     setIsLoading(true)
     setLoadError(null)
     return api
-      .get('/inventory')
+      .get('/inventory/')
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -466,7 +466,7 @@ export default function Inventory() {
       }
 
       try {
-        const res = await api.post('/inventory', payload)
+        const res = await api.post('/inventory/', payload)
         const created = toProductItem(res?.data)
         if (created) {
           if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)

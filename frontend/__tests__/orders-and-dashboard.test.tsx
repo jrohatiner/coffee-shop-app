@@ -139,8 +139,8 @@ describe('Orders page', () => {
 
     let currentProducts = sampleProducts
     api.get = (async (url: string) => {
-      if (url === '/orders') return { data: sampleOrders } as any
-      if (url === '/inventory') return { data: currentProducts } as any
+      if (url === '/orders/') return { data: sampleOrders } as any
+      if (url === '/inventory/') return { data: currentProducts } as any
       throw new Error(`Unexpected GET ${url}`)
     }) as any
 

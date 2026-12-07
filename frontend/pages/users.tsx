@@ -48,7 +48,7 @@ export const CreateUserForm = memo(function CreateUserForm({
 
     setErrors({})
     try {
-      await api.post('/users', form)
+      await api.post('/users/', form)
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
       setForm({ username: '', password: '', is_manager: false })
@@ -195,7 +195,7 @@ export default function Users() {
     setIsLoading(true)
     setLoadError(null)
     return api
-      .get('/users')
+      .get('/users/')
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
