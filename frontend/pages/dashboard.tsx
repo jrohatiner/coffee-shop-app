@@ -92,6 +92,7 @@ export default function Dashboard() {
   if (!user || isNonManager) return null
 
   return (
+    <div className="space-y-6">
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Dashboard</h1>
       {isLoading && (
@@ -102,17 +103,17 @@ export default function Dashboard() {
       {!isLoading && error && <FormErrorBanner message={error} />}
       {!isLoading && !error && summary && (
         <>
-          <div className="p-4 border rounded">
+          <div className="p-4 border rounded break-words">
             <h2 className="font-semibold">Total Sales</h2>
             <div className="text-2xl">
               ${summary.totalSales?.toFixed?.(2) ?? 0}
             </div>
           </div>
-          <div className="p-4 border rounded">
+          <div className="p-4 border rounded break-words">
             <h2 className="font-semibold">Recent Orders</h2>
-            <ul className="list-disc ml-5">
+            <ul className="list-disc ml-5 space-y-1">
               {recentOrders.map(({ order: o, formattedCreatedAt }) => (
-                <li key={o.id}>
+                <li key={o.id} className="break-words">
                   #{o.id} — {o.status} — {formattedCreatedAt}
                 </li>
               ))}

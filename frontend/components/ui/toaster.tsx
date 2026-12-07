@@ -117,7 +117,7 @@ export const ToasterView = ({
   return (
     <section
       aria-label="Notifications"
-      className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2 px-4 sm:px-0"
+      className="pointer-events-none fixed bottom-4 inset-x-4 z-50 flex flex-col gap-2 sm:left-auto sm:right-4 sm:w-full sm:max-w-sm"
     >
       <div
         role="alert"

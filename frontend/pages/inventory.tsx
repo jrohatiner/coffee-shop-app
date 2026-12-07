@@ -102,6 +102,7 @@ export const CreateProductForm = memo(function CreateProductForm({
   }
 
   return (
+    <section className="border rounded p-3 sm:p-4 space-y-3">
     <section className="border rounded p-4 flex flex-col gap-3">
       <h2 className="font-semibold text-lg">Create New Product</h2>
       <div className="grid gap-3 max-w-lg">
@@ -257,6 +258,8 @@ export const ProductRow = memo(function ProductRow({
   const productLabel = product.name.trim() || `Product #${product.id}`
 
   return (
+    <fieldset className="min-w-0 border rounded p-3 sm:p-4 space-y-2 max-w-lg">
+      <legend id={legendId} className="px-1 font-medium break-words">
     <fieldset className="min-w-0 border rounded p-4 grid gap-2 max-w-lg">
       <legend id={legendId} className="px-1 font-medium">
         {productLabel}
@@ -327,6 +330,8 @@ export const ProductRow = memo(function ProductRow({
           }}
         />
       </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" contextLabel={productLabel} onClick={handleSave}>
       <div className="flex gap-2">
         <Button
           type="button"
@@ -358,9 +363,9 @@ export const ReadOnlyProductRow = memo(function ReadOnlyProductRow({
   const productLabel = product.name.trim() || `Product #${product.id}`
 
   return (
-    <li className="flex items-center justify-between border rounded p-4 max-w-lg">
-      <span className="font-medium">{productLabel}</span>
-      <span className="text-sm text-gray-700">
+    <li className="flex flex-wrap items-center justify-between gap-2 border rounded p-3 sm:p-4 max-w-lg">
+      <span className="font-medium min-w-0 break-words">{productLabel}</span>
+      <span className="text-sm text-gray-700 break-words">
         ${product.price.toFixed(2)} · Stock: {product.stock}
       </span>
     </li>
@@ -389,12 +394,16 @@ const InventoryPagination = memo(function InventoryPagination({
   nextButtonRef?: RefObject<HTMLButtonElement>
 }) {
   return (
-    <div className="flex items-center justify-between pt-2 max-w-lg">
-      <div role="status" aria-live="polite" className="text-sm text-gray-700">
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 max-w-lg">
+      <div
+        role="status"
+        aria-live="polite"
+        className="min-w-0 break-words text-sm text-gray-700"
+      >
         Page {page} of {totalPages} · Showing {startItem}–{endItem} of{' '}
         {totalCount} {totalCount === 1 ? 'product' : 'products'}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           ref={prevButtonRef}
           type="button"
@@ -911,6 +920,7 @@ export default function Inventory() {
   const endItem = pageOffset + visibleProducts.length
 
   return (
+    <div className="space-y-6">
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Inventory</h1>
 

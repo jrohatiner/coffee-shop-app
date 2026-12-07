@@ -71,11 +71,13 @@ export default function OrderDetailModal({
       onOpenChange={onClose}
       aria-labelledby={titleId}
     >
+      <div className="space-y-2 min-w-0 break-words">
+        <h2 id={titleId} className="text-lg font-semibold break-words">
       <div className="flex flex-col items-start gap-2">
         <h2 id={titleId} className="text-lg font-semibold">
           Order #{order.id}
         </h2>
-        <div>Status: {displayStatus}</div>
+        <div className="break-words">Status: {displayStatus}</div>
         <div>Items:</div>
         {isLoading && (
           <div role="status" className="text-sm text-gray-600">
@@ -83,14 +85,14 @@ export default function OrderDetailModal({
           </div>
         )}
         {!isLoading && state.error && (
-          <div role="alert" className="text-sm text-red-600">
+          <div role="alert" className="text-sm text-red-600 break-words">
             {state.error}
           </div>
         )}
         {!isLoading && !state.error && (
-          <ul className="list-disc ml-5">
+          <ul className="list-disc ml-5 space-y-1">
             {state.detail?.items?.map((it) => (
-              <li key={it.id}>
+              <li key={it.id} className="break-words">
                 {it.product?.name ?? 'Item'} × {it.quantity}
               </li>
             ))}

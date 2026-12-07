@@ -57,7 +57,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
         aria-invalid={resolvedAriaInvalid}
         aria-describedby={describedBy}
         className={twMerge(
-          'border border-control rounded px-3 py-2 bg-white text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600',
+          'border border-control rounded px-3 py-2 max-w-full min-w-0 bg-white text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600',
           hasError && 'border-red-700 focus-visible:outline-red-700',
           className
         )}
@@ -73,6 +73,13 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
 
     return (
       <div
+        className={
+          wrapperClassName
+            ? twMerge('min-w-0', wrapperClassName)
+            : hideLabel
+              ? 'min-w-0'
+              : 'min-w-0 space-y-1'
+        }
         className={wrapperClassName || (hideLabel ? '' : 'flex flex-col gap-1')}
       >
         {label && (

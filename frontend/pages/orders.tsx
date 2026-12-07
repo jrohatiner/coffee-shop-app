@@ -30,6 +30,7 @@ import { useSocket } from '../hooks/useSocket'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import type { Socket } from 'socket.io-client'
 import {
   extractOrderStockDelta,
@@ -76,12 +77,12 @@ export const ProductOrderRow = memo(function ProductOrderRow({
   const qtyInputId = `${baseId}-qty`
 
   return (
-    <div className="flex items-center justify-between border rounded p-2">
-      <div className="flex flex-col">
-        <span id={headingId} className="font-medium">
+    <div className="flex flex-wrap items-center justify-between gap-2 border rounded p-2">
+      <div className="flex flex-col min-w-0 break-words">
+        <span id={headingId} className="font-medium break-words">
           {product.name}
         </span>
-        <span className="text-sm text-gray-600">
+        <span className="text-sm text-gray-600 break-words">
           ${product.price.toFixed(2)} · stock {product.stock}
         </span>
       </div>
@@ -89,7 +90,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
         id={qtyInputId}
         label="Qty"
         labelId={qtyLabelId}
-        wrapperClassName="flex items-center gap-2"
+        wrapperClassName="flex items-center gap-2 shrink-0"
         labelClassName="inline text-sm font-normal"
         aria-labelledby={`${headingId} ${qtyLabelId}`}
         type="number"
@@ -229,8 +230,8 @@ const CartSummary = memo(function CartSummary({
           const p = productById.get(Number(pid))
           if (!p) return null
           return (
-            <li key={pid} className="flex justify-between">
-              <span>{p.name}</span>
+            <li key={pid} className="flex flex-wrap justify-between gap-2">
+              <span className="min-w-0 break-words">{p.name}</span>
               <span>× {qty}</span>
             </li>
           )
@@ -423,27 +424,30 @@ export const OrderRow = memo(function OrderRow({
 
   return (
     <TableRow>
-      <TableRowHeader>{order.id}</TableRowHeader>
-      <TableCell>{order.status}</TableCell>
-      <TableCell>{displayDate}</TableCell>
-      <TableCell className="flex gap-2">
-        <Button
-          ref={setViewButtonRef}
-          contextLabel={contextLabel}
-          onClick={() => onSelect(order)}
-        >
-          View
-        </Button>
-        {order.status !== 'cancelled' && order.status !== 'completed' && (
+      <TableRowHeader mobileLabel="ID">{order.id}</TableRowHeader>
+      <TableCell mobileLabel="Status">{order.status}</TableCell>
+      <TableCell mobileLabel="Created">{displayDate}</TableCell>
+      <TableCell mobileLabel="Actions">
+        <div className="flex flex-wrap gap-2">
           <Button
+            ref={setViewButtonRef}
             ref={setCancelButtonRef}
             variant="destructive"
             contextLabel={contextLabel}
-            onClick={() => onCancel(order.id)}
+            onClick={() => onSelect(order)}
           >
-            Cancel
+            View
           </Button>
-        )}
+          {order.status !== 'cancelled' && order.status !== 'completed' && (
+            <Button
+              ref={setCancelButtonRef}
+              contextLabel={contextLabel}
+              onClick={() => onCancel(order.id)}
+            >
+              Cancel
+            </Button>
+          )}
+        </div>
       </TableCell>
     </TableRow>
   )
@@ -472,6 +476,28 @@ export const OrdersTable = memo(function OrdersTable({
   )
 
   return (
+    <Table caption="Orders" hideCaption stackOnMobile>
+      <TableHeader>
+        <TableRow>
+          <TableHead>ID</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Created</TableHead>
+          <TableHead>Actions</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {orderRows.map(({ order: o, formattedCreatedAt }) => (
+          <OrderRow
+            key={o.id}
+            order={o}
+            formattedCreatedAt={formattedCreatedAt}
+            onSelect={onSelect}
+            onCancel={onCancel}
+            onRegisterViewButton={onRegisterViewButton}
+            onRegisterCancelButton={onRegisterCancelButton}
+          />
+        ))}
+        {orders.length === 0 && (
     <div className="relative overflow-x-auto">
       <Table caption="Orders" hideCaption>
         <TableHeader>
@@ -597,30 +623,18 @@ const OrdersPagination = memo(function OrdersPagination({
   nextButtonRef?: RefObject<HTMLButtonElement>
 }) {
   return (
-    <div className="flex items-center justify-between pt-2">
-      <div role="status" aria-live="polite" className="text-sm text-gray-700">
-        Page {page} · Showing {ordersCount}{' '}
-        {ordersCount === 1 ? 'order' : 'orders'}
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          ref={prevButtonRef}
-          disabled={page <= 1}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onPrevPage}
-        >
-          Previous
-        </Button>
-        <Button
-          ref={nextButtonRef}
-          disabled={!hasMore}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onNextPage}
-        >
-          Next
-        </Button>
-      </div>
-    </div>
+    <PaginationControls
+      page={page}
+      itemCount={ordersCount}
+      singularLabel="order"
+      pluralLabel="orders"
+      hasMore={hasMore}
+      onPrevPage={onPrevPage}
+      onNextPage={onNextPage}
+      prevButtonRef={prevButtonRef}
+      nextButtonRef={nextButtonRef}
+      announceStatus
+    />
   )
 })
 
@@ -1263,6 +1277,7 @@ export default function Orders() {
   if (!user) return null
 
   return (
+    <div className="space-y-8">
     <div className="flex flex-col gap-8">
       <h1
         id="orders-heading"
