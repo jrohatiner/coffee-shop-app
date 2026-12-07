@@ -16,9 +16,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  backend-checks:
-    name: Backend Checks
+  backend-static-and-tests:
+    name: Backend Static Analysis & Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:15
@@ -43,15 +44,23 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: 'backend/requirements.txt'
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
-      - name: Install backend and test dependencies
+      - name: Install hash-locked backend and dev dependencies
         working-directory: backend
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          pip install --require-hashes -r requirements.txt
-          pip install pytest httpx websockets
+          pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+
+      - name: Run Ruff lint, format check, and strict Mypy
+        run: |
+          set -euo pipefail
+          ruff check --config backend/pyproject.toml backend
+          ruff format --check --config backend/pyproject.toml backend
+          mypy --config-file backend/pyproject.toml backend
 
       - name: Smoke check startup import and seed on SQLite default
         working-directory: backend
@@ -82,15 +91,12 @@ jobs:
           PYTHONPATH: .
         run: |
           set -euo pipefail
-          if [ -d tests ] && ls tests/test_*.py >/dev/null 2>&1; then
-            python -m pytest -v
-          else
-            echo "No test modules found under backend/tests"
-          fi
+          python -m pytest -v
 
-  frontend-build:
-    name: Frontend Build
+  frontend-checks-and-unit-tests:
+    name: Frontend Checks & Unit Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -112,18 +118,161 @@ jobs:
             ${{ runner.os }}-nextjs-${{ hashFiles('frontend/package-lock.json') }}-
             ${{ runner.os }}-nextjs-
 
+      - name: Validate Firebase Hosting config and .firebaserc
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const assert = require("node:assert/strict");
+
+            const firebaseConfig = JSON.parse(fs.readFileSync("firebase.json", "utf8"));
+            assert.equal(firebaseConfig.hosting?.public, "out", "hosting.public must be out");
+            assert.equal(firebaseConfig.hosting?.cleanUrls, true, "hosting.cleanUrls must be true");
+
+            const rewrites = firebaseConfig.hosting?.rewrites ?? [];
+            const expectedSources = ["/api/**", "/ws/**"];
+            assert.deepEqual(
+              rewrites.map((entry) => entry.source),
+              expectedSources,
+              "hosting.rewrites must only include /api/** and /ws/**"
+            );
+            for (const source of expectedSources) {
+              const rule = rewrites.find((entry) => entry.source === source);
+              assert.ok(rule, `Missing rewrite for ${source}`);
+              assert.equal(rule.run?.serviceId, "coffee-backend", `Rewrite ${source} must target coffee-backend`);
+              assert.equal(rule.run?.region, "us-central1", `Rewrite ${source} must target us-central1`);
+            }
+
+            const firebasercRaw = fs.readFileSync(".firebaserc", "utf8");
+            assert.ok(
+              !firebasercRaw.includes("YOUR_FIREBASE_PROJECT_ID"),
+              ".firebaserc must not contain YOUR_FIREBASE_PROJECT_ID placeholder"
+            );
+            JSON.parse(firebasercRaw);
+          '
+
       - name: Install frontend dependencies
         working-directory: frontend
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
 
+      - name: Run TypeScript typecheck, ESLint, Prettier, and unit tests
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm run typecheck
+          npm run lint
+          npm run format:check
+          npm run test:unit
+          node --test __tests__/orderState.test.mjs
+
+      - name: Build static export and audit bundle
       - name: Lint CSS, check formatting, and build Next.js frontend
         working-directory: frontend
         env:
+          NEXT_PUBLIC_API_URL: '/'
           NEXT_TELEMETRY_DISABLED: '1'
         run: |
           set -euo pipefail
           npm run lint:css
           npm run format:check
           npm run build
+
+          expected_pages=(
+            "index.html"
+            "login.html"
+            "dashboard.html"
+            "orders.html"
+            "inventory.html"
+            "reports.html"
+            "users.html"
+            "404.html"
+          )
+          for page in "${expected_pages[@]}"; do
+            if [ ! -f "out/$page" ]; then
+              echo "::error::Missing expected static page out/$page" >&2
+              exit 1
+            fi
+          done
+
+          html_count="$(find out -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')"
+          if [ "$html_count" -ne 8 ]; then
+            echo "::error::Expected 8 HTML files in frontend/out, found $html_count" >&2
+            exit 1
+          fi
+
+          if grep -rnF 'http://localhost:8000' out/; then
+            echo "::error::Found forbidden http://localhost:8000 reference in frontend/out" >&2
+            exit 1
+          fi
+
+          (
+            cd out
+            find . -type f ! -name 'manifest.sha256' -print0 \
+              | LC_ALL=C sort -z \
+              | xargs -0 sha256sum > manifest.sha256
+            sha256sum -c manifest.sha256
+          )
+
+  frontend-e2e:
+    name: Frontend Playwright E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'frontend/package-lock.json'
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Install Playwright Chromium browser
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "${PLAYWRIGHT_CACHE_HIT:-}" = "true" ]; then
+            npx playwright install-deps chromium
+          else
+            npx playwright install --with-deps chromium
+          fi
+
+      - name: Run Playwright E2E suite
+        working-directory: frontend
+        env:
+          CI: 'true'
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          npm run test:e2e
+
+      - name: Upload Playwright failure traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            frontend/test-results/
+            frontend/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
