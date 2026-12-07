@@ -7,6 +7,7 @@ This file defines repository conventions, deterministic dependency management, p
 - `backend/` — FastAPI, SQLAlchemy 2.0.x, JWT (`python-jose` + `bcrypt`), and `python-socketio` ASGI backend running on Python 3.11 (`app/main.py`, `seed.py`, `tests/`, `pyproject.toml`, `requirements.in`, `requirements.txt`, `requirements-dev.in`, `requirements-dev.txt`, `Dockerfile`, `.dockerignore`, `cloudbuild.yaml`, `.env.example`) deployed to Cloud Run as `coffee-backend` in `us-central1`.
   - REST routers in `backend/app/main.py`: `/api/auth`, `/api/dashboard`, `/api/orders`, `/api/inventory`, `/api/reports`, `/api/users` (with legacy root prefixes `/auth`, `/dashboard`, `/orders`, `/inventory`, `/reports`, `/users` retained for compatibility).
   - Socket.IO ASGI endpoint in `backend/app/websockets.py`: mounted at `/ws` with `socketio_path='/ws/socket.io'`.
+- `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
 - `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, Radix UI Toast, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
 - `.github/workflows/ci.yml` — Three unconditional parallel GitHub Actions jobs (`backend-static-and-tests`, `frontend-checks-and-unit-tests`, and `frontend-e2e`) triggered on every push and pull request to `main` (with no `paths:` filters).
 - `.github/workflows/deploy-frontend.yml` — Frontend static export verification (`verify`, enforcing TypeScript, ESLint, Prettier, unit tests, Firebase config, and static export bundle audit) and Workload Identity Federation deployment with SHA-256 manifest provenance attestation (`deploy`), triggered on `main` pushes and `workflow_dispatch`.
@@ -275,12 +276,14 @@ JWT_SECRET="local-dev-jwt-secret-key-12345" PYTHONPATH=. python -m pytest -v
 cd frontend
 npm ci --no-audit --no-fund
 
+# Strict TypeScript typechecking (tsc --noEmit)
 # Static analysis & unit tests (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
 npm run typecheck
 npm run lint
 npm run lint:css
 npm run format:check
 npm run test:unit
+npm run test:e2e
 node --test __tests__/orderState.test.mjs
 
 # Production Next.js static export build

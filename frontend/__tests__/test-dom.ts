@@ -1,9 +1,6 @@
 import React from 'react'
-import { createRequire } from 'node:module'
-
-const requireModule = createRequire(__filename)
-const { createRoot } = requireModule('react-dom/client')
-const { act } = requireModule('react-dom/test-utils')
+import { createRoot } from 'react-dom/client'
+import { act } from 'react-dom/test-utils'
 
 export type EventInitDict = {
   bubbles?: boolean
@@ -625,7 +622,7 @@ export const render = (ui: React.ReactElement) => {
   const doc = installDomGlobals()
   const container = doc.createElement('div')
   doc.body.appendChild(container)
-  const root = createRoot(container)
+  const root = createRoot(container as unknown as Element)
 
   act(() => {
     root.render(ui)

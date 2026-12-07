@@ -1,18 +1,7 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
-import api from '../lib/api'
-import * as dateFormatModule from '../lib/dateFormat'
-import { formatOrderDate } from '../lib/dateFormat'
-import OrderDetailModal from '../components/OrderDetailModal'
 import type { DashboardSummary, ProductOut } from '../types/api'
-
-// Stub next/router and socket.io-client via CommonJS cache before importing pages
-const requireModule = createRequire(__filename)
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
 
 type SocketHandler = (...args: unknown[]) => void
 
@@ -27,16 +16,39 @@ const fakeRouter = {
   },
 }
 
-routerModule.useRouter = () => fakeRouter
-socketIoModule.io = () => ({
+const mockUseRouter = jest.fn(() => fakeRouter)
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn(() => ({
   on: (event: string, cb: SocketHandler) => {
     socketListeners[event] = socketListeners[event] || []
     socketListeners[event].push(cb)
   },
   disconnect: () => {},
+}))
+jest.mock('socket.io-client', () => ({
+  io: () => mockIo(),
+}))
+
+const formatOrderDateSpy = jest.fn()
+jest.mock('../lib/dateFormat', () => {
+  const actual =
+    jest.requireActual<typeof import('../lib/dateFormat')>('../lib/dateFormat')
+  return {
+    __esModule: true,
+    ...actual,
+    formatOrderDate: (createdAt: string) => {
+      formatOrderDateSpy(createdAt)
+      return actual.formatOrderDate(createdAt)
+    },
+  }
 })
 
-// Import pages after stubs are installed
+import api from '../lib/api'
+import { formatOrderDate } from '../lib/dateFormat'
+import OrderDetailModal from '../components/OrderDetailModal'
 import Orders from '../pages/orders'
 import Dashboard from '../pages/dashboard'
 
@@ -107,10 +119,6 @@ interface TestGlobal {
 
 const testGlobal = globalThis as unknown as TestGlobal
 
-const mutableDateFormatModule = dateFormatModule as {
-  formatOrderDate: typeof dateFormatModule.formatOrderDate
-}
-
 describe('Orders page', () => {
   const originalApiGet = api.get
   const originalToLocaleString = Date.prototype.toLocaleString
@@ -167,12 +175,7 @@ describe('Orders page', () => {
       return originalToLocaleString.apply(this, args)
     }
 
-    const originalFormatOrderDate = dateFormatModule.formatOrderDate
-    let formatOrderDateCalls = 0
-    mutableDateFormatModule.formatOrderDate = function (createdAt: string) {
-      formatOrderDateCalls++
-      return originalFormatOrderDate(createdAt)
-    }
+    formatOrderDateSpy.mockClear()
 
     const originalArrayFind = Array.prototype.find
     let productFindCalls = 0
@@ -201,7 +204,7 @@ describe('Orders page', () => {
       // Zero calls to Date.prototype.toLocaleString
       assert.equal(toLocaleStringCalls, 0)
       // formatOrderDate ran once per order in sampleOrders (2 orders)
-      assert.equal(formatOrderDateCalls, 2)
+      assert.equal(formatOrderDateSpy.mock.calls.length, 2)
 
       // Check rendered table rows contain valid formatted date and 'Invalid Date'
       const rows = renderer.root.findAllByType('tr')
@@ -239,7 +242,7 @@ describe('Orders page', () => {
       // Cart items resolved via O(1) Map lookup without products.find and without reformatting dates
       assert.equal(productFindCalls, 0)
       assert.equal(toLocaleStringCalls, 0)
-      assert.equal(formatOrderDateCalls, 2)
+      assert.equal(formatOrderDateSpy.mock.calls.length, 2)
 
       const cartListItems = renderer.root
         .findByType('ul')
@@ -281,7 +284,7 @@ describe('Orders page', () => {
         'items',
       ])
       assert.equal(toLocaleStringCalls, 0)
-      assert.equal(formatOrderDateCalls, 2)
+      assert.equal(formatOrderDateSpy.mock.calls.length, 2)
 
       // Close modal
       await act(async () => {
@@ -289,7 +292,6 @@ describe('Orders page', () => {
       })
       assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
     } finally {
-      mutableDateFormatModule.formatOrderDate = originalFormatOrderDate
       Array.prototype.find = originalArrayFind
       renderer?.unmount()
     }

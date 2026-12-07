@@ -20,33 +20,116 @@ function createJwt(
   return `${header}.${payload}.sig`
 }
 
+const API_PREFIXES = [
+  '/auth',
+  '/dashboard',
+  '/orders',
+  '/inventory',
+  '/reports',
+  '/users',
+]
+
+function getApiPath(url: URL): string | null {
+  const { pathname } = url
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 async function mockBackendApi(page: Page, validJwt: string) {
   await page.route('**/ws/**', async (route) => {
     await route.abort()
   })
 
-  await page.route('http://localhost:8000/**', async (route) => {
-    const url = new URL(route.request().url())
-    if (url.pathname === '/auth/token') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ access_token: validJwt, token_type: 'bearer' }),
-      })
-      return
-    }
-    if (url.pathname === '/dashboard/summary') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          totalSales: 284.5,
-          recentOrders: [
+  await page.route(
+    (url) => getApiPath(url) !== null,
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
+      const apiPath = getApiPath(new URL(route.request().url()))
+      if (apiPath === '/auth/token') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            access_token: validJwt,
+            token_type: 'bearer',
+          }),
+        })
+        return
+      }
+      if (apiPath === '/dashboard/summary') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            totalSales: 284.5,
+            recentOrders: [
+              {
+                id: 101,
+                status: 'completed',
+                created_at: '2026-11-20T15:30:00Z',
+              },
+            ],
+          }),
+        })
+        return
+      }
+      if (apiPath === '/orders') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'x-has-more': 'false' },
+          body: JSON.stringify([
             {
               id: 101,
               status: 'completed',
               created_at: '2026-11-20T15:30:00Z',
             },
+          ]),
+        })
+        return
+      }
+      if (apiPath === '/inventory') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { id: 1, name: 'Espresso', price: 3.5, stock: 25 },
+          ]),
+        })
+        return
+      }
+      if (apiPath?.startsWith('/reports/')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { id: 1, report_type: 'daily', total_sales: 284.5 },
+          ]),
+        })
+        return
+      }
+      if (apiPath === '/users') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { id: 1, username: 'manager@coffeeshop.example', is_manager: true },
+          ]),
+        })
+        return
+      }
           ],
         }),
       })
@@ -87,12 +170,10 @@ async function mockBackendApi(page: Page, validJwt: string) {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify([
-          { id: 1, username: 'manager@coffeeshop.example', is_manager: true },
-        ]),
+        body: '[]',
       })
-      return
     }
+  )
     if (
       url.pathname === '/orders' ||
       url.pathname === '/inventory' ||
@@ -229,13 +310,23 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
 
     await mockBackendApi(page, staffJwt)
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        (url.pathname === '/dashboard/summary' ||
-          url.pathname.startsWith('/reports/') ||
-          url.pathname.startsWith('/users')),
+      (url) => {
+        const apiPath = getApiPath(url)
+        return (
+          apiPath === '/dashboard/summary' ||
+          Boolean(apiPath?.startsWith('/reports/')) ||
+          Boolean(apiPath?.startsWith('/users'))
+        )
+      },
       async (route) => {
-        managerEndpointHits.push(new URL(route.request().url()).pathname)
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        const apiPath = getApiPath(new URL(route.request().url()))
+        if (apiPath) {
+          managerEndpointHits.push(apiPath)
+        }
         await route.fulfill({
           status: 403,
           contentType: 'application/json',

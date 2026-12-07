@@ -1,17 +1,7 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
-import api from '../lib/api'
-import Input from '../components/ui/Input'
-import Select from '../components/ui/Select'
-import { clearToasts } from '../components/ui/use-toast'
 import type { OrderOut, ProductOut, UserOut } from '../types/api'
-
-const requireModule = createRequire(__filename)
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
 
 let pushedRoutes: string[] = []
 const fakeRouter = {
@@ -22,12 +12,23 @@ const fakeRouter = {
   },
 }
 
-routerModule.useRouter = () => fakeRouter
-socketIoModule.io = () => ({
+const mockUseRouter = jest.fn(() => fakeRouter)
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn(() => ({
   on: () => {},
   disconnect: () => {},
-})
+}))
+jest.mock('socket.io-client', () => ({
+  io: () => mockIo(),
+}))
 
+import api from '../lib/api'
+import Input from '../components/ui/Input'
+import Select from '../components/ui/Select'
+import { clearToasts } from '../components/ui/use-toast'
 import Login from '../pages/login'
 import Inventory, { ProductRow } from '../pages/inventory'
 import Orders, { ProductOrderRow, ProductPickerRow } from '../pages/orders'

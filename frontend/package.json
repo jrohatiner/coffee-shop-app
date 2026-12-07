@@ -11,9 +11,9 @@
     "lint:css": "stylelint \"**/*.css\" --ignore-path .prettierignore",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test:unit": "node scripts/run-tests.cjs && jest",
+    "test:unit": "jest",
     "test:e2e": "playwright test",
-    "test": "node scripts/run-tests.cjs && jest && playwright test"
+    "test": "jest"
   },
   "dependencies": {
     "axios": "^1.6.7",
