@@ -45,8 +45,12 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
 
   await page.route(
     (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+      url.pathname === '/api/inventory/' || url.pathname === '/inventory/',
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return
@@ -61,9 +65,12 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   )
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+    (url) => url.pathname === '/api/orders/' || url.pathname === '/orders/',
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return

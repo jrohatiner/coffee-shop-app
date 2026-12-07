@@ -30,6 +30,7 @@ if get_configured_database_url() is None:
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
+from app import websockets as ws_module  # noqa: E402
 from app.main import app  # noqa: E402
 
 test_engine = build_test_engine(
@@ -46,14 +47,11 @@ def _dispose_ws_test_engine():
 
 
 @pytest.fixture(autouse=True)
-def reset_db():
-    prev_engine = database.engine
-    prev_bind = database.SessionLocal.kw.get("bind")
-    database.engine = test_engine
-    database.SessionLocal.configure(bind=test_engine)
-    models.Base.metadata.drop_all(bind=test_engine)
-    models.Base.metadata.create_all(bind=test_engine)
 def reset_db(monkeypatch):
+    prev_bind = database.SessionLocal.kw.get("bind")
+    monkeypatch.delitem(app.dependency_overrides, database.get_db, raising=False)
+    monkeypatch.delitem(app.dependency_overrides, auth.get_current_user, raising=False)
+    monkeypatch.setattr(ws_module, "_fastapi_app", app)
     monkeypatch.setattr(database, "engine", test_engine)
     database.SessionLocal.configure(bind=test_engine)
     reset_test_database(test_engine)
@@ -71,11 +69,8 @@ def reset_db(monkeypatch):
     try:
         yield
     finally:
-        database.engine = prev_engine
         if prev_bind is not None:
             database.SessionLocal.configure(bind=prev_bind)
-    yield
-    test_engine.dispose()
 
 
 @pytest.fixture

@@ -64,7 +64,7 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/inventory',
+    '**/inventory/',
     fulfillJson([
       {
         id: 1,
@@ -99,7 +99,7 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/orders?*',
+    '**/orders/?*',
     fulfillJson(
       [
         {
@@ -129,7 +129,7 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/users',
+    '**/users/',
     fulfillJson([
       {
         id: 1,

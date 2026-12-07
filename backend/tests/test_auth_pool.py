@@ -770,6 +770,37 @@ def test_20_request_put_inventory_burst_executes_20_checkouts(pool_env, monkeypa
     }
 
     async def _run_burst():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            responses = await asyncio.gather(
+                *[
+                    client.put(
+                        f"/inventory/{pid}",
+                        json={
+                            "name": f"Updated Burst Product {pid}",
+                            "price": 4.25,
+                            "stock": 60 + pid,
+                        },
+                        headers=headers,
+                    )
+                    for pid in product_ids
+                ]
+            )
+            await flush_broadcast_queue()
+            return responses
+
+    with _PoolAndCommitTracker(pool_env) as tracker:
+        responses = asyncio.run(_run_burst())
+        assert all(r.status_code == 200 for r in responses)
+        assert tracker.checkouts == 20
+        assert tracker.commits == 20
+        assert tracker.post_commit_selects == []
+
+    assert pool_env.pool.checkedout() == 0
+
+
 def test_auth_and_create_user_execute_on_dedicated_pool_with_zero_anyio_tokens(
     pool_env, monkeypatch
 ):
@@ -1009,31 +1040,67 @@ def test_authentication_backlog_cap_returns_503_on_overflow(pool_env, monkeypatc
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test"
         ) as client:
-            responses = await asyncio.gather(
-                *[
-                    client.put(
-                        f"/inventory/{pid}",
-                        json={
-                            "name": f"Updated Burst Product {pid}",
-                            "price": 4.25,
-                            "stock": 60 + pid,
-                        },
-                        headers=headers,
+            # Fill 2 active worker slots + 2 queued backlog slots (total capacity = 4)
+            admitted_tasks = [
+                asyncio.create_task(
+                    client.post(
+                        "/auth/token",
+                        data={"username": "manager", "password": "manager123"},
                     )
-                    for pid in product_ids
-                ]
+                )
+                for _ in range(4)
+            ]
+
+            pinned = await asyncio.to_thread(both_workers_pinned.wait, 5.0)
+            assert pinned, "Expected 2 dedicated workers to be occupied"
+
+            for _ in range(100):
+                if auth.get_password_pool_stats()["in_flight"] == 4:
+                    break
+                await asyncio.sleep(0.005)
+            assert auth.get_password_pool_stats()["in_flight"] == 4
+            assert auth.get_password_pool_stats()["queued"] == 2
+
+            # 5th login and concurrent user-creation exceed backlog cap -> HTTP 503
+            overflow_login = await client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
             )
-            await flush_broadcast_queue()
-            return responses
+            assert overflow_login.status_code == 503
+            assert overflow_login.headers.get("retry-after") == "1"
 
-    with _PoolAndCommitTracker(pool_env) as tracker:
-        responses = asyncio.run(_run_burst())
-        assert all(r.status_code == 200 for r in responses)
-        assert tracker.checkouts == 20
-        assert tracker.commits == 20
-        assert tracker.post_commit_selects == []
+            overflow_create = await client.post(
+                "/users/",
+                json={
+                    "username": "overflow_staff",
+                    "password": "pw123",
+                    "is_manager": False,
+                },
+                headers=headers,
+            )
+            assert overflow_create.status_code == 503
 
-    assert pool_env.pool.checkedout() == 0
+            # Non-auth endpoints remain completely unblocked
+            inv_resp = await client.get("/inventory/", headers=headers)
+            assert inv_resp.status_code == 200
+
+            release_workers.set()
+            admitted_responses = await asyncio.gather(*admitted_tasks)
+            assert all(r.status_code == 200 for r in admitted_responses)
+            assert auth.get_password_pool_stats()["in_flight"] == 0
+
+            # Subsequent auth requests succeed normally after backlog drains
+            recovered = await client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert recovered.status_code == 200
+
+    try:
+        asyncio.run(exercise_cap())
+    finally:
+        release_workers.set()
+        auth.shutdown_password_executor()
 
 
 def test_delete_user_revokes_bearer_token_on_very_next_request(pool_env, monkeypatch):
@@ -1097,67 +1164,6 @@ def test_delete_user_revokes_bearer_token_on_very_next_request(pool_env, monkeyp
         assert next_async.json()["detail"] == "Could not validate credentials"
 
     assert pool_env.pool.checkedout() == 0
-            # Fill 2 active worker slots + 2 queued backlog slots (total capacity = 4)
-            admitted_tasks = [
-                asyncio.create_task(
-                    client.post(
-                        "/auth/token",
-                        data={"username": "manager", "password": "manager123"},
-                    )
-                )
-                for _ in range(4)
-            ]
-
-            pinned = await asyncio.to_thread(both_workers_pinned.wait, 5.0)
-            assert pinned, "Expected 2 dedicated workers to be occupied"
-
-            for _ in range(100):
-                if auth.get_password_pool_stats()["in_flight"] == 4:
-                    break
-                await asyncio.sleep(0.005)
-            assert auth.get_password_pool_stats()["in_flight"] == 4
-            assert auth.get_password_pool_stats()["queued"] == 2
-
-            # 5th login and concurrent user-creation exceed backlog cap -> HTTP 503
-            overflow_login = await client.post(
-                "/auth/token",
-                data={"username": "manager", "password": "manager123"},
-            )
-            assert overflow_login.status_code == 503
-            assert overflow_login.headers.get("retry-after") == "1"
-
-            overflow_create = await client.post(
-                "/users/",
-                json={
-                    "username": "overflow_staff",
-                    "password": "pw123",
-                    "is_manager": False,
-                },
-                headers=headers,
-            )
-            assert overflow_create.status_code == 503
-
-            # Non-auth endpoints remain completely unblocked
-            inv_resp = await client.get("/inventory/", headers=headers)
-            assert inv_resp.status_code == 200
-
-            release_workers.set()
-            admitted_responses = await asyncio.gather(*admitted_tasks)
-            assert all(r.status_code == 200 for r in admitted_responses)
-            assert auth.get_password_pool_stats()["in_flight"] == 0
-
-            # Subsequent auth requests succeed normally after backlog drains
-            recovered = await client.post(
-                "/auth/token",
-                data={"username": "manager", "password": "manager123"},
-            )
-            assert recovered.status_code == 200
-
-    try:
-        asyncio.run(exercise_cap())
-    finally:
-        release_workers.set()
-        auth.shutdown_password_executor()
 
 
 def test_lifespan_cleanly_shuts_down_and_recreates_password_executor(pool_env):

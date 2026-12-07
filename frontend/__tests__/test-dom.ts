@@ -416,6 +416,10 @@ export class TestElement extends TestNode {
     return this.hasAttribute('disabled')
   }
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
   set disabled(value: boolean) {
     if (value) {
       this.setAttribute('disabled', '')
