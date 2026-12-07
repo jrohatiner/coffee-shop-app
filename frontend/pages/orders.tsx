@@ -792,7 +792,7 @@ export default function Orders() {
 
   const handleSocketReady = useCallback((s: Socket) => {
     socketInstanceRef.current = s
-    s.on('new_order', (payload: unknown) => {
+    const handleNewOrder = (payload: unknown) => {
       applyCreatedOrderRef.current(payload)
       if (pendingLocalCreatesRef.current.length > 0) {
         const timer = pendingLocalCreatesRef.current.shift()
@@ -800,8 +800,8 @@ export default function Orders() {
         return
       }
       toast({ title: 'New Order' })
-    })
-    s.on('order_cancelled', (payload: unknown) => {
+    }
+    const handleOrderCancelled = (payload: unknown) => {
       applyCancelledOrderRef.current(payload)
       const record =
         payload && typeof payload === 'object'
@@ -832,8 +832,8 @@ export default function Orders() {
         }
       }
       toast({ title: 'Order cancelled' })
-    })
-    s.on('stock_update', (payload?: unknown) => {
+    }
+    const handleStockUpdate = (payload?: unknown) => {
       const delta = parseStockDelta(payload)
       if (pendingLocalStockRef.current.length > 0) {
         const timer = pendingLocalStockRef.current.shift()
@@ -848,7 +848,32 @@ export default function Orders() {
         return
       }
       loadProductsRef.current()
-    })
+    }
+
+    s.on('new_order', handleNewOrder)
+    s.on('order_cancelled', handleOrderCancelled)
+    s.on('stock_update', handleStockUpdate)
+
+    return () => {
+      if (typeof s.off === 'function') {
+        s.off('new_order', handleNewOrder)
+        s.off('order_cancelled', handleOrderCancelled)
+        s.off('stock_update', handleStockUpdate)
+      } else if (
+        typeof (s as unknown as { removeListener?: unknown }).removeListener ===
+        'function'
+      ) {
+        const emitter = s as unknown as {
+          removeListener: (ev: string, fn: (...args: unknown[]) => void) => void
+        }
+        emitter.removeListener('new_order', handleNewOrder)
+        emitter.removeListener('order_cancelled', handleOrderCancelled)
+        emitter.removeListener('stock_update', handleStockUpdate)
+      }
+      if (socketInstanceRef.current === s) {
+        socketInstanceRef.current = null
+      }
+    }
   }, [])
 
   useSocket(handleSocketReady, Boolean(username), 'orders')
