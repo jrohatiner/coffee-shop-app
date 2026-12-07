@@ -201,10 +201,6 @@ export default function Users() {
         }
         usersRef.current = r.data
         setUsers(r.data)
-        setAccessError((prev) => (prev ? null : prev))
-      })
-      .catch(() => {
-        setAccessError(
         setLoadError(null)
         setIsLoading(false)
       })
