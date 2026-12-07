@@ -1,12 +1,10 @@
 from typing import TypedDict
 
-from passlib.context import CryptContext
+import bcrypt
 from sqlalchemy.orm import Session
 
 from app import models
 from app.database import Base, SessionLocal, engine
-
-pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 class SeedProduct(TypedDict):
@@ -23,7 +21,9 @@ def main() -> None:
             db.add(
                 models.User(
                     username="manager",
-                    hashed_password=str(pwd.hash("manager123")),
+                    hashed_password=bcrypt.hashpw(
+                        b"manager123", bcrypt.gensalt()
+                    ).decode("utf-8"),
                     is_manager=True,
                 )
             )
@@ -31,7 +31,9 @@ def main() -> None:
             db.add(
                 models.User(
                     username="staff",
-                    hashed_password=str(pwd.hash("staff123")),
+                    hashed_password=bcrypt.hashpw(b"staff123", bcrypt.gensalt()).decode(
+                        "utf-8"
+                    ),
                     is_manager=False,
                 )
             )

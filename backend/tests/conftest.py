@@ -16,12 +16,12 @@ os.environ.setdefault("DATABASE_URL", f"sqlite:///{_CONFTEST_DB_PATH}")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from passlib.context import CryptContext  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from app import database as database_module  # noqa: E402
 from app import models  # noqa: E402
+from app.auth import get_password_hash  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -30,8 +30,6 @@ test_engine = create_engine(
     TEST_DATABASE_URL, connect_args={"check_same_thread": False}
 )
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated=["auto"])
 
 
 def override_get_db():
@@ -52,7 +50,7 @@ def setup_test_db():
             db.add(
                 models.User(
                     username="manager",
-                    hashed_password=pwd_context.hash("manager123"),
+                    hashed_password=get_password_hash("manager123"),
                     is_manager=True,
                 )
             )
@@ -60,7 +58,7 @@ def setup_test_db():
             db.add(
                 models.User(
                     username="staff",
-                    hashed_password=pwd_context.hash("staff123"),
+                    hashed_password=get_password_hash("staff123"),
                     is_manager=False,
                 )
             )
