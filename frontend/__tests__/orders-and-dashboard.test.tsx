@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import type { DashboardSummary, ProductOut } from '../types/api'
 
-type SocketHandler = (...args: any[]) => void
+type SocketHandler = (...args: unknown[]) => void
 
 let socketListeners: Record<string, SocketHandler[]> = {}
 let pushedRoutes: string[] = []
@@ -111,17 +112,24 @@ describe('formatOrderDate', () => {
   })
 })
 
+interface TestGlobal {
+  IS_REACT_ACT_ENVIRONMENT?: boolean
+  localStorage?: ReturnType<typeof createMemoryStorage>
+}
+
+const testGlobal = globalThis as unknown as TestGlobal
+
 describe('Orders page', () => {
   const originalApiGet = api.get
   const originalToLocaleString = Date.prototype.toLocaleString
 
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
     socketListeners = {}
     pushedRoutes = []
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt())
-    ;(globalThis as any).localStorage = storage
+    testGlobal.localStorage = storage
   })
 
   afterEach(() => {
@@ -151,25 +159,30 @@ describe('Orders page', () => {
 
     const expectedValidDate = formatOrderDate(sampleOrders[0].created_at)
 
-    let currentProducts = sampleProducts
+    let currentProducts: ProductOut[] = sampleProducts
     api.get = (async (url: string) => {
-      if (url === '/orders') return { data: sampleOrders } as any
-      if (url === '/inventory') return { data: currentProducts } as any
+      if (url === '/orders') return { data: sampleOrders }
+      if (url === '/inventory') return { data: currentProducts }
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
 
     // Spy on Date.prototype.toLocaleString and formatOrderDate
     let toLocaleStringCalls = 0
-    Date.prototype.toLocaleString = function (...args: any[]) {
+    Date.prototype.toLocaleString = function (
+      ...args: Parameters<typeof originalToLocaleString>
+    ) {
       toLocaleStringCalls++
-      return originalToLocaleString.apply(this, args as any)
+      return originalToLocaleString.apply(this, args)
     }
 
     formatOrderDateSpy.mockClear()
 
     const originalArrayFind = Array.prototype.find
     let productFindCalls = 0
-    Array.prototype.find = function (...args: any[]) {
+    Array.prototype.find = function (
+      this: unknown[],
+      ...args: Parameters<typeof originalArrayFind>
+    ) {
       if (
         this.length > 0 &&
         this[0] &&
@@ -178,8 +191,8 @@ describe('Orders page', () => {
       ) {
         productFindCalls++
       }
-      return originalArrayFind.apply(this, args as any)
-    }
+      return originalArrayFind.apply(this, args)
+    } as typeof Array.prototype.find
 
     let renderer!: TestRenderer.ReactTestRenderer
     try {
@@ -290,10 +303,10 @@ describe('Dashboard page', () => {
   const originalToLocaleString = Date.prototype.toLocaleString
 
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt())
-    ;(globalThis as any).localStorage = storage
+    testGlobal.localStorage = storage
   })
 
   afterEach(() => {
@@ -310,13 +323,17 @@ describe('Dashboard page', () => {
 
     api.get = (async (url: string) => {
       assert.equal(url, '/dashboard/summary')
-      return { data: { totalSales: 48.5, recentOrders } } as any
-    }) as any
+      return {
+        data: { totalSales: 48.5, recentOrders } satisfies DashboardSummary,
+      }
+    }) as unknown as typeof api.get
 
     let toLocaleStringCalls = 0
-    Date.prototype.toLocaleString = function (...args: any[]) {
+    Date.prototype.toLocaleString = function (
+      ...args: Parameters<typeof originalToLocaleString>
+    ) {
       toLocaleStringCalls++
-      return originalToLocaleString.apply(this, args as any)
+      return originalToLocaleString.apply(this, args)
     }
 
     let renderer!: TestRenderer.ReactTestRenderer
@@ -347,7 +364,9 @@ describe('Dashboard page', () => {
   })
 
   it('renders an empty list safely when summary.recentOrders is missing from API payload', async () => {
-    api.get = (async () => ({ data: { totalSales: 15 } }) as any) as any
+    api.get = (async () => ({
+      data: { totalSales: 15 } satisfies DashboardSummary,
+    })) as unknown as typeof api.get
 
     let renderer!: TestRenderer.ReactTestRenderer
     try {
