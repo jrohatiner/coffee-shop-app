@@ -22,9 +22,9 @@ def _has_requirement_spec(path: Path, package_name: str) -> bool:
         re.IGNORECASE,
     )
     return any(
-        pattern.match(line.strip())
+        pattern.match(line.strip()) is not None
         for line in path.read_text().splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
+        if line.strip() and not line.lstrip().startswith(("#", "--"))
     )
 
 

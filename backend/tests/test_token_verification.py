@@ -115,3 +115,51 @@ def test_login_encodes_role_claims_and_backend_enforces_db_role_not_jwt_claim(cl
         == 403
     )
     assert client.get("/users/", headers=escalated_headers).status_code == 403
+def test_password_hash_generates_2b_12_format_and_verifies():
+    """Password helper produces unique $2b$12$ hashes and verifies matching secrets."""
+    # Pre-existing passlib-compatible $2b$12$ hash for "manager123"
+    legacy_hash = "$2b$12$oxP3LeCWEL8rNQUeA02n9OxL9G.A9rmbw9kg3QRi3lKuupkCNEVL2"
+    hashed_first = auth.get_password_hash("manager123")
+    hashed_second = auth.get_password_hash("manager123")
+
+    assert isinstance(hashed_first, str)
+    assert hashed_first.startswith("$2b$12$")
+    assert len(hashed_first) == 60
+    assert hashed_second.startswith("$2b$12$")
+    assert hashed_first != hashed_second
+    assert auth.verify_password("manager123", hashed_first) is True
+    assert auth.verify_password("manager123", hashed_second) is True
+    assert auth.verify_password("manager123", legacy_hash) is True
+
+
+def test_verify_password_supports_utf8_passwords():
+    """Password helpers round-trip multi-byte UTF-8 characters accurately."""
+    utf8_password = "caffè-pässwörd-☕-秘密-123"
+    hashed = auth.get_password_hash(utf8_password)
+
+    assert hashed.startswith("$2b$12$")
+    assert auth.verify_password(utf8_password, hashed) is True
+    assert auth.verify_password("caffè-pässwörd-☕-秘密-124", hashed) is False
+
+
+def test_verify_password_rejects_wrong_passwords_and_malformed_hashes():
+    """verify_password returns False for wrong passwords and malformed hashes."""
+    valid_hash = auth.get_password_hash("correct-horse-battery-staple")
+
+    assert auth.verify_password("wrong-password", valid_hash) is False
+    assert auth.verify_password("", valid_hash) is False
+    assert auth.verify_password("correct-horse-battery-staple", "") is False
+    assert auth.verify_password("correct-horse-battery-staple", "not-a-hash") is False
+    assert auth.verify_password("correct-horse-battery-staple", "$2b$12$short") is False
+    assert (
+        auth.verify_password("correct-horse-battery-staple", "$2b$12$" + "!" * 53)
+        is False
+    )
+    assert (
+        auth.verify_password(
+            "correct-horse-battery-staple",
+            "$2x$99$invalidrounds000000000000000000000000000000000000000",
+        )
+        is False
+    )
+    assert auth.verify_password("bad\x00password", valid_hash) is False

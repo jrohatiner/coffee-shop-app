@@ -23,6 +23,7 @@ repos:
         args: [--config-file=backend/pyproject.toml]
         files: ^backend/
         additional_dependencies:
+          - bcrypt
           - fastapi
           - sqlalchemy
 
