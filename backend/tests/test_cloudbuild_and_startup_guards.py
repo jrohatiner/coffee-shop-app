@@ -399,6 +399,10 @@ def test_bootstrap_script_synchronized_with_hardened_templates():
 
 
 def test_gitignore_tracks_env_example_and_docs_exist():
+    assert any(
+        re.match(r"^psycopg2-binary(?:[=<>!~;\s]|$)", line.strip())
+        for line in REQUIREMENTS_PATH.read_text().splitlines()
+    )
     assert _has_requirement_spec(REQUIREMENTS_PATH, "psycopg2-binary")
     if REQUIREMENTS_IN_PATH.exists():
         assert _has_requirement_spec(REQUIREMENTS_IN_PATH, "psycopg2-binary")
