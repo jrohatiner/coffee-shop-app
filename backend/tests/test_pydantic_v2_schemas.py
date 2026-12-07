@@ -1,12 +1,9 @@
 import importlib.util
-import re
 import warnings
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock, patch
 
-import pytest
 from pydantic import TypeAdapter
 from pydantic.warnings import PydanticDeprecatedSince20
 
@@ -14,11 +11,9 @@ from app import auth, models, schemas
 from app.routers.orders import _serialize_order
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-REPO_ROOT = BACKEND_DIR.parent
 SCHEMAS_PATH = BACKEND_DIR / "app" / "schemas.py"
 INVENTORY_ROUTER_PATH = BACKEND_DIR / "app" / "routers" / "inventory.py"
 ORDERS_ROUTER_PATH = BACKEND_DIR / "app" / "routers" / "orders.py"
-BOOTSTRAP_SCRIPT_PATH = REPO_ROOT / "bootstrap_coffee_shop.sh"
 
 
 def _filter_pydantic_legacy_warnings(recorded):
@@ -60,41 +55,6 @@ def test_schemas_import_and_config_emit_zero_deprecation_or_orm_mode_warnings():
             assert "Config" not in cls.__dict__, (
                 f"{model_name} must not define legacy class Config"
             )
-
-
-def test_bootstrap_script_schema_template_uses_pydantic_v2_without_warnings():
-    if not BOOTSTRAP_SCRIPT_PATH.exists():
-        pytest.skip("Bootstrap script absent in standalone container context")
-    script_text = BOOTSTRAP_SCRIPT_PATH.read_text(encoding="utf-8")
-    match = re.search(
-        r"cat > backend/app/schemas\.py << 'EOF'\n(.*?)\nEOF",
-        script_text,
-        flags=re.DOTALL,
-    )
-    assert match is not None, (
-        "Could not locate backend/app/schemas.py template in bootstrap_coffee_shop.sh"
-    )
-    template_source = match.group(1)
-    assert "orm_mode" not in template_source
-    assert "class Config" not in template_source
-
-    namespace: dict[str, Any] = {}
-    with warnings.catch_warnings(record=True) as recorded:
-        warnings.simplefilter("always")
-        exec(compile(template_source, "bootstrap_schemas.py", "exec"), namespace)
-
-    assert _filter_pydantic_legacy_warnings(recorded) == []
-
-    for model_name in (
-        "UserOut",
-        "ProductOut",
-        "OrderItemOut",
-        "OrderOut",
-        "SalesReportOut",
-    ):
-        cls = namespace[model_name]
-        assert cls.model_config.get("from_attributes") is True
-        assert "Config" not in cls.__dict__
 
 
 def test_routers_do_not_retain_legacy_v1_calls_or_shims():

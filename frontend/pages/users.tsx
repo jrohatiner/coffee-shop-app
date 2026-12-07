@@ -168,7 +168,11 @@ export default function Users() {
   routerRef.current = router
   const hasRedirectedRef = useRef(false)
   const isNonManager = user?.is_manager === false
+  const userKey = user && !isNonManager ? (user.sub ?? true) : null
   const [users, setUsers] = useState<UserItem[]>([])
+  const [isLoading, setIsLoading] = useState<boolean>(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const requestSeqRef = useRef(0)
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
   const existingUsersHeadingRef = useRef<HTMLHeadingElement | null>(null)
@@ -185,20 +189,36 @@ export default function Users() {
     },
     []
   )
-  const [accessError, setAccessError] = useState<string | null>(null)
 
   const load = useCallback(() => {
+    const seq = ++requestSeqRef.current
+    setIsLoading(true)
+    setLoadError(null)
     return api
       .get('/users')
       .then((r) => {
+        if (seq !== requestSeqRef.current) return
+        if (!Array.isArray(r?.data)) {
+          usersRef.current = []
+          setUsers([])
+          setLoadError('Invalid users response from server')
+          setIsLoading(false)
+          return
+        }
         usersRef.current = r.data
         setUsers(r.data)
-        setAccessError((prev) => (prev ? null : prev))
+        setLoadError(null)
+        setIsLoading(false)
       })
-      .catch(() => {
-        setAccessError(
+      .catch((err: unknown) => {
+        if (seq !== requestSeqRef.current) return
+        const fallback =
           'Manager permissions are required to view and manage users.'
-        )
+        const detail = getApiErrorDetail(err, fallback)
+        usersRef.current = []
+        setUsers([])
+        setLoadError(detail.trim() || fallback)
+        setIsLoading(false)
         toast({
           title: 'Error',
           description: 'Manager only',
@@ -219,8 +239,8 @@ export default function Users() {
   }, [isNonManager])
 
   useEffect(() => {
-    if (user && !isNonManager) load()
-  }, [user, isNonManager, load])
+    if (userKey) load()
+  }, [userKey, load])
 
   const del = useCallback(
     async (id: number) => {
@@ -279,7 +299,6 @@ export default function Users() {
   return (
     <div className="p-6 space-y-6">
       <h1 className="text-2xl font-bold">User Management</h1>
-      <FormErrorBanner id="users-access-error" message={accessError} />
       {user.is_manager !== false && <CreateUserForm onCreated={load} />}
       <div className="border rounded p-4 space-y-2">
         <h2
@@ -290,16 +309,39 @@ export default function Users() {
         >
           Existing
         </h2>
-        <ul aria-labelledby="existing-users-heading" className="space-y-2">
-          {users.map((u) => (
-            <UserRow
-              key={u.id}
-              user={u}
-              onDelete={del}
-              onRegisterDeleteButton={registerDeleteButton}
-            />
-          ))}
-        </ul>
+        {isLoading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="text-sm text-gray-700"
+          >
+            Loading users...
+          </div>
+        )}
+        {!isLoading && loadError && (
+          <FormErrorBanner id="users-access-error" message={loadError} />
+        )}
+        {!isLoading && !loadError && users.length === 0 && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="text-sm text-gray-700"
+          >
+            No users found.
+          </div>
+        )}
+        {!loadError && (
+          <ul aria-labelledby="existing-users-heading" className="space-y-2">
+            {users.map((u) => (
+              <UserRow
+                key={u.id}
+                user={u}
+                onDelete={del}
+                onRegisterDeleteButton={registerDeleteButton}
+              />
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   )

@@ -100,6 +100,7 @@ def _delete_inventory_item_sync(
 
 
 @router.get("/", response_model=list[schemas.ProductOut])
+@router.get("", response_model=list[schemas.ProductOut], include_in_schema=False)
 def get_inventory(
     db: DbSession,
     current_user: CurrentUser,
@@ -108,6 +109,12 @@ def get_inventory(
 
 
 @router.post("/", response_model=schemas.ProductOut, status_code=201)
+@router.post(
+    "",
+    response_model=schemas.ProductOut,
+    status_code=201,
+    include_in_schema=False,
+)
 async def create_inventory_item(
     product_in: schemas.ProductCreate,
     request: Request,

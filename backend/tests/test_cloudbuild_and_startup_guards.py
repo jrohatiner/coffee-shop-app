@@ -17,7 +17,10 @@ REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
 
 
 def _has_requirement_spec(path: Path, package_name: str) -> bool:
-    pattern = re.compile(rf"^{re.escape(package_name)}(?:$|[=<>!~;\s\\])")
+    pattern = re.compile(
+        rf"^{re.escape(package_name)}(?:$|[\s=<>!~\[;\\])",
+        re.IGNORECASE,
+    )
     return any(
         pattern.match(line.strip())
         for line in path.read_text().splitlines()
@@ -371,23 +374,6 @@ def test_local_env_example_workflow_preserved_without_production_flags(tmp_path)
 
 
 def test_gitignore_tracks_env_example_and_docs_exist():
-    assert (
-        re.search(
-            r"^psycopg2-binary(?:==|\s|$)",
-            REQUIREMENTS_PATH.read_text(),
-            re.MULTILINE,
-        )
-        is not None
-    )
-    req_lines = REQUIREMENTS_PATH.read_text().splitlines()
-    assert any(
-        re.match(r"^psycopg2-binary(?:\s*$|[=<>!~])", line.strip())
-        for line in req_lines
-    )
-    assert any(
-        re.match(r"^psycopg2-binary(?:[=<>!~;\s]|$)", line.strip())
-        for line in REQUIREMENTS_PATH.read_text().splitlines()
-    )
     assert _has_requirement_spec(REQUIREMENTS_PATH, "psycopg2-binary")
     if REQUIREMENTS_IN_PATH.exists():
         assert _has_requirement_spec(REQUIREMENTS_IN_PATH, "psycopg2-binary")

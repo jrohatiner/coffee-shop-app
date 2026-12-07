@@ -7,6 +7,14 @@ import { formatOrderDate } from '../lib/dateFormat'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { type DashboardSummary, getApiErrorDetail } from '../types/api'
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto === null || proto === Object.prototype
+}
+
 export default function Dashboard() {
   const user = useAuth()
   const router = useRouter()
@@ -21,10 +29,12 @@ export default function Dashboard() {
 
   const recentOrders = useMemo(
     () =>
-      (summary?.recentOrders ?? []).map((o) => ({
-        order: o,
-        formattedCreatedAt: formatOrderDate(o.created_at),
-      })),
+      (Array.isArray(summary?.recentOrders) ? summary.recentOrders : []).map(
+        (o) => ({
+          order: o,
+          formattedCreatedAt: formatOrderDate(o.created_at),
+        })
+      ),
     [summary?.recentOrders]
   )
 
@@ -49,7 +59,19 @@ export default function Dashboard() {
       .get<DashboardSummary>('/dashboard/summary')
       .then((r) => {
         if (!active) return
-        setSummary(r.data)
+        const raw: unknown = r?.data
+        if (
+          !isPlainObject(raw) ||
+          (raw.recentOrders !== undefined &&
+            raw.recentOrders !== null &&
+            !Array.isArray(raw.recentOrders))
+        ) {
+          setSummary(null)
+          setError('Invalid dashboard summary response from server')
+          setIsLoading(false)
+          return
+        }
+        setSummary(raw as unknown as DashboardSummary)
         setError(null)
         setIsLoading(false)
       })
