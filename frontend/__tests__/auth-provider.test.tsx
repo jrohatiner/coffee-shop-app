@@ -13,6 +13,14 @@ import {
   useAuth,
 } from '../hooks/useAuth'
 import api from '../lib/api'
+import type {
+  DashboardSummary,
+  OrderOut,
+  ProductOut,
+  SalesReportOut,
+  Token,
+  UserOut,
+} from '../types/api'
 import Dashboard from '../pages/dashboard'
 import Home from '../pages/index'
 import Inventory from '../pages/inventory'
@@ -86,14 +94,41 @@ async function flushPromises() {
   await Promise.resolve()
 }
 
+interface StorageEventLike {
+  key: string | null
+  newValue: string | null
+}
+
+interface MockWindow {
+  setTimeout: typeof setTimeout
+  clearTimeout: typeof clearTimeout
+  addEventListener?: (
+    type: string,
+    cb: (event: StorageEventLike) => void
+  ) => void
+  removeEventListener?: (
+    type: string,
+    cb: (event: StorageEventLike) => void
+  ) => void
+}
+
+interface TestGlobal {
+  IS_REACT_ACT_ENVIRONMENT?: boolean
+  localStorage?: ReturnType<typeof createMemoryStorage> | Storage
+  window?: MockWindow | (Window & typeof globalThis)
+  self?: MockWindow | (Window & typeof globalThis)
+}
+
+const testGlobal = globalThis as unknown as TestGlobal
+
 describe('AuthProvider and cached token store', () => {
-  let prevUseRouter: any
-  let prevIo: any
-  let prevApiGet: any
-  let prevApiPost: any
-  let prevLocalStorage: any
-  let prevWindow: any
-  let prevSelf: any
+  let prevUseRouter: typeof routerModule.useRouter
+  let prevIo: typeof socketIoModule.io
+  let prevApiGet: typeof api.get
+  let prevApiPost: typeof api.post
+  let prevLocalStorage: TestGlobal['localStorage']
+  let prevWindow: TestGlobal['window']
+  let prevSelf: TestGlobal['self']
   let hasPrevWindow = false
   let hasPrevLocalStorage = false
   let hasPrevSelf = false
@@ -109,7 +144,7 @@ describe('AuthProvider and cached token store', () => {
   let storage: ReturnType<typeof createMemoryStorage>
 
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
 
     prevUseRouter = routerModule.useRouter
     prevIo = socketIoModule.io
@@ -117,17 +152,17 @@ describe('AuthProvider and cached token store', () => {
     prevApiPost = api.post
 
     hasPrevLocalStorage = 'localStorage' in globalThis
-    prevLocalStorage = (globalThis as any).localStorage
+    prevLocalStorage = testGlobal.localStorage
     hasPrevWindow = 'window' in globalThis
-    prevWindow = (globalThis as any).window
+    prevWindow = testGlobal.window
     hasPrevSelf = 'self' in globalThis
-    prevSelf = (globalThis as any).self
+    prevSelf = testGlobal.self
 
     pushedRoutes = []
     apiGetCalls = []
     socketConnections = 0
     storage = createMemoryStorage()
-    ;(globalThis as any).localStorage = storage
+    testGlobal.localStorage = storage
 
     currentRouter = {
       pathname: '/dashboard',
@@ -150,22 +185,27 @@ describe('AuthProvider and cached token store', () => {
     api.get = (async (url: string) => {
       apiGetCalls.push(url)
       if (url === '/dashboard/summary') {
-        return { data: { totalSales: 42, recentOrders: [] } } as any
+        return {
+          data: { totalSales: 42, recentOrders: [] } satisfies DashboardSummary,
+        }
       }
       if (url === '/orders') {
-        return { data: [], headers: { 'x-has-more': 'false' } } as any
+        return {
+          data: [] satisfies OrderOut[],
+          headers: { 'x-has-more': 'false' },
+        }
       }
       if (url === '/inventory') {
-        return { data: [] } as any
+        return { data: [] satisfies ProductOut[] }
       }
       if (url.startsWith('/reports/')) {
-        return { data: [] } as any
+        return { data: [] satisfies SalesReportOut[] }
       }
       if (url === '/users') {
-        return { data: [] } as any
+        return { data: [] satisfies UserOut[] }
       }
-      return { data: [] } as any
-    }) as any
+      return { data: [] }
+    }) as unknown as typeof api.get
 
     clearAuthToken()
   })
@@ -178,21 +218,21 @@ describe('AuthProvider and cached token store', () => {
     api.post = prevApiPost
 
     if (hasPrevLocalStorage) {
-      ;(globalThis as any).localStorage = prevLocalStorage
+      testGlobal.localStorage = prevLocalStorage
     } else {
-      delete (globalThis as any).localStorage
+      delete testGlobal.localStorage
     }
 
     if (hasPrevWindow) {
-      ;(globalThis as any).window = prevWindow
+      testGlobal.window = prevWindow
     } else {
-      delete (globalThis as any).window
+      delete testGlobal.window
     }
 
     if (hasPrevSelf) {
-      ;(globalThis as any).self = prevSelf
+      testGlobal.self = prevSelf
     } else {
-      delete (globalThis as any).self
+      delete testGlobal.self
     }
   })
 
@@ -406,25 +446,36 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('updates AuthProvider immediately on Login setAuthToken, Navbar clearAuthToken, and window storage events', async () => {
-    const storageListeners = new Set<(event: any) => void>()
-    const mockWin = {
+    const storageListeners = new Set<(event: StorageEventLike) => void>()
+    const mockWin: MockWindow = {
       setTimeout,
       clearTimeout,
-      addEventListener: (type: string, cb: (event: any) => void) => {
+      addEventListener: (
+        type: string,
+        cb: (event: StorageEventLike) => void
+      ) => {
         if (type === 'storage') storageListeners.add(cb)
       },
-      removeEventListener: (type: string, cb: (event: any) => void) => {
+      removeEventListener: (
+        type: string,
+        cb: (event: StorageEventLike) => void
+      ) => {
         if (type === 'storage') storageListeners.delete(cb)
       },
     }
-    ;(globalThis as any).window = mockWin
-    ;(globalThis as any).self = mockWin
+    testGlobal.window = mockWin
+    testGlobal.self = mockWin
 
     const signedInToken = makeJwt('alice@coffee.test')
     api.post = (async (url: string) => {
       assert.equal(url, '/auth/token')
-      return { data: { access_token: signedInToken } } as any
-    }) as any
+      return {
+        data: {
+          access_token: signedInToken,
+          token_type: 'bearer',
+        } satisfies Token,
+      }
+    }) as unknown as typeof api.post
 
     currentRouter.pathname = '/login'
     let renderer!: TestRenderer.ReactTestRenderer
@@ -581,7 +632,7 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('reconciles localStorage into the token store when pages mount standalone outside AuthProvider without window', async () => {
-    delete (globalThis as any).window
+    delete testGlobal.window
     storage.setItem('token', makeJwt('standalone@coffee.test'))
     currentRouter.pathname = '/dashboard'
 
@@ -617,8 +668,8 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('returns null during server-side rendering when localStorage and window are undefined', () => {
-    delete (globalThis as any).localStorage
-    delete (globalThis as any).window
+    delete testGlobal.localStorage
+    delete testGlobal.window
     currentRouter.pathname = '/orders'
 
     assert.equal(
@@ -633,7 +684,7 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('exposes user_id and is_manager on commit one without calling /auth/me, routes staff logins to /orders, gates Navbar links, and redirects non-managers from manager pages', async () => {
-    ;(globalThis as any).self = { setTimeout, clearTimeout }
+    testGlobal.self = { setTimeout, clearTimeout }
 
     // Verify ROUTE_TITLES use Coffee Shop POS
     assert.equal(ROUTE_TITLES['/'], 'Coffee Shop POS')
@@ -664,8 +715,13 @@ describe('AuthProvider and cached token store', () => {
     const staffToken = makeJwt('barista@coffee.test', 3600, false, 42)
     api.post = (async (url: string) => {
       assert.equal(url, '/auth/token')
-      return { data: { access_token: staffToken } } as any
-    }) as any
+      return {
+        data: {
+          access_token: staffToken,
+          token_type: 'bearer',
+        } satisfies Token,
+      }
+    }) as unknown as typeof api.post
 
     pushedRoutes = []
     apiGetCalls = []
@@ -771,11 +827,11 @@ describe('AuthProvider and cached token store', () => {
             id: 77,
             username: 'legacy-staff@coffee.test',
             is_manager: false,
-          },
-        } as any
+          } satisfies UserOut,
+        }
       }
-      return { data: [] } as any
-    }) as any
+      return { data: [] }
+    }) as unknown as typeof api.get
 
     const snapshots: Array<Decoded | null> = []
     function LegacyReader({ children }: { children: React.ReactNode }) {

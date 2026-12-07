@@ -1,3 +1,4 @@
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 const browserslist = require('browserslist')
 
 // Next.js 14.1.0 bundles an older browserslist that predates the
@@ -16,6 +17,9 @@ const nextConfig = {
   output: 'export',
   images: {
     unoptimized: true,
+  },
+  eslint: {
+    dirs: ['.'],
   },
 }
 
