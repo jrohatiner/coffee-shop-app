@@ -24,8 +24,10 @@ vm.runInThisContext(`(function(exports, module) { ${transpiled.outputText} })`)(
 )
 
 const {
+  formatCurrency,
   toOrderSummary,
   reconcileCreatedOrder,
+  reconcileUpdatedOrder,
   reconcileCancelledOrder,
   toProductItem,
   hasDeleteDetail,
@@ -311,6 +313,127 @@ const {
     }),
     null
   )
+}
+
+// 9. formatCurrency formats numeric values safely and falls back to $0.00
+{
+  assert.equal(formatCurrency(0), '$0.00')
+  assert.equal(formatCurrency(11.75), '$11.75')
+  assert.equal(formatCurrency(3.5), '$3.50')
+  assert.equal(formatCurrency(undefined), '$0.00')
+  assert.equal(formatCurrency(null), '$0.00')
+  assert.equal(formatCurrency(Number.NaN), '$0.00')
+}
+
+// 10. toOrderSummary, reconcileCreatedOrder, and reconcileCancelledOrder preserve total_price
+{
+  const summary = toOrderSummary({
+    id: 50,
+    status: 'pending',
+    created_at: '2026-01-01T12:00:00Z',
+    total_price: 11.75,
+  })
+  assert.equal(summary.total_price, 11.75)
+
+  const created = reconcileCreatedOrder(
+    [],
+    {
+      id: 51,
+      status: 'pending',
+      created_at: '2026-01-01T12:01:00Z',
+      total_price: 8.5,
+    },
+    { page: 1, pageSize: 20, statusFilter: '' }
+  )
+  assert.equal(created[0].total_price, 8.5)
+
+  const cancelled = reconcileCancelledOrder(
+    created,
+    { order_id: 51 },
+    {
+      statusFilter: '',
+    }
+  )
+  assert.equal(cancelled[0].status, 'cancelled')
+  assert.equal(cancelled[0].total_price, 8.5)
+}
+
+// 11. reconcileUpdatedOrder updates status in-place, removes mismatched rows, and inserts into matching page-1 filter
+{
+  const base = [
+    {
+      id: 12,
+      status: 'pending',
+      created_at: '2026-01-01T10:12:00Z',
+      total_price: 7.0,
+    },
+    {
+      id: 11,
+      status: 'in_progress',
+      created_at: '2026-01-01T10:11:00Z',
+      total_price: 4.25,
+    },
+  ]
+
+  // Unfiltered view updates row in-place and preserves total_price
+  const unfiltered = reconcileUpdatedOrder(
+    base,
+    {
+      id: 12,
+      status: 'in_progress',
+      created_at: '2026-01-01T10:12:00Z',
+      total_price: 7.0,
+    },
+    { page: 1, pageSize: 20, statusFilter: '' }
+  )
+  assert.equal(unfiltered.length, 2)
+  assert.equal(unfiltered[0].status, 'in_progress')
+  assert.equal(unfiltered[0].total_price, 7.0)
+
+  // Filtered view removes row that transitioned out of the filter
+  const removed = reconcileUpdatedOrder(
+    base,
+    {
+      id: 12,
+      status: 'in_progress',
+      created_at: '2026-01-01T10:12:00Z',
+      total_price: 7.0,
+    },
+    { page: 1, pageSize: 20, statusFilter: 'pending' }
+  )
+  assert.deepEqual(
+    removed.map((o) => o.id),
+    [11]
+  )
+
+  // Page 1 filtered view inserts row that transitioned into the filter in id-descending order
+  const inserted = reconcileUpdatedOrder(
+    [base[1]],
+    {
+      id: 12,
+      status: 'in_progress',
+      created_at: '2026-01-01T10:12:00Z',
+      total_price: 7.0,
+    },
+    { page: 1, pageSize: 20, statusFilter: 'in_progress' }
+  )
+  assert.deepEqual(
+    inserted.map((o) => o.id),
+    [12, 11]
+  )
+
+  // Duplicate update is idempotent (returns same array reference)
+  const duplicate = reconcileUpdatedOrder(
+    inserted,
+    {
+      id: 12,
+      status: 'in_progress',
+      created_at: '2026-01-01T10:12:00Z',
+      total_price: 7.0,
+    },
+    { page: 1, pageSize: 20, statusFilter: 'in_progress' }
+  )
+  assert.equal(duplicate, inserted)
 }
 
 console.log('All frontend orderState reconciliation tests passed!')

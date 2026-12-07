@@ -154,11 +154,12 @@ def test_list_orders_returns_lightweight_summaries_only(test_context):
     rows = list_resp.json()
     assert len(rows) == 1
     row = rows[0]
-    assert set(row.keys()) == {"id", "status", "created_at"}
+    assert set(row.keys()) == {"id", "status", "created_at", "total_price"}
     assert "items" not in row
     assert "product" not in row
     assert "user_id" not in row
     assert row["status"] == "pending"
+    assert row["total_price"] == 10.5
 
 
 def test_list_orders_supports_status_and_date_filters(test_context):
@@ -288,6 +289,7 @@ def test_create_and_cancel_emit_summary_events_and_update_stock(test_context):
         "id": created["id"],
         "status": "pending",
         "created_at": created["created_at"],
+        "total_price": 12.0,
     }
 
     emit_mock.reset_mock()
@@ -332,6 +334,7 @@ def test_create_and_cancel_emit_summary_events_and_update_stock(test_context):
     assert cancelled_payload["order_id"] == created["id"]
     assert cancelled_payload["status"] == "cancelled"
     assert cancelled_payload["created_at"] == created["created_at"]
+    assert cancelled_payload["total_price"] == 12.0
 
 
 def test_thousand_orders_payload_size_and_serialization_speed(test_context):
@@ -384,7 +387,7 @@ def test_thousand_orders_payload_size_and_serialization_speed(test_context):
         assert median_ms < 10.0, (
             f"Expected median serialization < 10ms, got {median_ms:.2f}ms"
         )
-        assert len(serialized) < 80_000
+        assert len(serialized) < 100_000
     finally:
         db.close()
 
@@ -392,7 +395,7 @@ def test_thousand_orders_payload_size_and_serialization_speed(test_context):
     assert resp.status_code == 200
     assert resp.headers.get("x-has-more") == "true"
     assert len(resp.json()) == MAX_PAGE_SIZE
-    assert len(resp.content) < 8_000
+    assert len(resp.content) < 10_000
 
 
 def test_socketio_mount_handshake_succeeds(test_context):
@@ -512,14 +515,27 @@ class QueryCounter:
 
 
 def _assert_order_summary_schema(order_json: dict[str, Any]):
-    assert set(order_json.keys()) == {"id", "status", "created_at"}
+    assert set(order_json.keys()) == {"id", "status", "created_at", "total_price"}
 
 
 def _assert_order_schema(order_json: dict[str, Any]):
-    assert set(order_json.keys()) == {"id", "user_id", "status", "created_at", "items"}
+    assert set(order_json.keys()) == {
+        "id",
+        "user_id",
+        "status",
+        "created_at",
+        "items",
+        "total_price",
+    }
     assert isinstance(order_json["items"], list)
     for item in order_json["items"]:
-        assert set(item.keys()) == {"id", "product_id", "quantity", "product"}
+        assert set(item.keys()) == {
+            "id",
+            "product_id",
+            "quantity",
+            "product",
+            "subtotal",
+        }
         assert set(item["product"].keys()) == {"id", "name", "price", "stock"}
 
 
@@ -1122,46 +1138,38 @@ def test_non_owner_non_manager_tampered_status_returns_403(
     assert persisted.status == "pending"
 
 
-@pytest.mark.parametrize(
-    "valid_status", ["in_progress", "completed", "cancelled", "pending"]
-)
-def test_order_owner_can_update_own_order_status(
-    client, db_session, seeded_data, valid_status
-):
+def test_order_owner_can_update_own_order_status(client, db_session, seeded_data):
     order_id = seeded_data["order"].id
 
-    resp = client.put(
-        f"/orders/{order_id}",
-        params={"status": valid_status},
-        headers=seeded_data["owner_headers"],
-    )
-    assert resp.status_code == 200
-    assert resp.json()["status"] == valid_status
+    for next_status in ("in_progress", "completed"):
+        resp = client.put(
+            f"/orders/{order_id}",
+            params={"status": next_status},
+            headers=seeded_data["owner_headers"],
+        )
+        assert resp.status_code == 200
+        assert resp.json()["status"] == next_status
 
-    db_session.expire_all()
-    persisted = db_session.query(models.Order).filter_by(id=order_id).first()
-    assert persisted.status == valid_status
+        db_session.expire_all()
+        persisted = db_session.query(models.Order).filter_by(id=order_id).first()
+        assert persisted.status == next_status
 
 
-@pytest.mark.parametrize(
-    "valid_status", ["in_progress", "completed", "cancelled", "pending"]
-)
-def test_manager_can_update_any_users_order_status(
-    client, db_session, seeded_data, valid_status
-):
+def test_manager_can_update_any_users_order_status(client, db_session, seeded_data):
     order_id = seeded_data["order"].id
 
-    resp = client.put(
-        f"/orders/{order_id}",
-        params={"status": valid_status},
-        headers=seeded_data["manager_headers"],
-    )
-    assert resp.status_code == 200
-    assert resp.json()["status"] == valid_status
+    for next_status in ("in_progress", "completed"):
+        resp = client.put(
+            f"/orders/{order_id}",
+            params={"status": next_status},
+            headers=seeded_data["manager_headers"],
+        )
+        assert resp.status_code == 200
+        assert resp.json()["status"] == next_status
 
-    db_session.expire_all()
-    persisted = db_session.query(models.Order).filter_by(id=order_id).first()
-    assert persisted.status == valid_status
+        db_session.expire_all()
+        persisted = db_session.query(models.Order).filter_by(id=order_id).first()
+        assert persisted.status == next_status
 
 
 def test_non_existent_order_returns_404_before_auth_and_status_checks(
@@ -1227,11 +1235,11 @@ def test_orphaned_order_requires_manager(client, db_session, seeded_data):
 
     manager_resp = client.put(
         f"/orders/{orphan_order.id}",
-        params={"status": "completed"},
+        params={"status": "in_progress"},
         headers=seeded_data["manager_headers"],
     )
     assert manager_resp.status_code == 200
-    assert manager_resp.json()["status"] == "completed"
+    assert manager_resp.json()["status"] == "in_progress"
 
 
 def test_unauthenticated_order_update_returns_401(client, seeded_data):
@@ -1377,3 +1385,118 @@ def test_list_orders_preserves_status_date_and_pagination_for_non_managers_and_m
         by_label["b_d2_pending"],
     ]
     assert resp_mgr_combo.headers.get("x-has-more") == "true"
+
+
+@pytest.mark.parametrize("bad_status", ["cancelled", "unknown", "", "PENDING"])
+def test_create_order_rejects_cancelled_and_unknown_status_without_stock_leak(
+    test_context, bad_status
+):
+    client = test_context["client"]
+    latte = test_context["products"]["latte"]
+    emit_mock = test_context["emit_mock"]
+
+    resp = client.post(
+        "/orders/",
+        json={
+            "status": bad_status,
+            "items": [{"product_id": latte.id, "quantity": 3}],
+        },
+    )
+    assert resp.status_code in (400, 422)
+
+    inv = client.get("/inventory/").json()
+    latte_after = next(p for p in inv if p["id"] == latte.id)
+    assert latte_after["stock"] == 80
+    assert client.get("/orders/").json() == []
+    assert emit_mock.await_count == 0
+
+
+def test_update_order_enforces_forward_transitions_and_rejects_cancelled(
+    test_context,
+):
+    client = test_context["client"]
+    espresso = test_context["products"]["espresso"]
+    emit_mock = test_context["emit_mock"]
+
+    created = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [{"product_id": espresso.id, "quantity": 2}],
+        },
+    ).json()
+    oid = created["id"]
+    assert created["total_price"] == 6.0
+    assert created["items"][0]["subtotal"] == 6.0
+
+    # Reject pending -> completed, pending -> pending, pending -> cancelled
+    for bad_next in ("completed", "pending", "cancelled"):
+        bad = client.put(f"/orders/{oid}", params={"status": bad_next})
+        assert bad.status_code == 400
+
+    # Allow pending -> in_progress and broadcast order_updated
+    emit_mock.reset_mock()
+    started = client.put(f"/orders/{oid}", params={"status": "in_progress"})
+    assert started.status_code == 200
+    started_data = started.json()
+    assert started_data["status"] == "in_progress"
+    assert started_data["total_price"] == 6.0
+    assert started_data["items"][0]["subtotal"] == 6.0
+
+    emitted = [
+        (call.args[0], call.args[1] if len(call.args) > 1 else None)
+        for call in emit_mock.call_args_list
+    ]
+    assert emitted == [
+        (
+            "order_updated",
+            {
+                "id": oid,
+                "status": "in_progress",
+                "created_at": started_data["created_at"],
+                "total_price": 6.0,
+            },
+        )
+    ]
+
+    # Reject in_progress -> pending/in_progress/cancelled
+    for bad_next in ("pending", "in_progress", "cancelled"):
+        bad = client.put(f"/orders/{oid}", params={"status": bad_next})
+        assert bad.status_code == 400
+
+    # Allow in_progress -> completed and broadcast order_updated
+    emit_mock.reset_mock()
+    completed = client.put(f"/orders/{oid}", params={"status": "completed"})
+    assert completed.status_code == 200
+    completed_data = completed.json()
+    assert completed_data["status"] == "completed"
+    emitted = [
+        (call.args[0], call.args[1] if len(call.args) > 1 else None)
+        for call in emit_mock.call_args_list
+    ]
+    assert emitted == [
+        (
+            "order_updated",
+            {
+                "id": oid,
+                "status": "completed",
+                "created_at": completed_data["created_at"],
+                "total_price": 6.0,
+            },
+        )
+    ]
+
+    # Reject any transition out of completed
+    for bad_next in ("pending", "in_progress", "completed", "cancelled"):
+        bad = client.put(f"/orders/{oid}", params={"status": bad_next})
+        assert bad.status_code == 400
+
+    # Verify cancelled order also rejects all PUT transitions
+    created2 = client.post(
+        "/orders/",
+        json={"items": [{"product_id": espresso.id, "quantity": 1}]},
+    ).json()
+    assert client.post(f"/orders/{created2['id']}/cancel").status_code == 200
+    for bad_next in ("pending", "in_progress", "completed", "cancelled"):
+        bad = client.put(f"/orders/{created2['id']}", params={"status": bad_next})
+        assert bad.status_code == 400

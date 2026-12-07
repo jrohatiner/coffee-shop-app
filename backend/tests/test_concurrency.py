@@ -117,6 +117,7 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
     }
     assert async_route_names == {
         "create_order",
+        "update_order",
         "cancel_order",
         "create_inventory_item",
         "update_inventory",
@@ -236,6 +237,7 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                         "id": created_order["id"],
                         "status": "pending",
                         "created_at": created_order["created_at"],
+                        "total_price": created_order["total_price"],
                     },
                     0,
                 ),
@@ -250,6 +252,36 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                     },
                     0,
                 ),
+            ]
+
+            # 3b. PUT /orders/{order_id} (update_order)
+            sql_threads.clear()
+            emit_pool_snapshots.clear()
+            resp = await client.put(
+                f"/orders/{created_order['id']}",
+                params={"status": "in_progress"},
+                headers=headers,
+            )
+            assert resp.status_code == 200
+            assert emit_pool_snapshots == []
+            await flush_broadcast_queue()
+            updated_order = resp.json()
+            assert updated_order["status"] == "in_progress"
+            assert len(sql_threads) > 0
+            assert [
+                stmt for thread_name, stmt in sql_threads if thread_name == "MainThread"
+            ] == []
+            assert emit_pool_snapshots == [
+                (
+                    "order_updated",
+                    {
+                        "id": created_order["id"],
+                        "status": "in_progress",
+                        "created_at": updated_order["created_at"],
+                        "total_price": updated_order["total_price"],
+                    },
+                    0,
+                )
             ]
 
             # 4. POST /orders/{order_id}/cancel (cancel_order)
@@ -288,6 +320,7 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                         "id": created_order["id"],
                         "status": "cancelled",
                         "created_at": cancelled_order["created_at"],
+                        "total_price": cancelled_order["total_price"],
                         "order_id": created_order["id"],
                     },
                     0,

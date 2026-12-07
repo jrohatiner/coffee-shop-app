@@ -35,12 +35,14 @@ export interface OrderItemOut {
   product_id: number
   quantity: number
   product: ProductOut
+  subtotal?: number
 }
 
 export interface OrderSummaryOut {
   id: number
   status: string
   created_at: string
+  total_price?: number
 }
 
 export interface OrderOut {
@@ -49,6 +51,7 @@ export interface OrderOut {
   status: string
   created_at: string
   items: OrderItemOut[]
+  total_price?: number
 }
 
 export interface SalesReportOut {

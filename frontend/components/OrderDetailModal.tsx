@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useId, useState } from 'react'
 import api from '../lib/api'
-import { OrderDetail, OrderSummary } from '../lib/orderState'
+import { formatCurrency, OrderDetail, OrderSummary } from '../lib/orderState'
 import { getApiErrorDetail } from '../types/api'
 import Dialog from './ui/Dialog'
 import Button from './ui/Button'
@@ -9,13 +9,21 @@ import Button from './ui/Button'
 type OrderDetailModalProps = {
   order: OrderSummary | null | undefined
   onClose: () => void
+  onUpdateStatus?: (
+    id: number,
+    status: 'in_progress' | 'completed'
+  ) => Promise<OrderDetail | null | void>
+  onCancel?: (id: number) => Promise<void> | void
 }
 
 export default function OrderDetailModal({
   order,
   onClose,
+  onUpdateStatus,
+  onCancel,
 }: OrderDetailModalProps) {
   const titleId = useId()
+  const [isMutating, setIsMutating] = useState(false)
   const [state, setState] = useState<{
     orderId: number | null
     detail: OrderDetail | null
@@ -60,10 +68,53 @@ export default function OrderDetailModal({
   if (!order) return null
 
   const isLoading = state.orderId !== order.id
-  const displayStatus =
-    order.status === 'cancelled'
-      ? 'cancelled'
-      : (state.orderId === order.id && state.detail?.status) || order.status
+  const detail = state.orderId === order.id ? state.detail : null
+  const displayStatus = order.status || detail?.status || 'pending'
+  const items = detail?.items ?? []
+  const computedTotal = items.reduce((sum, it) => {
+    const lineSubtotal =
+      typeof it.subtotal === 'number' && Number.isFinite(it.subtotal)
+        ? it.subtotal
+        : (it.product?.price ?? 0) * it.quantity
+    return sum + lineSubtotal
+  }, 0)
+  const displayTotal =
+    typeof detail?.total_price === 'number' &&
+    Number.isFinite(detail.total_price)
+      ? detail.total_price
+      : typeof order.total_price === 'number' &&
+          Number.isFinite(order.total_price)
+        ? order.total_price
+        : computedTotal
+
+  const handleTransition = async (nextStatus: 'in_progress' | 'completed') => {
+    if (!onUpdateStatus || isMutating) return
+    setIsMutating(true)
+    try {
+      const updated = await onUpdateStatus(order.id, nextStatus)
+      if (updated && updated.id === order.id) {
+        setState((prev) =>
+          prev.orderId === order.id
+            ? { ...prev, detail: updated, error: null }
+            : prev
+        )
+      }
+    } finally {
+      setIsMutating(false)
+    }
+  }
+
+  const handleCancel = async () => {
+    if (!onCancel || isMutating) return
+    setIsMutating(true)
+    try {
+      await onCancel(order.id)
+    } finally {
+      setIsMutating(false)
+    }
+  }
+
+  const contextLabel = `order #${order.id}`
 
   return (
     <Dialog
@@ -71,7 +122,7 @@ export default function OrderDetailModal({
       onOpenChange={onClose}
       aria-labelledby={titleId}
     >
-      <div className="space-y-2">
+      <div className="space-y-3">
         <h2 id={titleId} className="text-lg font-semibold">
           Order #{order.id}
         </h2>
@@ -88,17 +139,83 @@ export default function OrderDetailModal({
           </div>
         )}
         {!isLoading && !state.error && (
-          <ul className="list-disc ml-5">
-            {state.detail?.items?.map((it) => (
-              <li key={it.id}>
-                {it.product?.name ?? 'Item'} × {it.quantity}
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul className="space-y-1">
+              {items.map((it) => {
+                const unitPrice = it.product?.price
+                const lineSubtotal =
+                  typeof it.subtotal === 'number' &&
+                  Number.isFinite(it.subtotal)
+                    ? it.subtotal
+                    : (unitPrice ?? 0) * it.quantity
+                return (
+                  <li
+                    key={it.id}
+                    className="flex items-center justify-between gap-4 text-sm"
+                  >
+                    <span>
+                      {it.product?.name ?? 'Item'}
+                      {' × '}
+                      {it.quantity}{' '}
+                      <span className="text-gray-500">
+                        ({formatCurrency(unitPrice)} each)
+                      </span>
+                    </span>
+                    <span className="font-medium">
+                      {formatCurrency(lineSubtotal)}
+                    </span>
+                  </li>
+                )
+              })}
+              {items.length === 0 && (
+                <li className="text-sm text-gray-600">No items</li>
+              )}
+            </ul>
+            <div className="flex items-center justify-between border-t pt-2 font-semibold">
+              <span>Total</span>
+              <span>{formatCurrency(displayTotal)}</span>
+            </div>
+          </>
         )}
-        <Button type="button" className="mt-3" onClick={onClose}>
-          Close
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 pt-2">
+          <Button type="button" onClick={onClose}>
+            Close
+          </Button>
+          {displayStatus === 'pending' && onUpdateStatus && (
+            <Button
+              type="button"
+              contextLabel={contextLabel}
+              disabled={isMutating}
+              className="disabled:opacity-50"
+              onClick={() => handleTransition('in_progress')}
+            >
+              Start
+            </Button>
+          )}
+          {displayStatus === 'in_progress' && onUpdateStatus && (
+            <Button
+              type="button"
+              contextLabel={contextLabel}
+              disabled={isMutating}
+              className="disabled:opacity-50"
+              onClick={() => handleTransition('completed')}
+            >
+              Complete
+            </Button>
+          )}
+          {(displayStatus === 'pending' || displayStatus === 'in_progress') &&
+            onCancel && (
+              <Button
+                type="button"
+                contextLabel={contextLabel}
+                disabled={isMutating}
+                className="disabled:opacity-50"
+                onClick={handleCancel}
+              >
+                Cancel
+              </Button>
+            )}
+        </div>
       </div>
     </Dialog>
   )
