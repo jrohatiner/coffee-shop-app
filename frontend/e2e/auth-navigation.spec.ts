@@ -157,11 +157,18 @@ async function mockBackendApi(page: Page, validJwt: string) {
       return
     }
     if (url.pathname.startsWith('/reports/')) {
+      const reportType = url.pathname.split('/').pop() || 'daily'
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
+        headers: { 'x-has-more': 'false' },
         body: JSON.stringify([
-          { id: 1, report_type: 'daily', total_sales: 284.5 },
+          {
+            id: 1,
+            report_type: reportType,
+            total_sales: 284.5,
+            created_at: '2026-11-20T00:00:00Z',
+          },
         ]),
       })
       return
@@ -232,6 +239,7 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
     ).toBeVisible({
       timeout: 15000,
     })
+    await expect(page.locator('main')).toContainText('$284.50')
 
     // Navigate across all five protected pages via Navbar links
     await page.getByRole('link', { name: 'Orders' }).click()
@@ -257,6 +265,9 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
     ).toBeVisible({
       timeout: 15000,
     })
+    await expect(page.locator('main')).toContainText('DAILY')
+    await expect(page.locator('main')).toContainText('2026')
+    await expect(page.locator('main')).toContainText('$284.50')
 
     await page.getByRole('link', { name: 'Users' }).click()
     await expect(page).toHaveURL(/\/users$/, { timeout: 15000 })
