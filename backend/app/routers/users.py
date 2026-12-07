@@ -21,7 +21,7 @@ def create_user(
     user: schemas.UserCreate,
     db: DbSession,
     current_user: CurrentUser,
-) -> models.User:
+) -> schemas.UserOut:
     try:
         if not current_user.is_manager:
             raise HTTPException(403, "Only managers can create users")
@@ -41,15 +41,15 @@ def create_user(
     )
     try:
         db.add(u)
+        db.flush()
+        user_out = schemas.UserOut.model_validate(u)
         db.commit()
-        db.refresh(u)
-        db.expunge(u)
     except IntegrityError as err:
         db.rollback()
         raise HTTPException(400, "Username already exists") from err
     finally:
         db.close()
-    return u
+    return user_out
 
 
 @router.get("/", response_model=list[schemas.UserOut])
