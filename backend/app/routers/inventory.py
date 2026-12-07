@@ -7,7 +7,12 @@ from sqlalchemy.orm import Session
 
 from app import auth, database, models, schemas
 from app.database import get_db
-from app.websockets import sio
+from app.websockets import (
+    STOCK_ROOMS,
+    enqueue_broadcast,
+    get_request_socket_id,
+)
+from app.websockets import sio as sio
 
 router = APIRouter()
 
@@ -123,7 +128,12 @@ async def create_inventory_item(
         product_in,
         request,
     )
-    await sio.emit("stock_update", stock_delta)
+    enqueue_broadcast(
+        "stock_update",
+        stock_delta,
+        room=STOCK_ROOMS,
+        skip_sid=get_request_socket_id(request),
+    )
     return product_out
 
 
@@ -140,7 +150,12 @@ async def update_inventory(
         product_update,
         request,
     )
-    await sio.emit("stock_update", stock_delta)
+    enqueue_broadcast(
+        "stock_update",
+        stock_delta,
+        room=STOCK_ROOMS,
+        skip_sid=get_request_socket_id(request),
+    )
     return product_out
 
 
@@ -159,5 +174,10 @@ async def delete_inventory_item(
         product_id,
         request,
     )
-    await sio.emit("stock_update", stock_delta)
+    enqueue_broadcast(
+        "stock_update",
+        stock_delta,
+        room=STOCK_ROOMS,
+        skip_sid=get_request_socket_id(request),
+    )
     return result

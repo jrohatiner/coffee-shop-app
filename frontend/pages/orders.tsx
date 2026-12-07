@@ -459,6 +459,7 @@ export default function Orders() {
 
   const requestSeqRef = useRef(0)
   const productsSeqRef = useRef(0)
+  const socketInstanceRef = useRef<Socket | null>(null)
   const pendingLocalCreatesRef = useRef<ReturnType<typeof setTimeout>[]>([])
   const pendingLocalCancelsRef = useRef<
     Map<number, ReturnType<typeof setTimeout> | null>
@@ -603,6 +604,7 @@ export default function Orders() {
   }, [])
 
   const handleSocketReady = useCallback((s: Socket) => {
+    socketInstanceRef.current = s
     s.on('new_order', (payload: unknown) => {
       applyCreatedOrderRef.current(payload)
       if (pendingLocalCreatesRef.current.length > 0) {
@@ -662,7 +664,7 @@ export default function Orders() {
     })
   }, [])
 
-  useSocket(handleSocketReady, Boolean(username))
+  useSocket(handleSocketReady, Boolean(username), 'orders')
 
   const submitOrder = useCallback(
     async ({
@@ -672,13 +674,20 @@ export default function Orders() {
       status: OrderStatus
       items: { product_id: number; quantity: number }[]
     }): Promise<boolean> => {
-      const createEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-      clearTimeout(createEchoToken)
-      pendingLocalCreatesRef.current.push(createEchoToken)
+      const trackLocalEcho = !(
+        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
+      )
+      let createEchoToken: ReturnType<typeof setTimeout> | null = null
+      let stockEchoToken: ReturnType<typeof setTimeout> | null = null
+      if (trackLocalEcho) {
+        createEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
+        clearTimeout(createEchoToken)
+        pendingLocalCreatesRef.current.push(createEchoToken)
 
-      const stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-      clearTimeout(stockEchoToken)
-      pendingLocalStockRef.current.push(stockEchoToken)
+        stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
+        clearTimeout(stockEchoToken)
+        pendingLocalStockRef.current.push(stockEchoToken)
+      }
 
       try {
         const res = await api.post('/orders', { status, items })
@@ -688,35 +697,43 @@ export default function Orders() {
           applyStockDeltaRef.current(stockDelta)
         }
 
-        const createIdx =
-          pendingLocalCreatesRef.current.indexOf(createEchoToken)
-        if (createIdx !== -1) {
-          const expiry = setTimeout(() => {
-            const idx = pendingLocalCreatesRef.current.indexOf(expiry)
-            if (idx !== -1) pendingLocalCreatesRef.current.splice(idx, 1)
-          }, LOCAL_SOCKET_ECHO_TTL_MS)
-          unrefTimer(expiry)
-          pendingLocalCreatesRef.current[createIdx] = expiry
+        if (createEchoToken !== null) {
+          const createIdx =
+            pendingLocalCreatesRef.current.indexOf(createEchoToken)
+          if (createIdx !== -1) {
+            const expiry = setTimeout(() => {
+              const idx = pendingLocalCreatesRef.current.indexOf(expiry)
+              if (idx !== -1) pendingLocalCreatesRef.current.splice(idx, 1)
+            }, LOCAL_SOCKET_ECHO_TTL_MS)
+            unrefTimer(expiry)
+            pendingLocalCreatesRef.current[createIdx] = expiry
+          }
         }
 
-        const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-        if (stockIdx !== -1) {
-          const expiry = setTimeout(() => {
-            const idx = pendingLocalStockRef.current.indexOf(expiry)
-            if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
-          }, LOCAL_SOCKET_ECHO_TTL_MS)
-          unrefTimer(expiry)
-          pendingLocalStockRef.current[stockIdx] = expiry
+        if (stockEchoToken !== null) {
+          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
+          if (stockIdx !== -1) {
+            const expiry = setTimeout(() => {
+              const idx = pendingLocalStockRef.current.indexOf(expiry)
+              if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
+            }, LOCAL_SOCKET_ECHO_TTL_MS)
+            unrefTimer(expiry)
+            pendingLocalStockRef.current[stockIdx] = expiry
+          }
         }
 
         return stockDelta !== null
       } catch (e) {
-        const createIdx =
-          pendingLocalCreatesRef.current.indexOf(createEchoToken)
-        if (createIdx !== -1)
-          pendingLocalCreatesRef.current.splice(createIdx, 1)
-        const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-        if (stockIdx !== -1) pendingLocalStockRef.current.splice(stockIdx, 1)
+        if (createEchoToken !== null) {
+          const createIdx =
+            pendingLocalCreatesRef.current.indexOf(createEchoToken)
+          if (createIdx !== -1)
+            pendingLocalCreatesRef.current.splice(createIdx, 1)
+        }
+        if (stockEchoToken !== null) {
+          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
+          if (stockIdx !== -1) pendingLocalStockRef.current.splice(stockIdx, 1)
+        }
         throw e
       }
     },
@@ -726,10 +743,16 @@ export default function Orders() {
   const handleOrderCreated = useCallback(() => loadProductsRef.current(), [])
 
   const cancelOrder = useCallback(async (id: number) => {
-    pendingLocalCancelsRef.current.set(id, null)
-    const stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-    clearTimeout(stockEchoToken)
-    pendingLocalStockRef.current.push(stockEchoToken)
+    const trackLocalEcho = !(
+      socketInstanceRef.current?.connected && socketInstanceRef.current?.id
+    )
+    let stockEchoToken: ReturnType<typeof setTimeout> | null = null
+    if (trackLocalEcho) {
+      pendingLocalCancelsRef.current.set(id, null)
+      stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
+      clearTimeout(stockEchoToken)
+      pendingLocalStockRef.current.push(stockEchoToken)
+    }
 
     try {
       const res = await api.post(`/orders/${id}/cancel`)
@@ -742,7 +765,7 @@ export default function Orders() {
       applyCancelledOrderRef.current(cancelPayload)
       toast({ title: 'Order cancelled' })
 
-      if (pendingLocalCancelsRef.current.has(id)) {
+      if (trackLocalEcho && pendingLocalCancelsRef.current.has(id)) {
         const expiry = setTimeout(() => {
           pendingLocalCancelsRef.current.delete(id)
         }, LOCAL_SOCKET_ECHO_TTL_MS)
@@ -750,14 +773,16 @@ export default function Orders() {
         pendingLocalCancelsRef.current.set(id, expiry)
       }
 
-      const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-      if (stockIdx !== -1) {
-        const expiry = setTimeout(() => {
-          const idx = pendingLocalStockRef.current.indexOf(expiry)
-          if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
-        }, LOCAL_SOCKET_ECHO_TTL_MS)
-        unrefTimer(expiry)
-        pendingLocalStockRef.current[stockIdx] = expiry
+      if (stockEchoToken !== null) {
+        const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
+        if (stockIdx !== -1) {
+          const expiry = setTimeout(() => {
+            const idx = pendingLocalStockRef.current.indexOf(expiry)
+            if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
+          }, LOCAL_SOCKET_ECHO_TTL_MS)
+          unrefTimer(expiry)
+          pendingLocalStockRef.current[stockIdx] = expiry
+        }
       }
 
       const stockDelta = extractOrderStockDelta(res?.data)
@@ -767,11 +792,15 @@ export default function Orders() {
         await loadProductsRef.current()
       }
     } catch (e: unknown) {
-      const existing = pendingLocalCancelsRef.current.get(id)
-      if (existing) clearTimeout(existing)
-      pendingLocalCancelsRef.current.delete(id)
-      const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-      if (stockIdx !== -1) pendingLocalStockRef.current.splice(stockIdx, 1)
+      if (trackLocalEcho) {
+        const existing = pendingLocalCancelsRef.current.get(id)
+        if (existing) clearTimeout(existing)
+        pendingLocalCancelsRef.current.delete(id)
+      }
+      if (stockEchoToken !== null) {
+        const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
+        if (stockIdx !== -1) pendingLocalStockRef.current.splice(stockIdx, 1)
+      }
       toast({
         title: 'Error',
         description: getApiErrorDetail(e, 'Failed to cancel order'),

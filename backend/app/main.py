@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect
@@ -7,7 +10,11 @@ from .auth import get_jwt_secret
 from .database import Base, engine
 from .routers import auth as auth_router
 from .routers import dashboard, inventory, orders, reports, users
-from .websockets import init_websockets
+from .websockets import (
+    init_websockets,
+    start_broadcast_worker,
+    stop_broadcast_worker,
+)
 
 
 def _ensure_indexes_on_connection(conn: Connection) -> None:
@@ -50,12 +57,22 @@ with engine.begin() as conn:
     Base.metadata.create_all(bind=conn)
     ensure_indexes(bind_engine=conn)
 
-app = FastAPI(title="Coffee Shop Ordering System", version="1.0.0")
 
-
-@app.on_event("startup")
-def startup_event() -> None:
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     get_jwt_secret()
+    await start_broadcast_worker()
+    try:
+        yield
+    finally:
+        await stop_broadcast_worker()
+
+
+app = FastAPI(
+    title="Coffee Shop Ordering System",
+    version="1.0.0",
+    lifespan=lifespan,
+)
 
 
 app.add_middleware(
