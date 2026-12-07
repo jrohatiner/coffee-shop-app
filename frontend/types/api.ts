@@ -72,6 +72,22 @@ export interface ApiErrorPayload {
   detail?: string
 }
 
+export function getApiErrorStatus(error: unknown): number | undefined {
+  if (axios.isAxiosError(error)) {
+    return error.response?.status
+  }
+  if (error && typeof error === 'object' && 'response' in error) {
+    const response = (error as { response?: unknown }).response
+    if (response && typeof response === 'object' && 'status' in response) {
+      const status = (response as { status?: unknown }).status
+      if (typeof status === 'number') {
+        return status
+      }
+    }
+  }
+  return undefined
+}
+
 export function getApiErrorDetail(error: unknown, fallback: string): string {
   if (axios.isAxiosError<ApiErrorPayload>(error)) {
     const detail = error.response?.data?.detail

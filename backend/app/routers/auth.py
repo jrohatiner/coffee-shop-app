@@ -1,22 +1,46 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy.orm import Session
+from sqlalchemy import select
 
-from app import auth, models, schemas
-from app.database import get_db
+from app import auth, database, models, schemas
 
 router = APIRouter()
 
 
+def _load_user_for_login(
+    request: Request,
+    username: str,
+) -> models.User | None:
+    with database.session_scope(request) as db:
+        user = db.scalars(
+            select(models.User).where(models.User.username == username)
+        ).first()
+        if user is None:
+            return None
+        _ = (user.id, user.username, user.hashed_password, user.is_manager)
+        db.expunge(user)
+        return user
+
+
 @router.post("/token", response_model=schemas.Token)
-def login(
+async def login(
+    request: Request,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
-    db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, str]:
-    user = auth.authenticate_user(db, form_data.username, form_data.password)
-    if not user:
+    user = await run_in_threadpool(_load_user_for_login, request, form_data.username)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+        )
+    is_valid = await auth.verify_password_async(
+        form_data.password,
+        user.hashed_password,
+    )
+    if not is_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
