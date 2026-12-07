@@ -1,7 +1,13 @@
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import type { InputProps } from '../components/ui/Input'
+import type { ButtonProps } from '../components/ui/Button'
+import type OrderDetailModalComponent from '../components/OrderDetailModal'
+import type { Table as TableComponent } from '../components/ui/Table'
 
-;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+;(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
 
 const mockApi = {
   get: jest.fn(),
@@ -13,16 +19,16 @@ const mockApi = {
 jest.mock('../lib/api', () => ({
   __esModule: true,
   default: {
-    get: (...args: any[]) => mockApi.get(...args),
-    post: (...args: any[]) => mockApi.post(...args),
-    put: (...args: any[]) => mockApi.put(...args),
-    delete: (...args: any[]) => mockApi.delete(...args),
+    get: (...args: unknown[]) => mockApi.get(...args),
+    post: (...args: unknown[]) => mockApi.post(...args),
+    put: (...args: unknown[]) => mockApi.put(...args),
+    delete: (...args: unknown[]) => mockApi.delete(...args),
   },
 }))
 
 const mockToast = jest.fn()
 jest.mock('../components/ui/use-toast', () => ({
-  toast: (...args: any[]) => mockToast(...args),
+  toast: (...args: unknown[]) => mockToast(...args),
 }))
 
 const mockRouterPush = jest.fn(() => Promise.resolve(true))
@@ -51,7 +57,7 @@ jest.mock('../hooks/useAuth', () => ({
   useAuthUser: () => currentAuthUser,
 }))
 
-type Listener = (...args: any[]) => void
+type Listener = (...args: unknown[]) => void
 let socketListeners: Record<string, Listener[]> = {}
 const mockSocket = {
   on: jest.fn((event: string, cb: Listener) => {
@@ -60,24 +66,29 @@ const mockSocket = {
   }),
   disconnect: jest.fn(),
 }
-const mockUseSocket = jest.fn((onReady?: (s: any) => void, enabled = true) => {
-  React.useEffect(() => {
-    if (enabled && onReady) onReady(mockSocket)
-  }, [onReady, enabled])
-  return { current: enabled ? mockSocket : null }
-})
+type MockSocket = typeof mockSocket
+const mockUseSocket = jest.fn(
+  (onReady?: (s: MockSocket) => void, enabled = true) => {
+    React.useEffect(() => {
+      if (enabled && onReady) onReady(mockSocket)
+    }, [onReady, enabled])
+    return { current: enabled ? mockSocket : null }
+  }
+)
 jest.mock('../hooks/useSocket', () => ({
-  useSocket: (onReady?: (s: any) => void, enabled?: boolean) =>
+  useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
     mockUseSocket(onReady, enabled),
 }))
 
 const inputRenderSpy = jest.fn()
 jest.mock('../components/ui/Input', () => {
   const actual = jest.requireActual('../components/ui/Input')
-  const WrappedInput = React.forwardRef((props: any, ref: any) => {
-    inputRenderSpy(props)
-    return React.createElement(actual.Input, { ...props, ref })
-  })
+  const WrappedInput = React.forwardRef(
+    (props: InputProps, ref: React.ForwardedRef<HTMLInputElement>) => {
+      inputRenderSpy(props)
+      return React.createElement(actual.Input, { ...props, ref })
+    }
+  )
   WrappedInput.displayName = 'WrappedInput'
   return {
     __esModule: true,
@@ -89,10 +100,12 @@ jest.mock('../components/ui/Input', () => {
 const buttonRenderSpy = jest.fn()
 jest.mock('../components/ui/Button', () => {
   const actual = jest.requireActual('../components/ui/Button')
-  const WrappedButton = React.forwardRef((props: any, ref: any) => {
-    buttonRenderSpy(props)
-    return React.createElement(actual.Button, { ...props, ref })
-  })
+  const WrappedButton = React.forwardRef(
+    (props: ButtonProps, ref: React.ForwardedRef<HTMLButtonElement>) => {
+      buttonRenderSpy(props)
+      return React.createElement(actual.Button, { ...props, ref })
+    }
+  )
   WrappedButton.displayName = 'WrappedButton'
   return {
     __esModule: true,
@@ -104,7 +117,7 @@ jest.mock('../components/ui/Button', () => {
 const tableRenderSpy = jest.fn()
 jest.mock('../components/ui/Table', () => {
   const actual = jest.requireActual('../components/ui/Table')
-  const WrappedTable = (props: any) => {
+  const WrappedTable = (props: React.ComponentProps<typeof TableComponent>) => {
     tableRenderSpy(props)
     return React.createElement(actual.Table, props)
   }
@@ -119,7 +132,9 @@ jest.mock('../components/ui/Table', () => {
 const modalRenderSpy = jest.fn()
 jest.mock('../components/OrderDetailModal', () => {
   const actual = jest.requireActual('../components/OrderDetailModal')
-  const WrappedModal = (props: any) => {
+  const WrappedModal = (
+    props: React.ComponentProps<typeof OrderDetailModalComponent>
+  ) => {
     modalRenderSpy(props)
     return React.createElement(actual.default, props)
   }
@@ -171,9 +186,16 @@ function findButtonByText(
 
 function findAllMemo(
   root: ReactTestInstance,
-  memoComp: any
+  memoComp: React.ElementType | { type?: React.ElementType }
 ): ReactTestInstance[] {
-  return root.findAllByType(memoComp.type ?? memoComp)
+  const target =
+    typeof memoComp === 'object' &&
+    memoComp !== null &&
+    'type' in memoComp &&
+    memoComp.type
+      ? memoComp.type
+      : (memoComp as React.ElementType)
+  return root.findAllByType(target)
 }
 
 describe('Staff pages state isolation and row memoization', () => {
@@ -611,6 +633,230 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
       expect(mockApi.delete).toHaveBeenCalledWith('/users/2')
+
+      renderer.unmount()
+    })
+
+    test('reconciles POST and DELETE mutations locally with zero GET /users refetches and zero unchanged UserRow renders', async () => {
+      const seedRows = [
+        { id: 1, username: 'alice', is_manager: true },
+        { id: 2, username: 'bob', is_manager: false },
+        { id: 3, username: 'carol', is_manager: false },
+      ]
+      mockApi.get.mockResolvedValueOnce({
+        data: seedRows,
+        headers: { 'x-has-more': 'false' },
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Users />)
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(3)
+
+      // 1. Authoritative POST /users appends UserOut in place with zero GET /users refetches and zero sibling UserRow renders
+      const createUserForm = findAllMemo(renderer.root, CreateUserForm)[0]
+      const [usernameInput, passwordInput, managerCheckbox] =
+        createUserForm.findAllByType('input')
+      await act(async () => {
+        usernameInput.props.onChange({ target: { value: 'dave' } })
+        passwordInput.props.onChange({ target: { value: 'secret123' } })
+        managerCheckbox.props.onChange({ target: { checked: true } })
+      })
+
+      mockApi.get.mockClear()
+      resetAllSpies()
+
+      const createdUser = { id: 4, username: 'dave', is_manager: true }
+      mockApi.post.mockResolvedValueOnce({ data: createdUser })
+      const createBtn = findButtonByText(renderer.root, 'Create User')
+      await act(async () => {
+        await createBtn.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      const rowsAfterCreate = findAllMemo(renderer.root, UserRow)
+      expect(rowsAfterCreate).toHaveLength(4)
+      expect(rowsAfterCreate[0].props.user).toBe(seedRows[0])
+      expect(rowsAfterCreate[1].props.user).toBe(seedRows[1])
+      expect(rowsAfterCreate[2].props.user).toBe(seedRows[2])
+      expect(rowsAfterCreate[3].props.user).toEqual(createdUser)
+
+      // Only the newly appended UserRow ('user dave') rendered its Delete button; unchanged rows rendered 0 times
+      const createDeleteButtonRenders = buttonRenderSpy.mock.calls.filter(
+        ([props]) => props.children === 'Delete'
+      )
+      expect(createDeleteButtonRenders).toHaveLength(1)
+      expect(createDeleteButtonRenders[0][0].contextLabel).toBe('user dave')
+
+      // 2. DELETE /users/2 filters deleted ID locally with zero GET /users refetches and zero remaining UserRow renders
+      mockApi.get.mockClear()
+      resetAllSpies()
+      mockApi.delete.mockResolvedValueOnce({
+        data: { detail: 'User deleted' },
+      })
+
+      const bobDeleteBtn = findButtonByText(rowsAfterCreate[1], 'Delete')
+      await act(async () => {
+        await bobDeleteBtn.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.delete).toHaveBeenCalledWith('/users/2')
+      expect(mockApi.get).not.toHaveBeenCalled()
+
+      const rowsAfterDelete = findAllMemo(renderer.root, UserRow)
+      expect(rowsAfterDelete.map((r) => r.props.user.id)).toEqual([1, 3, 4])
+      expect(rowsAfterDelete[0].props.user).toBe(seedRows[0])
+      expect(rowsAfterDelete[1].props.user).toBe(seedRows[2])
+
+      const deleteButtonRendersAfterDelete = buttonRenderSpy.mock.calls.filter(
+        ([props]) => props.children === 'Delete'
+      )
+      expect(deleteButtonRendersAfterDelete).toHaveLength(0)
+
+      renderer.unmount()
+    })
+
+    test('paginates with Previous/Next and x-has-more, sets hasMore when creating on a full page, and decrements page on deleting last row of later page', async () => {
+      const page1Users = Array.from({ length: 20 }, (_, idx) => ({
+        id: idx + 1,
+        username: `user_${idx + 1}`,
+        is_manager: idx === 0,
+      }))
+      const user21 = { id: 21, username: 'user_21', is_manager: false }
+      let serverHasMoreOnPage1 = false
+      let page2Users = [user21]
+
+      mockApi.get.mockImplementation(
+        (
+          url: string,
+          cfg?: { params?: { limit?: number; offset?: number } }
+        ) => {
+          if (url === '/users') {
+            if (cfg?.params?.offset === 20) {
+              return Promise.resolve({
+                data: page2Users,
+                headers: { 'x-has-more': 'false' },
+              })
+            }
+            return Promise.resolve({
+              data: page1Users,
+              headers: { 'x-has-more': String(serverHasMoreOnPage1) },
+            })
+          }
+          return Promise.resolve({ data: [] })
+        }
+      )
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Users />)
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+        true
+      )
+      expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+
+      // Creating user_21 when page 1 is already full (20 rows) keeps page 1 rows intact, skips refetch, and flips hasMore to true
+      const createUserForm = findAllMemo(renderer.root, CreateUserForm)[0]
+      const [usernameInput, passwordInput] =
+        createUserForm.findAllByType('input')
+      await act(async () => {
+        usernameInput.props.onChange({ target: { value: 'user_21' } })
+        passwordInput.props.onChange({ target: { value: 'pass123' } })
+      })
+
+      mockApi.get.mockClear()
+      resetAllSpies()
+      serverHasMoreOnPage1 = true
+      mockApi.post.mockResolvedValueOnce({ data: user21 })
+
+      await act(async () => {
+        await findButtonByText(renderer.root, 'Create User').props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
+      expect(
+        buttonRenderSpy.mock.calls.filter(
+          ([props]) => props.children === 'Delete'
+        )
+      ).toHaveLength(0)
+      expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
+
+      // Navigate Next -> loads page 2 (offset: 20)
+      await act(async () => {
+        findButtonByText(renderer.root, 'Next').props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users', {
+        params: { limit: 20, offset: 20 },
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
+      expect(findAllMemo(renderer.root, UserRow)[0].props.user.id).toBe(21)
+      expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+        false
+      )
+      expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+
+      // Navigate Previous -> loads page 1 (offset: 0), then Next back to page 2
+      await act(async () => {
+        findButtonByText(renderer.root, 'Previous').props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
+
+      await act(async () => {
+        findButtonByText(renderer.root, 'Next').props.onClick()
+        await flushPromises()
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
+
+      // Deleting the final row on page 2 decrements page to 1 and loads page 1
+      mockApi.get.mockClear()
+      page2Users = []
+      serverHasMoreOnPage1 = false
+      mockApi.delete.mockResolvedValueOnce({
+        data: { detail: 'User deleted' },
+      })
+
+      const lastPageDeleteBtn = findButtonByText(
+        findAllMemo(renderer.root, UserRow)[0],
+        'Delete'
+      )
+      await act(async () => {
+        await lastPageDeleteBtn.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.delete).toHaveBeenCalledWith('/users/21')
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
+      expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+        true
+      )
+      expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
       renderer.unmount()
     })
@@ -1073,7 +1319,16 @@ describe('Staff pages state isolation and row memoization', () => {
       const tabNodes = tablistNode.findAll(
         (n) => n.type === 'button' && n.props.role === 'tab'
       )
-      const mockTablist: any = {}
+      interface MockTab {
+        focus: jest.Mock
+        closest: (selector: string) => MockTablist | null
+        getAttribute: (attr: string) => string | null
+      }
+      interface MockTablist {
+        querySelectorAll?: () => MockTab[]
+        ownerDocument?: { activeElement: MockTab }
+      }
+      const mockTablist: MockTablist = {}
       const mockTabs = tabNodes.map((n) => ({
         focus: jest.fn(),
         closest: (selector: string) =>
@@ -1299,8 +1554,8 @@ describe('Staff pages state isolation and row memoization', () => {
       type PendingCall = {
         url: string
         signal: AbortSignal
-        resolve: (val: any) => void
-        reject: (err: any) => void
+        resolve: (val: unknown) => void
+        reject: (err: unknown) => void
       }
       const pendingCalls: PendingCall[] = []
 
