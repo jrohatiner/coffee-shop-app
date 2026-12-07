@@ -1,5 +1,12 @@
 'use client'
 import { useRouter } from 'next/router'
+import { clearAuthToken, useAuth } from '../hooks/useAuth'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
 import { useAuth } from '../hooks/useAuth'
 import {
   memo,
@@ -13,8 +20,15 @@ import {
 import api from '../lib/api'
 import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
+import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
+import { useFocusHandoff } from '../hooks/useFocusHandoff'
+import {
+  getApiErrorDetail,
+  getApiErrorStatus,
+  type UserOut,
+} from '../types/api'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import { getApiErrorDetail, type UserOut } from '../types/api'
 
@@ -49,7 +63,10 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
+  onUnauthorized,
 }: {
+  onCreated: () => void
+  onUnauthorized?: (err: unknown) => void
   onCreated: (created?: unknown) => void
 }) {
   const managerCheckboxId = useId()
@@ -90,13 +107,17 @@ export const CreateUserForm = memo(function CreateUserForm({
       setForm({ username: '', password: '', is_manager: false })
       onCreated(res?.data)
     } catch (e: unknown) {
+      if (getApiErrorStatus(e) === 401 && onUnauthorized) {
+        onUnauthorized(e)
+        return
+      }
       const detail = getApiErrorDetail(e, '')
       setCreateError(
         detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
       )
       toast({
         title: 'Error',
-        description: 'Failed to create',
+        description: detail || 'Failed to create',
         variant: 'destructive',
       })
     }
@@ -160,7 +181,9 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
-      <Button onClick={create}>Create User</Button>
+      <Button variant="primary" onClick={create}>
+        Create User
+      </Button>
     </div>
   )
 })
@@ -169,10 +192,14 @@ export const UserRow = memo(function UserRow({
   user,
   onDelete,
   onRegisterDeleteButton,
+  deleteDisabled = false,
+  deleteDisabledReason,
 }: {
   user: UserItem
   onDelete: (id: number) => void
   onRegisterDeleteButton?: (id: number, el: HTMLButtonElement | null) => void
+  deleteDisabled?: boolean
+  deleteDisabledReason?: string
 }) {
   const setDeleteButtonRef = useCallback(
     (el: HTMLButtonElement | null) => {
@@ -188,8 +215,15 @@ export const UserRow = memo(function UserRow({
       </span>
       <Button
         ref={setDeleteButtonRef}
+        variant="destructive"
         contextLabel={`user ${user.username}`}
-        onClick={() => onDelete(user.id)}
+        disabled={deleteDisabled}
+        title={deleteDisabledReason}
+        onClick={() => {
+          if (!deleteDisabled) {
+            onDelete(user.id)
+          }
+        }}
       >
         Delete
       </Button>
@@ -250,6 +284,10 @@ export default function Users() {
   const isNonManager = user?.is_manager === false
   const userKey = user && !isNonManager ? (user.sub ?? true) : null
   const [users, setUsers] = useState<UserItem[]>([])
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<UserItem | null>(
+    null
+  )
+  const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [page, setPage] = useState<number>(1)
@@ -265,7 +303,24 @@ export default function Users() {
   const nextPageButtonRef = useRef<HTMLButtonElement>(null)
   const paginationHandoffRef = useRef<FocusHandoffHandle | null>(null)
   const deleteButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  const confirmDeleteButtonRef = useRef<HTMLButtonElement>(null)
+  const isDeletingRef = useRef(false)
   const { prepareFocusHandoff } = useFocusHandoff()
+
+  const handleUnauthorized = useCallback((err: unknown): string => {
+    clearAuthToken()
+    const detail = getApiErrorDetail(
+      err,
+      'Your session has expired. Please sign in again.'
+    )
+    toast({
+      title: 'Session expired',
+      description: detail,
+      variant: 'destructive',
+    })
+    routerRef.current?.push('/login')
+    return detail
+  }, [])
 
   const registerDeleteButton = useCallback(
     (id: number, el: HTMLButtonElement | null) => {
@@ -324,11 +379,23 @@ export default function Users() {
       })
       .catch((err: unknown) => {
         if (seq !== requestSeqRef.current) return
+        if (getApiErrorStatus(err) === 401) {
+          const detail = handleUnauthorized(err)
+          usersRef.current = []
+          setUsers([])
+          setLoadError(detail)
+          setIsLoading(false)
+          return
+        }
+        const status = getApiErrorStatus(err)
         const fallback =
-          'Manager permissions are required to view and manage users.'
-        const detail = getApiErrorDetail(err, fallback)
+          status === 403
+            ? 'Manager permissions are required to view and manage users.'
+            : 'Failed to load users.'
+        const detail = getApiErrorDetail(err, fallback).trim() || fallback
         usersRef.current = []
         setUsers([])
+        setLoadError(detail)
         viewStateRef.current = { page, pageSize, hasMore: false }
         setHasMore(false)
         setLoadError(detail.trim() || fallback)
@@ -339,10 +406,11 @@ export default function Users() {
         }
         toast({
           title: 'Error',
-          description: 'Manager only',
+          description: detail,
           variant: 'destructive',
         })
       })
+  }, [handleUnauthorized])
   }, [page, pageSize])
 
   const loadRef = useRef(load)
@@ -363,6 +431,16 @@ export default function Users() {
     if (userKey) load()
   }, [userKey, load])
 
+  const requestDeleteUser = useCallback((id: number) => {
+    const target = usersRef.current.find((u) => u.id === id)
+    if (target) {
+      setPendingDeleteUser(target)
+    }
+  }, [])
+
+  const handleDismissDeleteModal = useCallback(() => {
+    if (!isDeletingRef.current) {
+      setPendingDeleteUser(null)
   useEffect(() => {
     return () => {
       paginationHandoffRef.current?.cancel()
@@ -430,7 +508,7 @@ export default function Users() {
         deletedIdx > 0 ? snapshot[deletedIdx - 1]?.id : undefined
 
       const handoff = prepareFocusHandoff(
-        deleteButtonRefs.current.get(id),
+        confirmDeleteButtonRef.current ?? deleteButtonRefs.current.get(id),
         () => {
           const currentUsers = usersRef.current
           const candidates: (HTMLElement | string | null | undefined)[] = []
@@ -464,6 +542,8 @@ export default function Users() {
       try {
         await api.delete(`/users/${id}`)
         toast({ title: 'User deleted' })
+        await load()
+        setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
         if (remaining.length === 0 && viewStateRef.current.page > 1) {
           paginationHandoffRef.current?.cancel()
@@ -489,15 +569,38 @@ export default function Users() {
           return next
         })
         handoff.commit()
-      } catch {
+      } catch (err: unknown) {
         handoff.cancel()
+        setPendingDeleteUser(null)
+        if (getApiErrorStatus(err) === 401) {
+          handleUnauthorized(err)
+          return
+        }
         toast({
           title: 'Error',
-          description: 'Failed to delete',
+          description: getApiErrorDetail(err, 'Failed to delete user'),
           variant: 'destructive',
         })
       }
     },
+    [handleUnauthorized, load, prepareFocusHandoff]
+  )
+
+  const handleConfirmDeleteUser = useCallback(async () => {
+    if (!pendingDeleteUser || isDeletingRef.current) return
+    isDeletingRef.current = true
+    setIsDeleting(true)
+    try {
+      await del(pendingDeleteUser.id)
+    } finally {
+      isDeletingRef.current = false
+      setIsDeleting(false)
+    }
+  }, [del, pendingDeleteUser])
+
+  const managerCount = useMemo(
+    () => users.filter((u) => Boolean(u.is_manager)).length,
+    [users]
     [prepareFocusHandoff]
   )
 
@@ -543,6 +646,7 @@ export default function Users() {
     <div className="p-6 space-y-6">
       <h1 className="text-2xl font-bold">User Management</h1>
       {user.is_manager !== false && (
+        <CreateUserForm onCreated={load} onUnauthorized={handleUnauthorized} />
         <CreateUserForm onCreated={handleCreated} />
       )}
       <div className="border rounded p-4 space-y-2">
@@ -577,14 +681,28 @@ export default function Users() {
         )}
         {!loadError && (
           <ul aria-labelledby="existing-users-heading" className="space-y-2">
-            {users.map((u) => (
-              <UserRow
-                key={u.id}
-                user={u}
-                onDelete={del}
-                onRegisterDeleteButton={registerDeleteButton}
-              />
-            ))}
+            {users.map((u) => {
+              const isSelf =
+                (typeof user.user_id === 'number' && u.id === user.user_id) ||
+                u.username === user.sub
+              const isLastManager = Boolean(u.is_manager) && managerCount <= 1
+              const deleteDisabled = isSelf || isLastManager
+              const deleteDisabledReason = isSelf
+                ? 'You cannot delete your own account.'
+                : isLastManager
+                  ? 'At least one manager account must remain.'
+                  : undefined
+              return (
+                <UserRow
+                  key={u.id}
+                  user={u}
+                  onDelete={requestDeleteUser}
+                  onRegisterDeleteButton={registerDeleteButton}
+                  deleteDisabled={deleteDisabled}
+                  deleteDisabledReason={deleteDisabledReason}
+                />
+              )
+            })}
           </ul>
         )}
         <UsersPagination
@@ -597,6 +715,21 @@ export default function Users() {
           nextButtonRef={nextPageButtonRef}
         />
       </div>
+
+      {pendingDeleteUser && (
+        <ConfirmDialog
+          open={Boolean(pendingDeleteUser)}
+          title={`Delete user ${pendingDeleteUser.username}?`}
+          description={`Removing "${pendingDeleteUser.username}" permanently deletes this account and revokes access to the system.`}
+          confirmLabel="Delete User"
+          cancelLabel="Keep User"
+          confirmVariant="destructive"
+          isPending={isDeleting}
+          confirmButtonRef={confirmDeleteButtonRef}
+          onConfirm={handleConfirmDeleteUser}
+          onCancel={handleDismissDeleteModal}
+        />
+      )}
     </div>
   )
 }

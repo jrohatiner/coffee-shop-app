@@ -393,9 +393,17 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
 
-    // Cancel an order
+    // Cancel an order via confirmation dialog
     const pendingRow = page.locator('tbody tr', { hasText: '101' })
     await pendingRow.getByRole('button', { name: 'Cancel' }).click()
+    const cancelDialog = page.getByRole('dialog', {
+      name: 'Cancel order #101?',
+    })
+    await expect(cancelDialog).toBeVisible()
+    await expect(
+      cancelDialog.getByRole('button', { name: 'Keep Order' })
+    ).toBeFocused()
+    await cancelDialog.getByRole('button', { name: 'Cancel Order' }).click()
     await expect(pendingRow).toContainText('cancelled')
   })
 })

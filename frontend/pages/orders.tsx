@@ -14,6 +14,7 @@ import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import { toast } from '../components/ui/use-toast'
 import Button from '../components/ui/Button'
+import ConfirmDialog from '../components/ui/ConfirmDialog'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import {
   Table,
@@ -380,7 +381,9 @@ export const OrderCreator = memo(function OrderCreator({
           <CartSummary cart={cart} productById={productById} />
 
           <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button onClick={createOrder}>Create Order</Button>
+          <Button variant="primary" onClick={createOrder}>
+            Create Order
+          </Button>
         </div>
       </div>
     </section>
@@ -433,6 +436,7 @@ export const OrderRow = memo(function OrderRow({
         {order.status !== 'cancelled' && order.status !== 'completed' && (
           <Button
             ref={setCancelButtonRef}
+            variant="destructive"
             contextLabel={contextLabel}
             onClick={() => onCancel(order.id)}
           >
@@ -624,6 +628,9 @@ export default function Orders() {
   const [isOrdersLoading, setIsOrdersLoading] = useState<boolean>(true)
   const [ordersError, setOrdersError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [pendingCancelOrder, setPendingCancelOrder] =
+    useState<OrderSummary | null>(null)
+  const [isCancelling, setIsCancelling] = useState<boolean>(false)
   const [products, setProducts] = useState<Product[]>([])
   const [isProductsLoading, setIsProductsLoading] = useState<boolean>(true)
   const [productsError, setProductsError] = useState<string | null>(null)
@@ -641,6 +648,8 @@ export default function Orders() {
   const nextPageButtonRef = useRef<HTMLButtonElement>(null)
   const viewButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
   const cancelButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  const confirmCancelButtonRef = useRef<HTMLButtonElement>(null)
+  const isCancellingRef = useRef(false)
   const paginationHandoffRef = useRef<FocusHandoffHandle | null>(null)
   const activeCancelHandoffIdsRef = useRef<Set<number>>(new Set())
 
@@ -1076,10 +1085,23 @@ export default function Orders() {
 
   const handleOrderCreated = useCallback(() => loadProductsRef.current(), [])
 
+  const requestCancelOrder = useCallback((id: number) => {
+    const target = ordersRef.current.find((o) => o.id === id)
+    if (target) {
+      setPendingCancelOrder(target)
+    }
+  }, [])
+
+  const handleDismissCancelModal = useCallback(() => {
+    if (!isCancellingRef.current) {
+      setPendingCancelOrder(null)
+    }
+  }, [])
+
   const cancelOrder = useCallback(
     async (id: number) => {
       const handoff = prepareFocusHandoff(
-        cancelButtonRefs.current.get(id),
+        confirmCancelButtonRef.current ?? cancelButtonRefs.current.get(id),
         buildCancelFocusTargets(id, ordersRef.current)
       )
       activeCancelHandoffIdsRef.current.add(id)
@@ -1104,6 +1126,7 @@ export default function Orders() {
             : { order_id: id, status: 'cancelled' }
         applyCancelledOrderRef.current(cancelPayload)
         activeCancelHandoffIdsRef.current.delete(id)
+        setPendingCancelOrder(null)
         handoff.commit()
         toast({ title: 'Order cancelled' })
 
@@ -1136,6 +1159,7 @@ export default function Orders() {
       } catch (e: unknown) {
         activeCancelHandoffIdsRef.current.delete(id)
         handoff.cancel()
+        setPendingCancelOrder(null)
         if (trackLocalEcho) {
           const existing = pendingLocalCancelsRef.current.get(id)
           if (existing) clearTimeout(existing)
@@ -1154,6 +1178,18 @@ export default function Orders() {
     },
     [buildCancelFocusTargets, prepareFocusHandoff]
   )
+
+  const handleConfirmCancelOrder = useCallback(async () => {
+    if (!pendingCancelOrder || isCancellingRef.current) return
+    isCancellingRef.current = true
+    setIsCancelling(true)
+    try {
+      await cancelOrder(pendingCancelOrder.id)
+    } finally {
+      isCancellingRef.current = false
+      setIsCancelling(false)
+    }
+  }, [cancelOrder, pendingCancelOrder])
 
   const handleSelectOrder = useCallback((order: OrderSummary) => {
     setSelectedId(order.id)
@@ -1274,7 +1310,7 @@ export default function Orders() {
           <OrdersTable
             orders={orders}
             onSelect={handleSelectOrder}
-            onCancel={cancelOrder}
+            onCancel={requestCancelOrder}
             onRegisterViewButton={registerViewButton}
             onRegisterCancelButton={registerCancelButton}
           />
@@ -1293,6 +1329,21 @@ export default function Orders() {
 
       {selected && (
         <OrderDetailModal order={selected} onClose={handleCloseModal} />
+      )}
+
+      {pendingCancelOrder && (
+        <ConfirmDialog
+          open={Boolean(pendingCancelOrder)}
+          title={`Cancel order #${pendingCancelOrder.id}?`}
+          description={`Order #${pendingCancelOrder.id} will be marked as cancelled and its items will be restocked to inventory.`}
+          confirmLabel="Cancel Order"
+          cancelLabel="Keep Order"
+          confirmVariant="destructive"
+          isPending={isCancelling}
+          confirmButtonRef={confirmCancelButtonRef}
+          onConfirm={handleConfirmCancelOrder}
+          onCancel={handleDismissCancelModal}
+        />
       )}
     </div>
   )
