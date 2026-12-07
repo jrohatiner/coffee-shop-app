@@ -27,6 +27,8 @@ explicit_package_bases = true
 module = [
     "dotenv",
     "dotenv.*",
+    "engineio",
+    "engineio.*",
     "httpx",
     "httpx.*",
     "jose",
