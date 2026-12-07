@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
 import api from '../lib/api'
 import { clearToasts } from '../components/ui/use-toast'
+import type {
+  DashboardSummary,
+  OrderOut,
+  ProductOut,
+  SalesReportOut,
+} from '../types/api'
 import { render, fireClick } from './test-dom'
 
-const routerModule = require('next/router')
-const socketIoModule = require('socket.io-client')
+const requireModule = createRequire(__filename)
+const routerModule = requireModule('next/router')
+const socketIoModule = requireModule('socket.io-client')
 
 const fakeRouter = {
   pathname: '/dashboard',
@@ -70,13 +78,20 @@ async function flushPromises() {
   await Promise.resolve()
 }
 
+interface TestGlobal {
+  IS_REACT_ACT_ENVIRONMENT?: boolean
+  localStorage?: ReturnType<typeof createMemoryStorage>
+}
+
+const testGlobal = globalThis as unknown as TestGlobal
+
 describe('Route status live regions and FormErrorBanner alerts', () => {
   const originalApiGet = api.get
-  let originalUseRouter: any
-  let originalSocketIo: any
+  let originalUseRouter: typeof routerModule.useRouter
+  let originalSocketIo: typeof socketIoModule.io
 
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
     originalUseRouter = routerModule.useRouter
     originalSocketIo = socketIoModule.io
     routerModule.useRouter = () => fakeRouter
@@ -87,7 +102,7 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
     clearToasts()
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt())
-    ;(globalThis as any).localStorage = storage
+    testGlobal.localStorage = storage
   })
 
   afterEach(() => {
@@ -98,11 +113,11 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
   })
 
   it('Dashboard announces loading with role="status" and renders FormErrorBanner instead of $0.00 on error', async () => {
-    const req = deferred<{ data: any }>()
+    const req = deferred<{ data: DashboardSummary }>()
     api.get = ((url: string) => {
       assert.equal(url, '/dashboard/summary')
-      return req.promise as any
-    }) as any
+      return req.promise
+    }) as unknown as typeof api.get
 
     let renderer!: TestRenderer.ReactTestRenderer
     try {
@@ -136,16 +151,20 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
   })
 
   it('Reports clears prior rows immediately on tab switch, announces loading/empty status, and renders FormErrorBanner on error without stealing focus', async () => {
-    const dailyReq = deferred<{ data: any[] }>()
-    const weeklyReq = deferred<{ data: any[] }>()
-    const monthlyReq = deferred<{ data: any[] }>()
+    type ReportRowPayload = Pick<
+      SalesReportOut,
+      'id' | 'report_type' | 'total_sales'
+    >
+    const dailyReq = deferred<{ data: ReportRowPayload[] }>()
+    const weeklyReq = deferred<{ data: ReportRowPayload[] }>()
+    const monthlyReq = deferred<{ data: ReportRowPayload[] }>()
 
     api.get = ((url: string) => {
-      if (url === '/reports/daily') return dailyReq.promise as any
-      if (url === '/reports/weekly') return weeklyReq.promise as any
-      if (url === '/reports/monthly') return monthlyReq.promise as any
+      if (url === '/reports/daily') return dailyReq.promise
+      if (url === '/reports/weekly') return weeklyReq.promise
+      if (url === '/reports/monthly') return monthlyReq.promise
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
 
     const view = render(<Reports />)
     try {
@@ -214,16 +233,16 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
 
   it('Orders exposes role="status" on empty results and pagination counts, and renders FormErrorBanner when /inventory fails', async () => {
     const ordersReq = deferred<{
-      data: any[]
+      data: OrderOut[]
       headers?: Record<string, string>
     }>()
-    const inventoryReq = deferred<{ data: any[] }>()
+    const inventoryReq = deferred<{ data: ProductOut[] }>()
 
     api.get = ((url: string) => {
-      if (url === '/orders') return ordersReq.promise as any
-      if (url === '/inventory') return inventoryReq.promise as any
+      if (url === '/orders') return ordersReq.promise
+      if (url === '/inventory') return inventoryReq.promise
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
 
     let renderer!: TestRenderer.ReactTestRenderer
     try {
@@ -268,18 +287,20 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
 
   it('Inventory announces loading/empty via role="status" and renders FormErrorBanner instead of stale rows on /inventory failure', async () => {
     let callCount = 0
-    const secondLoad = deferred<{ data: any[] }>()
+    const secondLoad = deferred<{ data: ProductOut[] }>()
 
     api.get = ((url: string) => {
       assert.equal(url, '/inventory')
       callCount += 1
       if (callCount === 1) {
         return Promise.resolve({
-          data: [{ id: 1, name: 'Espresso', price: 3.5, stock: 12 }],
-        }) as any
+          data: [
+            { id: 1, name: 'Espresso', price: 3.5, stock: 12 },
+          ] satisfies ProductOut[],
+        })
       }
-      return secondLoad.promise as any
-    }) as any
+      return secondLoad.promise
+    }) as unknown as typeof api.get
 
     let renderer!: TestRenderer.ReactTestRenderer
     try {
@@ -292,7 +313,7 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
 
       // Trigger reload failure by remounting against failing endpoint
       renderer.unmount()
-      api.get = (() => secondLoad.promise as any) as any
+      api.get = (() => secondLoad.promise) as unknown as typeof api.get
 
       await act(async () => {
         renderer = TestRenderer.create(<Inventory />)
