@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect
@@ -50,12 +53,18 @@ with engine.begin() as conn:
     Base.metadata.create_all(bind=conn)
     ensure_indexes(bind_engine=conn)
 
-app = FastAPI(title="Coffee Shop Ordering System", version="1.0.0")
 
-
-@app.on_event("startup")
-def startup_event() -> None:
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     get_jwt_secret()
+    yield
+
+
+app = FastAPI(
+    title="Coffee Shop Ordering System",
+    version="1.0.0",
+    lifespan=lifespan,
+)
 
 
 app.add_middleware(
