@@ -1,7 +1,6 @@
 from typing import TypedDict
 
 import bcrypt
-from passlib.context import CryptContext
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 

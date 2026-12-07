@@ -1,14 +1,12 @@
 'use client'
 import { useAuth } from '../hooks/useAuth'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
-import { memo, useCallback, useEffect, useId, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react'
 import api from '../lib/api'
 import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
 import { useFocusHandoff } from '../hooks/useFocusHandoff'
-import type { UserOut } from '../types/api'
 import { getApiErrorDetail, type UserOut } from '../types/api'
 
 export type UserItem = UserOut
@@ -188,9 +186,6 @@ export default function Users() {
       .get('/users')
       .then((r) => {
         usersRef.current = r.data
-        setUsers(r.data)
-      })
-      .catch(() =>
         setUsers(r.data)
         setAccessError((prev) => (prev ? null : prev))
       })
