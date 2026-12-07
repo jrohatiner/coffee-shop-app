@@ -56,7 +56,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         aria-invalid={resolvedAriaInvalid}
         aria-describedby={describedBy}
         className={twMerge(
-          'border border-control rounded px-3 py-2 w-full bg-white text-gray-900 placeholder:text-gray-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600',
+          'border border-control rounded px-3 py-2 w-full max-w-full min-w-0 bg-white text-gray-900 placeholder:text-gray-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600',
           hasError && 'border-red-700 focus-visible:outline-red-700',
           className
         )}
@@ -69,7 +69,12 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
     }
 
     return (
-      <div className={wrapperClassName || (hideLabel ? '' : 'space-y-1')}>
+      <div
+        className={twMerge(
+          'min-w-0',
+          wrapperClassName || (hideLabel ? '' : 'space-y-1')
+        )}
+      >
         {label && (
           <label
             id={computedLabelId}

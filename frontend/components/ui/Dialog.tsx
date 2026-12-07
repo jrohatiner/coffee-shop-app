@@ -84,12 +84,12 @@ export const Dialog = ({
       aria-labelledby={ariaLabelledBy}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
-      className="p-0 rounded shadow bg-transparent backdrop:bg-black/30"
+      className="p-0 rounded shadow bg-transparent backdrop:bg-black/30 w-[calc(100vw-2rem)] max-w-md"
       onCancel={handleCancel}
       onClose={handleClose}
       onClick={handleClick}
     >
-      <div className="bg-white rounded shadow p-4 min-w-[320px]">
+      <div className="bg-white rounded shadow p-4 w-full max-w-md">
         {children}
       </div>
     </dialog>

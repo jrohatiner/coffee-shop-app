@@ -67,7 +67,7 @@ export const CreateUserForm = memo(function CreateUserForm({
   }
 
   return (
-    <div className="border rounded p-4 space-y-3 max-w-lg">
+    <div className="border rounded p-3 sm:p-4 space-y-3 max-w-lg">
       <h2 className="font-semibold">Create</h2>
       <Input
         label="Username"
@@ -146,8 +146,8 @@ export const UserRow = memo(function UserRow({
   )
 
   return (
-    <li className="flex justify-between items-center">
-      <span>
+    <li className="flex flex-wrap justify-between items-center gap-2">
+      <span className="min-w-0 break-words">
         {user.username} {user.is_manager ? '(Manager)' : ''}
       </span>
       <Button
@@ -297,10 +297,10 @@ export default function Users() {
   if (!user || isNonManager) return null
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       <h1 className="text-2xl font-bold">User Management</h1>
       {user.is_manager !== false && <CreateUserForm onCreated={load} />}
-      <div className="border rounded p-4 space-y-2">
+      <div className="border rounded p-3 sm:p-4 space-y-2">
         <h2
           id="existing-users-heading"
           ref={existingUsersHeadingRef}

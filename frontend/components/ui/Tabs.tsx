@@ -141,7 +141,7 @@ export const TabsList = ({
     <div
       {...props}
       role="tablist"
-      className={twMerge('flex gap-2', className)}
+      className={twMerge('flex flex-wrap gap-2', className)}
       onKeyDown={handleKeyDown}
     >
       {children}

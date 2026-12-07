@@ -84,7 +84,7 @@ export const CreateProductForm = memo(function CreateProductForm({
   }
 
   return (
-    <section className="border rounded p-4 space-y-3">
+    <section className="border rounded p-3 sm:p-4 space-y-3">
       <h2 className="font-semibold text-lg">Create New Product</h2>
       <div className="grid gap-3 max-w-lg">
         <Input
@@ -197,8 +197,8 @@ export const ProductRow = memo(function ProductRow({
   const productLabel = product.name.trim() || `Product #${product.id}`
 
   return (
-    <fieldset className="min-w-0 border rounded p-4 space-y-2 max-w-lg">
-      <legend id={legendId} className="px-1 font-medium">
+    <fieldset className="min-w-0 border rounded p-3 sm:p-4 space-y-2 max-w-lg">
+      <legend id={legendId} className="px-1 font-medium break-words">
         {productLabel}
       </legend>
       <div className="grid gap-2">
@@ -244,7 +244,7 @@ export const ProductRow = memo(function ProductRow({
           }
         />
       </div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button type="button" contextLabel={productLabel} onClick={handleSave}>
           Save
         </Button>
@@ -269,9 +269,9 @@ export const ReadOnlyProductRow = memo(function ReadOnlyProductRow({
   const productLabel = product.name.trim() || `Product #${product.id}`
 
   return (
-    <li className="flex items-center justify-between border rounded p-4 max-w-lg">
-      <span className="font-medium">{productLabel}</span>
-      <span className="text-sm text-gray-700">
+    <li className="flex flex-wrap items-center justify-between gap-2 border rounded p-3 sm:p-4 max-w-lg">
+      <span className="font-medium min-w-0 break-words">{productLabel}</span>
+      <span className="text-sm text-gray-700 break-words">
         ${product.price.toFixed(2)} · Stock: {product.stock}
       </span>
     </li>
@@ -628,7 +628,7 @@ export default function Inventory() {
   const isReadOnly = user.is_manager === false
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       <h1 className="text-2xl font-bold">Inventory</h1>
 
       {/* Create New Product */}
