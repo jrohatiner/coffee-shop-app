@@ -84,7 +84,7 @@ export const CreateProductForm = memo(function CreateProductForm({
       if (onSubmitCreate) {
         await onSubmitCreate(payload)
       } else {
-        const res = await api.post('/inventory', payload)
+        const res = await api.post('/inventory/', payload)
         onCreated(res?.data)
       }
       toast({ title: 'Product created', description: newItem.name })
@@ -494,7 +494,7 @@ export default function Inventory() {
     setIsLoading(true)
     setLoadError(null)
     return api
-      .get('/inventory')
+      .get('/inventory/')
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -593,29 +593,54 @@ export default function Inventory() {
     [buildDeleteFocusTargets, prepareFocusHandoff]
   )
 
-  const handleSocket = useCallback(
-    (s: Socket) => {
-      socketInstanceRef.current = s
-      s.on('stock_update', (payload?: unknown) => {
-        const delta = parseStockDelta(payload)
-        if (pendingLocalStockRef.current.length > 0) {
-          const timer = pendingLocalStockRef.current.shift()
-          if (timer) clearTimeout(timer)
-          if (delta) {
-            applyProductsDeltaWithHandoff(delta)
-          }
-          return
-        }
-        toast({ title: 'Inventory Changed' })
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const applyProductsDeltaWithHandoffRef = useRef(applyProductsDeltaWithHandoff)
+  applyProductsDeltaWithHandoffRef.current = applyProductsDeltaWithHandoff
+
+  const handleSocket = useCallback((s: Socket) => {
+    socketInstanceRef.current = s
+    const handleStockUpdate = (payload?: unknown) => {
+      const delta = parseStockDelta(payload)
+      if (pendingLocalStockRef.current.length > 0) {
+        const timer = pendingLocalStockRef.current.shift()
+        if (timer) clearTimeout(timer)
         if (delta) {
-          applyProductsDeltaWithHandoff(delta)
-          return
+          applyProductsDeltaWithHandoffRef.current(delta)
         }
-        load()
-      })
-    },
-    [applyProductsDeltaWithHandoff, load]
-  )
+        return
+      }
+      toast({ title: 'Inventory Changed' })
+      if (delta) {
+        applyProductsDeltaWithHandoffRef.current(delta)
+        return
+      }
+      loadRef.current()
+    }
+
+    s.on('stock_update', handleStockUpdate)
+
+    return () => {
+      if (typeof s.off === 'function') {
+        s.off('stock_update', handleStockUpdate)
+      } else if (
+        typeof (s as unknown as { removeListener?: unknown }).removeListener ===
+        'function'
+      ) {
+        ;(
+          s as unknown as {
+            removeListener: (
+              ev: string,
+              fn: (...args: unknown[]) => void
+            ) => void
+          }
+        ).removeListener('stock_update', handleStockUpdate)
+      }
+      if (socketInstanceRef.current === s) {
+        socketInstanceRef.current = null
+      }
+    }
+  }, [])
   useSocket(handleSocket, Boolean(user), 'inventory')
 
   const createProduct = useCallback(
@@ -631,7 +656,7 @@ export default function Inventory() {
       }
 
       try {
-        const res = await api.post('/inventory', payload)
+        const res = await api.post('/inventory/', payload)
         const created = toProductItem(res?.data)
         if (created) {
           if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)

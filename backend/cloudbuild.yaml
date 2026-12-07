@@ -91,15 +91,12 @@ steps:
         PROJECT="$$2"
         BUILD="$$3"
         TEST_PATHS=()
+        set -euo pipefail
+        TEST_PATHS=("pyproject.toml" "requirements-dev.txt" "tests")
         [ -f seed.py ] && TEST_PATHS+=("seed.py")
         [ -f cloudbuild.yaml ] && TEST_PATHS+=("cloudbuild.yaml")
         [ -f .env.example ] && TEST_PATHS+=(".env.example")
-        [ -d tests ] && TEST_PATHS+=("tests")
-        if [ "$${#TEST_PATHS[@]}" -gt 0 ]; then
-          tar -cf - "$${TEST_PATHS[@]}"
-        else
-          tar -cf - --files-from /dev/null
-        fi | docker run --rm -i \
+        tar -cf - "$${TEST_PATHS[@]}" | docker run --rm -i \
           -e JWT_SECRET=cloudbuild-test-jwt-secret-key \
           "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend:$${BUILD}" \
           sh -ceu '
@@ -110,10 +107,11 @@ steps:
               python seed.py
             fi
             rm -f dev.db
-            if [ -d tests ] && ls tests/test_*.py >/dev/null 2>&1; then
-              pip install --no-cache-dir pytest httpx websockets pyyaml
-              PYTHONPATH=. python -m pytest -v
-            fi
+            pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt
+            ruff check --config pyproject.toml .
+            ruff format --check --config pyproject.toml .
+            mypy --config-file pyproject.toml .
+            PYTHONPATH=. python -m pytest -v
           '
       - '_'
       - '${_REGION}'

@@ -226,7 +226,7 @@ def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
             )
 
             # Delete one Product row directly so OrderItem.product resolves to None
-            # (parity with test_order_mutations.py lines 439-468)
+            # via ON DELETE SET NULL (parity with test_order_mutations.py)
             db_session.query(models.Product).filter(
                 models.Product.id == p2["id"]
             ).delete()
@@ -240,10 +240,12 @@ def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
             )
             assert orm_order is not None
             serialized_fallback = _serialize_order(orm_order)
-            by_product_id = {it.product_id: it for it in serialized_fallback.items}
+            by_product_id: dict[int | None, schemas.OrderItemOut] = {
+                it.product_id: it for it in serialized_fallback.items
+            }
             assert by_product_id[p1["id"]].product is not None
             assert by_product_id[p1["id"]].product.name == "Cortado V2"
-            assert by_product_id[p2["id"]].product is None
+            assert by_product_id[None].product is None
 
             sio_emit.reset_mock()
             cancel_resp = client.post(
@@ -260,7 +262,7 @@ def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
                 "price": 4.0,
                 "stock": 20,
             }
-            assert cancelled_items[p2["id"]]["product"] is None
+            assert cancelled_items[None]["product"] is None
             assert sio_emit.await_count == 2
 
     assert _filter_pydantic_legacy_warnings(recorded) == []

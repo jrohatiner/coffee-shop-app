@@ -1,19 +1,32 @@
 import asyncio
 import inspect
 import os
+import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.routing import APIRoute
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from tests.conftest import (  # noqa: E402
+    build_test_engine,
+    get_configured_database_url,
+    reset_test_database,
+)
+
 # Ensure module-level create_engine() and JWT config have valid defaults on import
-os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+if get_configured_database_url() is None:
+    os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-concurrency-tests")
 
 from app import auth, database, models  # noqa: E402
@@ -37,29 +50,31 @@ def _run_async(coro):
 
 @pytest.fixture()
 def pooled_db(tmp_path, monkeypatch):
-    """Bind app.database to a QueuePool(5, 10) SQLite DB matching prod limits."""
+    """Bind app.database to a QueuePool(5, 10) DB honoring DATABASE_URL."""
     db_file = tmp_path / "coffee_test.db"
-    test_engine = create_engine(
+    test_engine = build_test_engine(
         f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False, "timeout": 30.0},
+        sqlite_connect_args={"timeout": 30.0},
         poolclass=QueuePool,
         pool_size=5,
         max_overflow=10,
         pool_timeout=1.5,
     )
 
-    @event.listens_for(test_engine, "connect")
-    def _set_sqlite_pragma(dbapi_conn, _connection_record):
-        cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.close()
+    if test_engine.dialect.name == "sqlite":
+
+        @event.listens_for(test_engine, "connect")
+        def _set_sqlite_pragma(dbapi_conn, _connection_record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.close()
 
     TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
     monkeypatch.setattr(database, "engine", test_engine)
     monkeypatch.setattr(database, "SessionLocal", TestSessionLocal)
 
-    models.Base.metadata.create_all(bind=test_engine)
+    reset_test_database(test_engine)
 
     # Seed manager, staff, and sample products
     db = TestSessionLocal()

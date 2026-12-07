@@ -1,3 +1,6 @@
+import inspect
+import os
+from collections.abc import Callable, Iterator
 import asyncio
 import atexit
 import math
@@ -252,6 +255,10 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
+oauth2_scheme_optional = OAuth2PasswordBearer(
+    tokenUrl="/auth/token",
+    auto_error=False,
+)
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -355,15 +362,19 @@ def create_access_token(
     return encoded_jwt
 
 
-def get_current_user(
-    request: Request,
-    token: Annotated[str, Depends(oauth2_scheme)],
-) -> models.User:
-    credentials_exception = HTTPException(
+AsyncAuthContext = models.User | schemas.TokenData
+
+
+def _credentials_exception() -> HTTPException:
+    return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def decode_access_token(token: str) -> schemas.TokenData:
+    credentials_exception = _credentials_exception()
     try:
         payload = jwt.decode(token, get_jwt_secret(), algorithms=[ALGORITHM])
         username: str | None = payload.get("sub")
@@ -371,7 +382,7 @@ def get_current_user(
             raise credentials_exception
         raw_user_id = payload.get("user_id")
         raw_is_manager = payload.get("is_manager")
-        token_data = schemas.TokenData(
+        return schemas.TokenData(
             username=username,
             user_id=(
                 raw_user_id
@@ -383,12 +394,56 @@ def get_current_user(
     except JWTError as err:
         raise credentials_exception from err
 
-    with database.session_scope(request) as db:
-        user = db.scalars(
-            select(models.User).where(models.User.username == token_data.username)
-        ).first()
-        if user is None:
-            raise credentials_exception
-        _ = (user.id, user.username, user.hashed_password, user.is_manager)
-        db.expunge(user)
-        return user
+
+def load_current_user(db: Session, username: str | None) -> models.User:
+    if username is None:
+        raise _credentials_exception()
+    user = db.scalars(
+        select(models.User).where(models.User.username == username)
+    ).first()
+    if user is None:
+        raise _credentials_exception()
+    _ = (user.id, user.username, user.hashed_password, user.is_manager)
+    db.expunge(user)
+    return user
+
+
+def get_current_user(
+    token: Annotated[str, Depends(oauth2_scheme)],
+    db: Annotated[Session, Depends(database.get_db)],
+) -> models.User:
+    token_data = decode_access_token(token)
+    return load_current_user(db, token_data.username)
+
+
+async def get_async_auth_context(
+    request: Request,
+    token: Annotated[str | None, Depends(oauth2_scheme_optional)],
+) -> AsyncAuthContext:
+    app_obj = request.scope.get("app")
+    if app_obj is not None:
+        overrides: dict[Any, Callable[..., Any]] = getattr(
+            app_obj, "dependency_overrides", {}
+        )
+        override = overrides.get(get_current_user)
+        if override is not None:
+            resolved = override()
+            if inspect.isawaitable(resolved):
+                resolved = await resolved
+            elif isinstance(resolved, Iterator):
+                user_gen: models.User = next(resolved)
+                return user_gen
+            user_direct: models.User = resolved
+            return user_direct
+
+    if not token:
+        token = await oauth2_scheme(request)
+    if not token:
+        raise _credentials_exception()
+    return decode_access_token(token)
+
+
+def resolve_current_user(db: Session, auth_ctx: AsyncAuthContext) -> models.User:
+    if isinstance(auth_ctx, models.User):
+        return auth_ctx
+    return load_current_user(db, auth_ctx.username)

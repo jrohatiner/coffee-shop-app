@@ -14,6 +14,23 @@ const CORS_HEADERS = {
   'Access-Control-Expose-Headers': 'x-has-more',
 }
 
+const API_PREFIXES = ['/orders', '/inventory', '/users']
+
+function getApiPath(url: URL): string | null {
+  const { pathname } = url
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 function createMockJwt(
   sub = 'manager@coffeeshop.example',
   is_manager = true,
@@ -80,9 +97,15 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
+      (url) => getApiPath(url) === '/inventory',
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+        url.origin === 'http://localhost:8000' &&
+        url.pathname === '/inventory/',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -99,9 +122,14 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     )
 
     await page.route(
+      (url) => getApiPath(url) === '/orders',
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+        url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -126,26 +154,37 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
       }
     )
 
-    await page.route('http://localhost:8000/orders/*/cancel', async (route) => {
-      if (route.request().method() === 'OPTIONS') {
-        await route.fulfill({ status: 204, headers: CORS_HEADERS })
-        return
+    await page.route(
+      (url) => /^\/orders\/\d+\/cancel$/.test(getApiPath(url) ?? ''),
+      async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        if (route.request().method() === 'OPTIONS') {
+          await route.fulfill({ status: 204, headers: CORS_HEADERS })
+          return
+        }
+        const match = route
+          .request()
+          .url()
+          .match(/\/orders\/(\d+)\/cancel$/)
+        const orderId = match ? Number(match[1]) : -1
+        allOrders = allOrders.map((o) =>
+          o.id === orderId ? { ...o, status: 'cancelled' } : o
+        )
+        await route.fulfill({
+          status: 200,
+          headers: CORS_HEADERS,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: orderId,
+            status: 'cancelled',
+            items: [],
+          }),
+        })
       }
-      const match = route
-        .request()
-        .url()
-        .match(/\/orders\/(\d+)\/cancel$/)
-      const orderId = match ? Number(match[1]) : -1
-      allOrders = allOrders.map((o) =>
-        o.id === orderId ? { ...o, status: 'cancelled' } : o
-      )
-      await route.fulfill({
-        status: 200,
-        headers: CORS_HEADERS,
-        contentType: 'application/json',
-        body: JSON.stringify({ id: orderId, status: 'cancelled', items: [] }),
-      })
-    })
+    )
 
     await page.goto('/orders', { waitUntil: 'domcontentloaded' })
     const ordersHeading = page.locator('#orders-heading')
@@ -245,9 +284,14 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
+      (url) => getApiPath(url) === '/users',
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/users',
+        url.origin === 'http://localhost:8000' && url.pathname === '/users/',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -262,10 +306,12 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     )
 
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        /^\/users\/\d+$/.test(url.pathname),
+      (url) => /^\/users\/\d+$/.test(getApiPath(url) ?? ''),
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -320,9 +366,15 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
+      (url) => getApiPath(url) === '/inventory',
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+        url.origin === 'http://localhost:8000' &&
+        url.pathname === '/inventory/',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -337,10 +389,12 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     )
 
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        /^\/inventory\/\d+$/.test(url.pathname),
+      (url) => /^\/inventory\/\d+$/.test(getApiPath(url) ?? ''),
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return

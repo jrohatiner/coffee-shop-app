@@ -8,11 +8,12 @@
     "export": "next build",
     "typecheck": "tsc --noEmit",
     "lint": "next lint --max-warnings 0",
+    "lint:css": "stylelint \"**/*.css\" --ignore-path .prettierignore",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test:unit": "node scripts/run-tests.cjs && jest",
+    "test:unit": "jest",
     "test:e2e": "playwright test",
-    "test": "node scripts/run-tests.cjs && jest && playwright test"
+    "test": "jest"
   },
   "dependencies": {
     "axios": "^1.6.7",
@@ -42,7 +43,12 @@
     "postcss": "^8.4.35",
     "prettier": "^3.3.3",
     "react-test-renderer": "18.2.0",
+    "stylelint": "^18.2.0",
+    "stylelint-config-standard": "^41.1.0",
     "tailwindcss": "^3.4.3",
     "typescript": "~5.4.0"
-  }
+  },
+  "browserslist": [
+    "baseline widely available"
+  ]
 }

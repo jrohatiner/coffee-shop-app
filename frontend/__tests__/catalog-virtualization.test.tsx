@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
@@ -12,10 +13,11 @@ import Orders, {
   ProductPickerRow,
 } from '../pages/orders'
 
-const routerModule = require('next/router')
-const socketIoModule = require('socket.io-client')
-const tailwindMergeModule = require('tailwind-merge')
-const jsxRuntimeModule = require('react/jsx-runtime')
+const requireModule = createRequire(__filename)
+const routerModule = requireModule('next/router')
+const socketIoModule = requireModule('socket.io-client')
+const tailwindMergeModule = requireModule('tailwind-merge')
+const jsxRuntimeModule = requireModule('react/jsx-runtime')
 
 type SocketHandler = (...args: unknown[]) => void
 

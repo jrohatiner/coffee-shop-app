@@ -171,13 +171,13 @@ async def _broadcast_worker(queue: asyncio.Queue[_BroadcastItem]) -> None:
                 raise asyncio.CancelledError
             await asyncio.wait_for(
                 sio.emit(
+            async with asyncio.timeout(BROADCAST_TIMEOUT_SECONDS):
+                await sio.emit(
                     item.event,
                     item.data,
                     room=item.room,
                     skip_sid=item.skip_sid,
-                ),
-                timeout=BROADCAST_TIMEOUT_SECONDS,
-            )
+                )
         except TimeoutError:
             logger.warning(
                 "Timed out broadcasting event '%s' after %.2fs",

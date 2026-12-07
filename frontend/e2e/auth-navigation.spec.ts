@@ -20,39 +20,122 @@ function createJwt(
   return `${header}.${payload}.sig`
 }
 
+const API_PREFIXES = [
+  '/auth',
+  '/dashboard',
+  '/orders',
+  '/inventory',
+  '/reports',
+  '/users',
+]
+
+function getApiPath(url: URL): string | null {
+  const { pathname } = url
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 async function mockBackendApi(page: Page, validJwt: string) {
   await page.route('**/ws/**', async (route) => {
     await route.abort()
   })
 
-  await page.route('http://localhost:8000/**', async (route) => {
-    const url = new URL(route.request().url())
-    if (url.pathname === '/auth/token') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ access_token: validJwt, token_type: 'bearer' }),
-      })
-      return
-    }
-    if (url.pathname === '/dashboard/summary') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          totalSales: 284.5,
-          recentOrders: [
+  await page.route(
+    (url) => getApiPath(url) !== null,
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
+      const apiPath = getApiPath(new URL(route.request().url()))
+      if (apiPath === '/auth/token') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            access_token: validJwt,
+            token_type: 'bearer',
+          }),
+        })
+        return
+      }
+      if (apiPath === '/dashboard/summary') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            totalSales: 284.5,
+            recentOrders: [
+              {
+                id: 101,
+                status: 'completed',
+                created_at: '2026-11-20T15:30:00Z',
+              },
+            ],
+          }),
+        })
+        return
+      }
+      if (apiPath === '/orders') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'x-has-more': 'false' },
+          body: JSON.stringify([
             {
               id: 101,
               status: 'completed',
               created_at: '2026-11-20T15:30:00Z',
             },
+          ]),
+        })
+        return
+      }
+      if (apiPath === '/inventory') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { id: 1, name: 'Espresso', price: 3.5, stock: 25 },
+          ]),
+        })
+        return
+      }
+      if (apiPath?.startsWith('/reports/')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { id: 1, report_type: 'daily', total_sales: 284.5 },
+          ]),
+        })
+        return
+      }
+      if (apiPath === '/users') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { id: 1, username: 'manager@coffeeshop.example', is_manager: true },
+          ]),
+        })
+        return
+      }
           ],
         }),
       })
       return
     }
-    if (url.pathname === '/orders') {
+    if (url.pathname === '/orders/') {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -63,7 +146,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
       })
       return
     }
-    if (url.pathname === '/inventory') {
+    if (url.pathname === '/inventory/') {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -83,13 +166,25 @@ async function mockBackendApi(page: Page, validJwt: string) {
       })
       return
     }
-    if (url.pathname === '/users') {
+    if (url.pathname === '/users/') {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify([
-          { id: 1, username: 'manager@coffeeshop.example', is_manager: true },
-        ]),
+        body: '[]',
+      })
+    }
+  )
+    if (
+      url.pathname === '/orders' ||
+      url.pathname === '/inventory' ||
+      url.pathname === '/users'
+    ) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: `Unexpected non-canonical bare collection path: ${url.pathname}`,
+        }),
       })
       return
     }
@@ -215,13 +310,23 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
 
     await mockBackendApi(page, staffJwt)
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        (url.pathname === '/dashboard/summary' ||
-          url.pathname.startsWith('/reports/') ||
-          url.pathname.startsWith('/users')),
+      (url) => {
+        const apiPath = getApiPath(url)
+        return (
+          apiPath === '/dashboard/summary' ||
+          Boolean(apiPath?.startsWith('/reports/')) ||
+          Boolean(apiPath?.startsWith('/users'))
+        )
+      },
       async (route) => {
-        managerEndpointHits.push(new URL(route.request().url()).pathname)
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        const apiPath = getApiPath(new URL(route.request().url()))
+        if (apiPath) {
+          managerEndpointHits.push(apiPath)
+        }
         await route.fulfill({
           status: 403,
           contentType: 'application/json',
@@ -317,5 +422,159 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
     }
     expect(managerEndpointHits).toEqual([])
     expect(hydrationWarnings).toEqual([])
+  })
+
+  test('issues canonical trailing-slash GET and POST requests on /inventory/, /orders/, and /users/ with single payload uploads', async ({
+    page,
+  }) => {
+    const managerJwt = createJwt('manager@coffeeshop.example', 3600, true, 1)
+    await page.addInitScript((jwt) => {
+      window.localStorage.setItem('token', jwt)
+    }, managerJwt)
+
+    await page.route('**/ws/**', (route) => route.abort())
+
+    const recordedCalls: Array<{ method: string; pathname: string }> = []
+    let products = [{ id: 1, name: 'Espresso', price: 3.5, stock: 25 }]
+    let orders = [
+      {
+        id: 101,
+        status: 'pending',
+        created_at: '2026-11-20T15:30:00Z',
+        items: [{ id: 1, quantity: 1, product: { name: 'Espresso' } }],
+      },
+    ]
+    let users = [{ id: 1, username: 'manager', is_manager: true }]
+
+    await page.route('http://localhost:8000/**', async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      recordedCalls.push({ method: req.method(), pathname: url.pathname })
+
+      if (url.pathname === '/inventory/' && req.method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(products),
+        })
+        return
+      }
+      if (url.pathname === '/inventory/' && req.method() === 'POST') {
+        const body = req.postDataJSON()
+        const created = {
+          id: 2,
+          name: body.name,
+          price: body.price,
+          stock: body.stock,
+        }
+        products = [...products, created]
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify(created),
+        })
+        return
+      }
+      if (url.pathname === '/orders/' && req.method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'x-has-more': 'false' },
+          body: JSON.stringify(orders),
+        })
+        return
+      }
+      if (url.pathname === '/orders/' && req.method() === 'POST') {
+        const body = req.postDataJSON()
+        const created = {
+          id: 102,
+          status: body.status,
+          created_at: '2026-11-20T16:00:00Z',
+          items: [{ id: 2, quantity: 1, product: { name: 'Flat White' } }],
+        }
+        orders = [created, ...orders]
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(created),
+        })
+        return
+      }
+      if (url.pathname === '/users/' && req.method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(users),
+        })
+        return
+      }
+      if (url.pathname === '/users/' && req.method() === 'POST') {
+        const body = req.postDataJSON()
+        const created = {
+          id: 2,
+          username: body.username,
+          is_manager: Boolean(body.is_manager),
+        }
+        users = [...users, created]
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(created),
+        })
+        return
+      }
+
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: `Unexpected request ${req.method()} ${url.pathname}`,
+        }),
+      })
+    })
+
+    // 1. Inventory GET + POST /inventory/
+    await page.goto('/inventory')
+    await page.getByPlaceholder('e.g. Flat White').fill('Flat White')
+    await page.getByPlaceholder('e.g. 4.50').fill('4.75')
+    await page.getByPlaceholder('e.g. 50').fill('20')
+    await page.getByRole('button', { name: 'Add Product' }).click()
+    await expect(
+      page.locator('fieldset', { hasText: 'Flat White' })
+    ).toBeVisible()
+
+    // 2. Orders GET /orders/ + GET /inventory/ + POST /orders/
+    await page.goto('/orders')
+    await page.getByRole('spinbutton').first().fill('1')
+    await page.getByRole('button', { name: 'Create Order' }).click()
+    await expect(page.locator('tbody tr', { hasText: '102' })).toBeVisible()
+
+    // 3. Users GET + POST /users/
+    await page.goto('/users')
+    await page.getByLabel('Username').fill('barista_new')
+    await page.getByLabel('Password').fill('password123')
+    await page.getByRole('button', { name: 'Create User' }).click()
+    await expect(page.locator('main')).toContainText('barista_new')
+
+    // Zero bare collection requests occurred; each POST uploaded once to canonical trailing-slash URL
+    const bareHits = recordedCalls.filter((c) =>
+      ['/orders', '/inventory', '/users'].includes(c.pathname)
+    )
+    expect(bareHits).toEqual([])
+    expect(
+      recordedCalls.filter(
+        (c) => c.method === 'POST' && c.pathname === '/inventory/'
+      )
+    ).toHaveLength(1)
+    expect(
+      recordedCalls.filter(
+        (c) => c.method === 'POST' && c.pathname === '/orders/'
+      )
+    ).toHaveLength(1)
+    expect(
+      recordedCalls.filter(
+        (c) => c.method === 'POST' && c.pathname === '/users/'
+      )
+    ).toHaveLength(1)
   })
 })

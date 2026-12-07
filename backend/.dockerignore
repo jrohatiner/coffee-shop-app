@@ -4,6 +4,8 @@ Dockerfile
 cloudbuild.yaml
 pyproject.toml
 requirements.in
+requirements-dev.in
+requirements-dev.txt
 seed.py
 app/routers/_init_.py
 tests/
