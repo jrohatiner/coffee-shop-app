@@ -125,7 +125,8 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     await page.route('**/ws/**', (route) => route.abort())
     await page.route(
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+        url.origin === 'http://localhost:8000' &&
+        url.pathname === '/inventory/',
       async (route) => {
         if (route.request().method() === 'POST') {
           await route.fulfill({
@@ -147,7 +148,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     )
     await page.route(
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+        url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
       async (route) => {
         await route.fulfill({
           status: 200,
@@ -166,7 +167,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     )
     await page.route(
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/users',
+        url.origin === 'http://localhost:8000' && url.pathname === '/users/',
       async (route) => {
         if (route.request().method() === 'POST') {
           await route.fulfill({

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
@@ -6,9 +7,11 @@ import api from '../lib/api'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import { clearToasts } from '../components/ui/use-toast'
+import type { OrderOut, ProductOut, UserOut } from '../types/api'
 
-const routerModule = require('next/router')
-const socketIoModule = require('socket.io-client')
+const requireModule = createRequire(__filename)
+const routerModule = requireModule('next/router')
+const socketIoModule = requireModule('socket.io-client')
 
 let pushedRoutes: string[] = []
 const fakeRouter = {
@@ -102,9 +105,20 @@ function assertUniqueControlIdsAndLabels(root: ReactTestInstance) {
   }
 }
 
+interface TestGlobal {
+  IS_REACT_ACT_ENVIRONMENT?: boolean
+  localStorage?: ReturnType<typeof createMemoryStorage>
+}
+
+const testGlobal = globalThis as unknown as TestGlobal
+
+interface MockApiError extends Error {
+  response?: { data?: { detail?: string } }
+}
+
 describe('Input and Select accessible primitives', () => {
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
   })
 
   it('forwards refs, generates unique useId fallbacks, supports hideLabel, and links helperText + error via aria-describedby', () => {
@@ -190,12 +204,12 @@ describe('Reconciled page forms accessibility and error handling', () => {
   const originalApiPost = api.post
 
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
     clearToasts()
     pushedRoutes = []
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt())
-    ;(globalThis as any).localStorage = storage
+    testGlobal.localStorage = storage
   })
 
   afterEach(() => {
@@ -208,7 +222,7 @@ describe('Reconciled page forms accessibility and error handling', () => {
     api.post = (async () => {
       postCalls += 1
       throw new Error('Unauthorized')
-    }) as any
+    }) as unknown as typeof api.post
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
@@ -271,13 +285,13 @@ describe('Reconciled page forms accessibility and error handling', () => {
       data: [
         { id: 1, name: 'Espresso', price: 3.0, stock: 10 },
         { id: 2, name: 'Cortado', price: 4.0, stock: 12 },
-      ],
-    })) as any
+      ] satisfies ProductOut[],
+    })) as unknown as typeof api.get
     api.post = (async () => {
-      const err: any = new Error('Conflict')
+      const err: MockApiError = new Error('Conflict')
       err.response = { data: { detail: 'Product already exists' } }
       throw err
-    }) as any
+    }) as unknown as typeof api.post
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
@@ -324,16 +338,16 @@ describe('Reconciled page forms accessibility and error handling', () => {
   it('reconciles /orders with ProductOrderRow unique IDs, Select controls, and FormErrorBanner', async () => {
     assert.equal(ProductOrderRow, ProductPickerRow)
     api.get = (async (url: string) => {
-      if (url === '/inventory') {
+      if (url === '/inventory/') {
         return {
           data: [
             { id: 1, name: 'Espresso', price: 3.0, stock: 10 },
             { id: 2, name: 'Latte', price: 4.5, stock: 8 },
-          ],
-        } as any
+          ] satisfies ProductOut[],
+        }
       }
-      return { data: [] } as any
-    }) as any
+      return { data: [] satisfies OrderOut[] }
+    }) as unknown as typeof api.get
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
@@ -378,13 +392,13 @@ describe('Reconciled page forms accessibility and error handling', () => {
       data: [
         { id: 1, username: 'admin', is_manager: true },
         { id: 2, username: 'barista', is_manager: false },
-      ],
-    })) as any
+      ] satisfies UserOut[],
+    })) as unknown as typeof api.get
     api.post = (async () => {
-      const err: any = new Error('Duplicate')
+      const err: MockApiError = new Error('Duplicate')
       err.response = { data: { detail: 'Username taken' } }
       throw err
-    }) as any
+    }) as unknown as typeof api.post
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
@@ -405,7 +419,7 @@ describe('Reconciled page forms accessibility and error handling', () => {
       await createUserBtn.props.onClick()
     })
 
-    let [uInput, pInput] = renderer.root.findAllByType('input')
+    const [uInput, pInput] = renderer.root.findAllByType('input')
     assert.equal(uInput.props['aria-invalid'], 'true')
     assert.equal(pInput.props['aria-invalid'], 'true')
 

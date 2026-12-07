@@ -6,7 +6,7 @@ from typing import Any
 from urllib.parse import parse_qs
 from weakref import WeakKeyDictionary
 
-from engineio import packet as eio_packet  # type: ignore[import-untyped]
+from engineio import packet as eio_packet
 from fastapi import FastAPI, Request
 from socketio import AsyncManager, AsyncServer
 from socketio import packet as sio_packet

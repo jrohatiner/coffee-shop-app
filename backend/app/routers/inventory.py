@@ -19,6 +19,7 @@ router = APIRouter()
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
+AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context)]
 
 
 def _to_product_out(product: models.Product) -> schemas.ProductOut:
@@ -36,10 +37,15 @@ def _serialize_stock_delta(
 
 
 def _create_inventory_item_sync(
+    auth_ctx: auth.AsyncAuthContext,
     product_in: schemas.ProductCreate,
     request: Request,
 ) -> tuple[schemas.ProductOut, dict[str, Any]]:
     with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        if not current_user.is_manager:
+            raise HTTPException(403, "Only managers can add products")
+
         existing = db.scalars(
             select(models.Product).where(models.Product.name == product_in.name)
         ).first()
@@ -48,19 +54,24 @@ def _create_inventory_item_sync(
 
         product = models.Product(**product_in.model_dump())
         db.add(product)
-        db.commit()
-        db.refresh(product)
+        db.flush()
         product_out = _to_product_out(product)
         stock_delta = _serialize_stock_delta(updated=[product_out], deleted_ids=[])
+        db.commit()
         return product_out, stock_delta
 
 
 def _update_inventory_sync(
+    auth_ctx: auth.AsyncAuthContext,
     product_id: int,
     product_update: schemas.ProductCreate,
     request: Request,
 ) -> tuple[schemas.ProductOut, dict[str, Any]]:
     with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        if not current_user.is_manager:
+            raise HTTPException(403, "Only managers can update products")
+
         product = db.scalars(
             select(models.Product).where(models.Product.id == product_id)
         ).first()
@@ -71,18 +82,23 @@ def _update_inventory_sync(
         product.price = product_update.price
         product.stock = product_update.stock
 
-        db.commit()
-        db.refresh(product)
+        db.flush()
         product_out = _to_product_out(product)
         stock_delta = _serialize_stock_delta(updated=[product_out], deleted_ids=[])
+        db.commit()
         return product_out, stock_delta
 
 
 def _delete_inventory_item_sync(
+    auth_ctx: auth.AsyncAuthContext,
     product_id: int,
     request: Request,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        if not current_user.is_manager:
+            raise HTTPException(403, "Only managers can delete products")
+
         product = db.scalars(
             select(models.Product).where(models.Product.id == product_id)
         ).first()
@@ -98,9 +114,10 @@ def _delete_inventory_item_sync(
             raise HTTPException(400, "Cannot delete a product used in existing orders")
 
         deleted_id = product.id
-        db.delete(product)
-        db.commit()
         stock_delta = _serialize_stock_delta(updated=[], deleted_ids=[deleted_id])
+        db.delete(product)
+        db.flush()
+        db.commit()
         return {"detail": "Product deleted"}, stock_delta
 
 
@@ -123,13 +140,11 @@ def get_inventory(
 async def create_inventory_item(
     product_in: schemas.ProductCreate,
     request: Request,
-    current_user: CurrentUser,
+    auth_ctx: AsyncAuth,
 ) -> schemas.ProductOut:
-    if not current_user.is_manager:
-        raise HTTPException(403, "Only managers can add products")
-
     product_out, stock_delta = await run_in_threadpool(
         _create_inventory_item_sync,
+        auth_ctx,
         product_in,
         request,
     )
@@ -147,13 +162,11 @@ async def update_inventory(
     product_id: int,
     product_update: schemas.ProductCreate,
     request: Request,
-    current_user: CurrentUser,
+    auth_ctx: AsyncAuth,
 ) -> schemas.ProductOut:
-    if not current_user.is_manager:
-        raise HTTPException(403, "Only managers can update products")
-
     product_out, stock_delta = await run_in_threadpool(
         _update_inventory_sync,
+        auth_ctx,
         product_id,
         product_update,
         request,
@@ -171,13 +184,11 @@ async def update_inventory(
 async def delete_inventory_item(
     product_id: int,
     request: Request,
-    current_user: CurrentUser,
+    auth_ctx: AsyncAuth,
 ) -> dict[str, str]:
-    if not current_user.is_manager:
-        raise HTTPException(403, "Only managers can delete products")
-
     result, stock_delta = await run_in_threadpool(
         _delete_inventory_item_sync,
+        auth_ctx,
         product_id,
         request,
     )
