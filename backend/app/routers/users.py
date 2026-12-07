@@ -1,11 +1,13 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
-from app import auth, models, schemas
+from app import auth, database, models, schemas
 from app.auth import get_password_hash
 from app.database import get_db
 
@@ -13,46 +15,73 @@ router = APIRouter()
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+_DEFAULT_GET_PASSWORD_HASH = get_password_hash
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
 
 
-@router.post("/", response_model=schemas.UserOut)
-@router.post("", response_model=schemas.UserOut, include_in_schema=False)
-def create_user(
-    user: schemas.UserCreate,
-    db: DbSession,
-    current_user: CurrentUser,
-) -> models.User:
-    try:
-        if not current_user.is_manager:
-            raise HTTPException(403, "Only managers can create users")
+def _ensure_username_available(request: Request, username: str) -> None:
+    with database.session_scope(request) as db:
         if db.scalars(
-            select(models.User).where(models.User.username == user.username)
+            select(models.User).where(models.User.username == username)
         ).first():
             raise HTTPException(400, "Username already exists")
-    finally:
-        db.close()
 
-    hashed_password = get_password_hash(user.password)
 
+def _insert_created_user(
+    request: Request,
+    username: str,
+    hashed_password: str,
+    is_manager: bool,
+) -> models.User:
     u = models.User(
-        username=user.username,
+        username=username,
         hashed_password=hashed_password,
-        is_manager=bool(user.is_manager),
+        is_manager=is_manager,
     )
-    try:
-        db.add(u)
-        db.commit()
-        db.refresh(u)
-        db.expunge(u)
-    except IntegrityError as err:
-        db.rollback()
-        raise HTTPException(400, "Username already exists") from err
-    finally:
-        db.close()
+    with database.session_scope(request) as db:
+        try:
+            db.add(u)
+            db.commit()
+            db.refresh(u)
+            _ = (u.id, u.username, u.is_manager)
+            db.expunge(u)
+        except IntegrityError as err:
+            db.rollback()
+            raise HTTPException(400, "Username already exists") from err
     return u
+
+
+@router.post("/", response_model=schemas.UserOut)
+@router.post("", response_model=schemas.UserOut, include_in_schema=False)
+async def create_user(
+    user: schemas.UserCreate,
+    request: Request,
+    current_user: CurrentUser,
+) -> models.User:
+    if not current_user.is_manager:
+        raise HTTPException(403, "Only managers can create users")
+
+    await run_in_threadpool(_ensure_username_available, request, user.username)
+
+    custom_hash_fn = (
+        get_password_hash
+        if get_password_hash is not _DEFAULT_GET_PASSWORD_HASH
+        else None
+    )
+    hashed_password = await auth.get_password_hash_async(
+        user.password,
+        hash_fn=custom_hash_fn,
+    )
+
+    return await run_in_threadpool(
+        _insert_created_user,
+        request,
+        user.username,
+        hashed_password,
+        bool(user.is_manager),
+    )
 
 
 @router.get("/", response_model=list[schemas.UserOut])
