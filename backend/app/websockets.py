@@ -161,9 +161,16 @@ def _get_or_create_loop_state(
 
 
 async def _broadcast_worker(queue: asyncio.Queue[_BroadcastItem]) -> None:
+    current_task = asyncio.current_task()
     while True:
+        if current_task is not None and current_task.cancelling() > 0:
+            raise asyncio.CancelledError
         item = await queue.get()
         try:
+            if current_task is not None and current_task.cancelling() > 0:
+                raise asyncio.CancelledError
+            await asyncio.wait_for(
+                sio.emit(
             async with asyncio.timeout(BROADCAST_TIMEOUT_SECONDS):
                 await sio.emit(
                     item.event,

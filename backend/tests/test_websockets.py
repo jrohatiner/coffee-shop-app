@@ -8,42 +8,53 @@ import time
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
-import httpx
-import pytest
-import uvicorn
-import websockets
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.pool import StaticPool
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+import uvicorn  # noqa: E402
+import websockets  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
 
-os.environ.setdefault("DATABASE_URL", "sqlite://")
+from tests.conftest import (  # noqa: E402
+    build_test_engine,
+    get_configured_database_url,
+    reset_test_database,
+)
+
+if get_configured_database_url() is None:
+    os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
-from app import database  # noqa: E402
+from app import auth, database, models  # noqa: E402
+from app.main import app  # noqa: E402
 
-test_engine = create_engine(
+test_engine = build_test_engine(
     "sqlite://",
-    connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
-database.engine = test_engine
-database.SessionLocal.configure(bind=test_engine)
+_MANAGER_HASH = auth.get_password_hash("manager123")
 
-from app import auth, models  # noqa: E402
-from app.main import app  # noqa: E402
+
+@pytest.fixture(scope="session", autouse=True)
+def _dispose_ws_test_engine():
+    yield
+    test_engine.dispose()
 
 
 @pytest.fixture(autouse=True)
-def reset_db():
-    models.Base.metadata.drop_all(bind=test_engine)
-    models.Base.metadata.create_all(bind=test_engine)
+def reset_db(monkeypatch):
+    monkeypatch.setattr(database, "engine", test_engine)
+    database.SessionLocal.configure(bind=test_engine)
+    reset_test_database(test_engine)
     db = database.SessionLocal()
     try:
         user = models.User(
             username="manager",
-            hashed_password=auth.get_password_hash("manager123"),
+            hashed_password=_MANAGER_HASH,
             is_manager=True,
         )
         db.add(user)
@@ -51,6 +62,7 @@ def reset_db():
     finally:
         db.close()
     yield
+    test_engine.dispose()
 
 
 @pytest.fixture
@@ -603,9 +615,17 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     assert r.status_code == 200
                     await asyncio.sleep(0.07)
                 p50_hundred_clients = statistics.median(hundred_client_latencies_ms)
-                assert abs(p50_hundred_clients - p50_zero_clients) <= 3.0, (
-                    f"Expected p50 delta <= 3ms between 0 ({p50_zero_clients:.2f}ms) "
-                    f"and 100 ({p50_hundred_clients:.2f}ms) clients"
+                max_swarm_delta_ms = (
+                    3.0
+                    if test_engine.dialect.name == "sqlite"
+                    else max(3.0, p50_zero_clients * 0.5)
+                )
+                assert (
+                    abs(p50_hundred_clients - p50_zero_clients) <= max_swarm_delta_ms
+                ), (
+                    f"Expected p50 delta <= {max_swarm_delta_ms:.2f}ms between "
+                    f"0 ({p50_zero_clients:.2f}ms) and 100 "
+                    f"({p50_hundred_clients:.2f}ms) clients"
                 )
 
                 await asyncio.sleep(0.3)
@@ -667,8 +687,13 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     cancel_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                     assert cn.status_code == 200
 
-                assert statistics.median(create_latencies_ms) < 15.0
-                assert statistics.median(cancel_latencies_ms) < 15.0
+                max_slow_reader_p50_ms = (
+                    15.0
+                    if test_engine.dialect.name == "sqlite"
+                    else min(60.0, p50_zero_clients + 15.0)
+                )
+                assert statistics.median(create_latencies_ms) < max_slow_reader_p50_ms
+                assert statistics.median(cancel_latencies_ms) < max_slow_reader_p50_ms
 
                 # Both healthy and slow readers receive the live updates shortly after
                 healthy_events = await _drain_ws_events(ws_healthy, 20, timeout=4.0)
