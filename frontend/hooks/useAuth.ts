@@ -241,6 +241,7 @@ const syncAuthStoreFromStorage = (
 
 type AuthContextValue = {
   user: Decoded | null
+  token: string | null
   hydrated: boolean
 }
 
@@ -316,10 +317,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   const isRoleReady = hydrated && !needsLegacyLookup
   const user = isRoleReady ? decodedToken : null
+  const token = isRoleReady && decodedToken ? rawToken : null
 
   const contextValue = useMemo<AuthContextValue>(
-    () => ({ user, hydrated: isRoleReady }),
-    [user, isRoleReady]
+    () => ({ user, token, hydrated: isRoleReady }),
+    [user, token, isRoleReady]
   )
 
   return React.createElement(
@@ -327,6 +329,21 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     { value: contextValue },
     children
   )
+}
+
+export const useAuthToken = (): string | null => {
+  const context = useContext(AuthContext)
+  const hasProvider = context !== null
+  const standaloneRawToken = useSyncExternalStore(
+    hasProvider ? subscribeNoop : subscribeAuthStore,
+    hasProvider ? getNoopSnapshot : getStandaloneSnapshot,
+    getServerAuthStoreSnapshot
+  )
+
+  if (hasProvider) {
+    return context.token
+  }
+  return decodeValidCachedToken(standaloneRawToken) ? standaloneRawToken : null
 }
 
 export const useAuthUser = (): Decoded | null => {

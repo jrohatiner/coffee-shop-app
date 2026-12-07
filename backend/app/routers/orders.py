@@ -13,9 +13,9 @@ from sqlalchemy.orm.attributes import set_committed_value
 from app import auth, database, models, schemas
 from app.database import get_db
 from app.websockets import (
-    ORDERS_ROOM,
     STOCK_ROOMS,
     enqueue_broadcast,
+    get_order_event_rooms,
     get_request_socket_id,
 )
 from app.websockets import sio as sio
@@ -374,7 +374,7 @@ async def create_order(
     enqueue_broadcast(
         "new_order",
         order_summary,
-        room=ORDERS_ROOM,
+        room=get_order_event_rooms(order_out.user_id),
         skip_sid=skip_sid,
     )
     enqueue_broadcast(
@@ -410,7 +410,7 @@ async def cancel_order(
         enqueue_broadcast(
             "order_cancelled",
             cancelled_payload,
-            room=ORDERS_ROOM,
+            room=get_order_event_rooms(order_out.user_id),
             skip_sid=skip_sid,
         )
 
