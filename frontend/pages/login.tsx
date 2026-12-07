@@ -2,7 +2,7 @@
 import React, { useState } from 'react'
 import { useRouter } from 'next/router'
 import api from '../lib/api'
-import { setAuthToken } from '../hooks/useAuth'
+import { resolveLegacyTokenClaims, setAuthToken } from '../hooks/useAuth'
 import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -28,8 +28,13 @@ export default function Login() {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       })
       setErrors({})
-      setAuthToken(res.data.access_token)
-      r.push('/dashboard')
+      const decoded = setAuthToken(res.data.access_token)
+      let isManager = decoded?.is_manager
+      if (decoded && typeof isManager !== 'boolean') {
+        const resolved = await resolveLegacyTokenClaims(res.data.access_token)
+        isManager = resolved?.is_manager
+      }
+      r.push(isManager ? '/dashboard' : '/orders')
     } catch {
       const missingUsername = !username.trim()
       const missingPassword = !password.trim()

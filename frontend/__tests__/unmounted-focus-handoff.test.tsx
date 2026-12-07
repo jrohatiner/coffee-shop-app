@@ -60,12 +60,21 @@ if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'value')) {
   })
 }
 
-function makeValidJwt(sub = 'manager@coffee.test'): string {
+function makeValidJwt(
+  sub = 'manager@coffee.test',
+  is_manager = true,
+  user_id = 1
+): string {
   const header = Buffer.from(
     JSON.stringify({ alg: 'HS256', typ: 'JWT' })
   ).toString('base64url')
   const payload = Buffer.from(
-    JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 })
+    JSON.stringify({
+      sub,
+      user_id,
+      is_manager,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    })
   ).toString('base64url')
   return `${header}.${payload}.sig`
 }

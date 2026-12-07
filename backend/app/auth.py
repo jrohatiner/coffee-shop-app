@@ -120,6 +120,7 @@ def authenticate_user(
         if not user:
             return False
         hashed_password = user.hashed_password
+        _ = (user.id, user.username, user.is_manager)
         db.expunge(user)
     finally:
         db.close()
@@ -155,7 +156,17 @@ def get_current_user(
         username: str | None = payload.get("sub")
         if username is None:
             raise credentials_exception
-        token_data = schemas.TokenData(username=username)
+        raw_user_id = payload.get("user_id")
+        raw_is_manager = payload.get("is_manager")
+        token_data = schemas.TokenData(
+            username=username,
+            user_id=(
+                raw_user_id
+                if isinstance(raw_user_id, int) and not isinstance(raw_user_id, bool)
+                else None
+            ),
+            is_manager=raw_is_manager if isinstance(raw_is_manager, bool) else None,
+        )
     except JWTError as err:
         raise credentials_exception from err
 

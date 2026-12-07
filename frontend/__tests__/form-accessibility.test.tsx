@@ -30,13 +30,15 @@ import Inventory, { ProductRow } from '../pages/inventory'
 import Orders, { ProductOrderRow, ProductPickerRow } from '../pages/orders'
 import Users from '../pages/users'
 
-function makeValidJwt(): string {
+function makeValidJwt(is_manager = true, user_id = 1): string {
   const header = Buffer.from(
     JSON.stringify({ alg: 'HS256', typ: 'JWT' })
   ).toString('base64url')
   const payload = Buffer.from(
     JSON.stringify({
       sub: 'manager@coffee.test',
+      user_id,
+      is_manager,
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
   ).toString('base64url')

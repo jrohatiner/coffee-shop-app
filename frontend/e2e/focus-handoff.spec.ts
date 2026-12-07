@@ -14,13 +14,19 @@ const CORS_HEADERS = {
   'Access-Control-Expose-Headers': 'x-has-more',
 }
 
-function createMockJwt(sub = 'manager@coffeeshop.example'): string {
+function createMockJwt(
+  sub = 'manager@coffeeshop.example',
+  is_manager = true,
+  user_id = 1
+): string {
   const header = Buffer.from(
     JSON.stringify({ alg: 'HS256', typ: 'JWT' })
   ).toString('base64url')
   const payload = Buffer.from(
     JSON.stringify({
       sub,
+      user_id,
+      is_manager,
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
   ).toString('base64url')

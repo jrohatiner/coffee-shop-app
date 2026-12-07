@@ -60,6 +60,61 @@ def test_login_flow_and_authorized_manager_access(client):
     assert any(u["username"] == "manager" for u in users)
 
 
+def test_login_encodes_role_claims_and_backend_enforces_db_role_not_jwt_claim(client):
+    """POST /auth/token encodes role claims while DB role remains authoritative."""
+    mgr_login = client.post(
+        "/auth/token",
+        data={"username": "manager", "password": "manager123"},
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert mgr_login.status_code == 200
+    mgr_claims = jwt.decode(
+        mgr_login.json()["access_token"],
+        auth.get_jwt_secret(),
+        algorithms=[auth.ALGORITHM],
+    )
+    assert mgr_claims["sub"] == "manager"
+    assert isinstance(mgr_claims["user_id"], int)
+    assert mgr_claims["is_manager"] is True
+    assert isinstance(mgr_claims["exp"], int)
+
+    staff_login = client.post(
+        "/auth/token",
+        data={"username": "staff", "password": "staff123"},
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert staff_login.status_code == 200
+    staff_claims = jwt.decode(
+        staff_login.json()["access_token"],
+        auth.get_jwt_secret(),
+        algorithms=[auth.ALGORITHM],
+    )
+    assert staff_claims["sub"] == "staff"
+    assert isinstance(staff_claims["user_id"], int)
+    assert staff_claims["is_manager"] is False
+    assert isinstance(staff_claims["exp"], int)
+
+    # Signed token for staff with is_manager=True still gets 403 via DB reload
+    escalated_staff_token = auth.create_access_token(
+        {
+            "sub": "staff",
+            "user_id": staff_claims["user_id"],
+            "is_manager": True,
+        }
+    )
+    escalated_headers = {"Authorization": f"Bearer {escalated_staff_token}"}
+    dash_resp = client.get("/dashboard/summary", headers=escalated_headers)
+    assert dash_resp.status_code == 403
+    assert client.get("/reports/daily", headers=escalated_headers).status_code == 403
+    assert (
+        client.post(
+            "/inventory/",
+            json={"name": "Unauthorized Roast", "price": 4.0, "stock": 10},
+            headers=escalated_headers,
+        ).status_code
+        == 403
+    )
+    assert client.get("/users/", headers=escalated_headers).status_code == 403
 def test_password_hash_generates_2b_12_format_and_verifies():
     """Password helper produces unique $2b$12$ hashes and verifies matching secrets."""
     # Pre-existing passlib-compatible $2b$12$ hash for "manager123"

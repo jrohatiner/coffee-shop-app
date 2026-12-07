@@ -261,6 +261,23 @@ export const ProductRow = memo(function ProductRow({
   )
 })
 
+export const ReadOnlyProductRow = memo(function ReadOnlyProductRow({
+  product,
+}: {
+  product: Product
+}) {
+  const productLabel = product.name.trim() || `Product #${product.id}`
+
+  return (
+    <li className="flex items-center justify-between border rounded p-4 max-w-lg">
+      <span className="font-medium">{productLabel}</span>
+      <span className="text-sm text-gray-700">
+        ${product.price.toFixed(2)} · Stock: {product.stock}
+      </span>
+    </li>
+  )
+})
+
 export default function Inventory() {
   const user = useAuth()
   const username = user?.sub ?? null
@@ -608,15 +625,19 @@ export default function Inventory() {
 
   if (!user) return null
 
+  const isReadOnly = user.is_manager === false
+
   return (
     <div className="p-6 space-y-6">
       <h1 className="text-2xl font-bold">Inventory</h1>
 
       {/* Create New Product */}
-      <CreateProductForm
-        onCreated={handleCreated}
-        onSubmitCreate={createProduct}
-      />
+      {!isReadOnly && (
+        <CreateProductForm
+          onCreated={handleCreated}
+          onSubmitCreate={createProduct}
+        />
+      )}
 
       {/* Existing Products */}
       <section className="space-y-3">
@@ -648,15 +669,23 @@ export default function Inventory() {
           </div>
         )}
         {!loadError &&
-          products.map((p) => (
-            <ProductRow
-              key={p.id}
-              product={p}
-              onSave={save}
-              onDelete={del}
-              onRegisterDeleteButton={registerDeleteButton}
-            />
-          ))}
+          (isReadOnly
+            ? products.length > 0 && (
+                <ul aria-labelledby="products-heading" className="space-y-3">
+                  {products.map((p) => (
+                    <ReadOnlyProductRow key={p.id} product={p} />
+                  ))}
+                </ul>
+              )
+            : products.map((p) => (
+                <ProductRow
+                  key={p.id}
+                  product={p}
+                  onSave={save}
+                  onDelete={del}
+                  onRegisterDeleteButton={registerDeleteButton}
+                />
+              )))}
       </section>
     </div>
   )

@@ -1,12 +1,14 @@
 import { expect, Page, test } from '@playwright/test'
 
-function createMockJwt(): string {
+function createMockJwt(is_manager = true, user_id = 1): string {
   const header = Buffer.from(
     JSON.stringify({ alg: 'HS256', typ: 'JWT' })
   ).toString('base64url')
   const payload = Buffer.from(
     JSON.stringify({
       sub: 'manager@coffeeshop.example',
+      user_id,
+      is_manager,
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
   ).toString('base64url')

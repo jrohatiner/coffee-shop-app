@@ -32,13 +32,14 @@ import Users from '../pages/users'
 const SAMPLE_HTML =
   '<!DOCTYPE html><html><head><title>Orders</title></head><body><h1>Static HTML Collision</h1></body></html>'
 
-function makeValidJwt(sub = 'manager@coffee.test'): string {
+function makeValidJwt(sub = 'manager@coffee.test', isManager = true): string {
   const header = Buffer.from(
     JSON.stringify({ alg: 'HS256', typ: 'JWT' })
   ).toString('base64url')
   const payload = Buffer.from(
     JSON.stringify({
       sub,
+      is_manager: isManager,
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
   ).toString('base64url')

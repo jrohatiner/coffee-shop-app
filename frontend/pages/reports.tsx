@@ -1,4 +1,5 @@
 'use client'
+import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
@@ -91,7 +92,12 @@ export const ReportsPagination = memo(function ReportsPagination({
 
 export default function Reports() {
   const user = useAuth()
-  const userKey = user ? (user.sub ?? true) : null
+  const router = useRouter()
+  const routerRef = useRef(router)
+  routerRef.current = router
+  const hasRedirectedRef = useRef(false)
+  const isNonManager = user?.is_manager === false
+  const userKey = user && !isNonManager ? (user.sub ?? true) : null
   const [tab, setTab] = useState<ReportTab>('daily')
   const [tabStates, setTabStates] = useState<Record<ReportTab, TabPageState>>(
     createInitialTabStates
@@ -102,6 +108,17 @@ export default function Reports() {
   tabStatesRef.current = tabStates
 
   const activePage = tabStates[tab].page
+
+  useEffect(() => {
+    if (!isNonManager) {
+      hasRedirectedRef.current = false
+      return
+    }
+    if (!hasRedirectedRef.current) {
+      hasRedirectedRef.current = true
+      routerRef.current?.push('/orders')
+    }
+  }, [isNonManager])
 
   useEffect(() => {
     const seq = ++requestSeqRef.current
@@ -218,7 +235,7 @@ export default function Reports() {
     })
   }, [tab])
 
-  if (!user) return null
+  if (!user || isNonManager) return null
 
   return (
     <div className="p-6">

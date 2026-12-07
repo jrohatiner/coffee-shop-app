@@ -14,6 +14,7 @@ import {
 } from '../hooks/useAuth'
 import api from '../lib/api'
 import Dashboard from '../pages/dashboard'
+import Home from '../pages/index'
 import Inventory from '../pages/inventory'
 import Login from '../pages/login'
 import Orders from '../pages/orders'
@@ -21,10 +22,37 @@ import Reports from '../pages/reports'
 import Users from '../pages/users'
 
 const requireModule = createRequire(__filename)
+requireModule.extensions['.css'] = () => {}
+const { ROUTE_TITLES } = requireModule(
+  '../pages/_app'
+) as typeof import('../pages/_app')
 const routerModule = requireModule('next/router')
 const socketIoModule = requireModule('socket.io-client')
 
-function makeJwt(sub = 'manager@coffee.test', expOffsetSeconds = 3600): string {
+function makeJwt(
+  sub = 'manager@coffee.test',
+  expOffsetSeconds = 3600,
+  is_manager = true,
+  user_id = 1
+): string {
+  const header = Buffer.from(
+    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
+  ).toString('base64url')
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub,
+      user_id,
+      is_manager,
+      exp: Math.floor(Date.now() / 1000) + expOffsetSeconds,
+    })
+  ).toString('base64url')
+  return `${header}.${payload}.sig`
+}
+
+function makeLegacyJwt(
+  sub = 'legacy@coffee.test',
+  expOffsetSeconds = 3600
+): string {
   const header = Buffer.from(
     JSON.stringify({ alg: 'HS256', typ: 'JWT' })
   ).toString('base64url')
@@ -602,5 +630,207 @@ describe('AuthProvider and cached token store', () => {
       ''
     )
     assert.equal(renderToString(<Dashboard />), '')
+  })
+
+  it('exposes user_id and is_manager on commit one without calling /auth/me, routes staff logins to /orders, gates Navbar links, and redirects non-managers from manager pages', async () => {
+    ;(globalThis as any).self = { setTimeout, clearTimeout }
+
+    // Verify ROUTE_TITLES use Coffee Shop POS
+    assert.equal(ROUTE_TITLES['/'], 'Coffee Shop POS')
+    assert.equal(ROUTE_TITLES['/login'], 'Login - Coffee Shop POS')
+    assert.equal(ROUTE_TITLES['/dashboard'], 'Dashboard - Coffee Shop POS')
+    assert.equal(ROUTE_TITLES['/orders'], 'Orders - Coffee Shop POS')
+    assert.equal(ROUTE_TITLES['/inventory'], 'Inventory - Coffee Shop POS')
+    assert.equal(ROUTE_TITLES['/reports'], 'Sales Reports - Coffee Shop POS')
+    assert.equal(ROUTE_TITLES['/users'], 'User Management - Coffee Shop POS')
+
+    // 1. Logged-out visitor on / hides Navbar and redirects to /login once
+    currentRouter.pathname = '/'
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <AuthProvider>
+          <Navbar />
+          <Home />
+        </AuthProvider>
+      )
+      await flushPromises()
+    })
+    assert.equal(renderer.toJSON(), null)
+    assert.deepEqual(pushedRoutes, ['/login'])
+    assert.equal(apiGetCalls.length, 0)
+
+    // 2. Staff sign-in routes directly to /orders without calling /auth/me
+    const staffToken = makeJwt('barista@coffee.test', 3600, false, 42)
+    api.post = (async (url: string) => {
+      assert.equal(url, '/auth/token')
+      return { data: { access_token: staffToken } } as any
+    }) as any
+
+    pushedRoutes = []
+    apiGetCalls = []
+    currentRouter.pathname = '/login'
+    await act(async () => {
+      renderer.update(
+        <AuthProvider>
+          <Login />
+        </AuthProvider>
+      )
+      await flushPromises()
+    })
+
+    const form = renderer.root.findByType('form')
+    await act(async () => {
+      await form.props.onSubmit({ preventDefault: () => {} })
+      await flushPromises()
+    })
+
+    assert.deepEqual(pushedRoutes, ['/orders'])
+    assert.ok(!apiGetCalls.includes('/auth/me'))
+
+    // 3. Navbar exposes only Orders and Inventory (+ Logout) for staff, and useAuth exposes is_manager=false & user_id=42 on commit one
+    let observedStaff: Decoded | null = null
+    function StaffProbe() {
+      observedStaff = useAuth()
+      return null
+    }
+
+    currentRouter.pathname = '/orders'
+    await act(async () => {
+      renderer.update(
+        <AuthProvider>
+          <Navbar />
+          <StaffProbe />
+        </AuthProvider>
+      )
+    })
+
+    assert.equal((observedStaff as Decoded | null)?.sub, 'barista@coffee.test')
+    assert.equal((observedStaff as Decoded | null)?.user_id, 42)
+    assert.equal((observedStaff as Decoded | null)?.is_manager, false)
+    const navLinks = renderer.root
+      .findAllByType('a')
+      .map((a) => a.children.join(''))
+    assert.deepEqual(navLinks, ['Orders', 'Inventory'])
+
+    // 4. Direct navigation to /dashboard, /reports, and /users as staff skips manager API calls and redirects to /orders
+    for (const { path, Comp } of [
+      { path: '/dashboard', Comp: Dashboard },
+      { path: '/reports', Comp: Reports },
+      { path: '/users', Comp: Users },
+    ]) {
+      pushedRoutes = []
+      apiGetCalls = []
+      currentRouter = {
+        pathname: path,
+        query: {},
+        push: (url: string) => {
+          pushedRoutes.push(url)
+          return Promise.resolve(true)
+        },
+      }
+      await act(async () => {
+        renderer.update(
+          <AuthProvider>
+            <Comp />
+          </AuthProvider>
+        )
+        await flushPromises()
+      })
+      assert.equal(
+        renderer.toJSON(),
+        null,
+        `Expected null render for staff on ${path}`
+      )
+      assert.equal(
+        apiGetCalls.length,
+        0,
+        `Expected 0 manager API calls on ${path}`
+      )
+      assert.deepEqual(
+        pushedRoutes,
+        ['/orders'],
+        `Expected redirect to /orders from ${path}`
+      )
+    }
+
+    renderer.unmount()
+  })
+
+  it('falls back to a single GET /auth/me request for legacy tokens without is_manager and caches the enriched Decoded reference', async () => {
+    const legacyToken = makeLegacyJwt('legacy-staff@coffee.test', 3600)
+    storage.setItem('token', legacyToken)
+
+    let authMeCalls = 0
+    api.get = (async (url: string) => {
+      apiGetCalls.push(url)
+      if (url === '/auth/me') {
+        authMeCalls += 1
+        return {
+          data: {
+            id: 77,
+            username: 'legacy-staff@coffee.test',
+            is_manager: false,
+          },
+        } as any
+      }
+      return { data: [] } as any
+    }) as any
+
+    const snapshots: Array<Decoded | null> = []
+    function LegacyReader({ children }: { children: React.ReactNode }) {
+      snapshots.push(useAuth())
+      return <>{children}</>
+    }
+
+    currentRouter.pathname = '/dashboard'
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <AuthProvider>
+          <LegacyReader>
+            <Dashboard />
+          </LegacyReader>
+        </AuthProvider>
+      )
+      await flushPromises()
+      await flushPromises()
+    })
+
+    // Only one GET /auth/me call occurred, /dashboard/summary was skipped, and staff redirected to /orders
+    assert.equal(authMeCalls, 1)
+    assert.deepEqual(apiGetCalls, ['/auth/me'])
+    assert.deepEqual(pushedRoutes, ['/orders'])
+
+    const resolvedSnapshots = snapshots.filter((s): s is Decoded => s !== null)
+    assert.ok(resolvedSnapshots.length >= 1)
+    assert.equal(resolvedSnapshots[0].user_id, 77)
+    assert.equal(resolvedSnapshots[0].is_manager, false)
+
+    // Subsequent route transitions reuse the enriched Decoded object identity without re-calling /auth/me
+    currentRouter = {
+      pathname: '/inventory',
+      query: {},
+      push: (url: string) => {
+        pushedRoutes.push(url)
+        return Promise.resolve(true)
+      },
+    }
+    await act(async () => {
+      renderer.update(
+        <AuthProvider>
+          <LegacyReader>
+            <Inventory />
+          </LegacyReader>
+        </AuthProvider>
+      )
+      await flushPromises()
+    })
+
+    assert.equal(authMeCalls, 1)
+    const allNonNull = snapshots.filter((s): s is Decoded => s !== null)
+    assert.equal(new Set(allNonNull).size, 1)
+
+    renderer.unmount()
   })
 })

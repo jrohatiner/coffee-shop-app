@@ -7,6 +7,7 @@ function createMockJwt(): string {
   const payload = Buffer.from(
     JSON.stringify({
       sub: 'manager@coffeeshop.example',
+      is_manager: true,
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
   ).toString('base64url')
