@@ -204,8 +204,8 @@ export class TestNode {
     event.srcElement = this
     event.view = this.ownerDocument.defaultView
 
-    const path: TestNode[] = []
-    let cur: TestNode | null = this
+    const path: TestNode[] = [this]
+    let cur: TestNode | null = this.parentNode
     while (cur) {
       path.push(cur)
       cur = cur.parentNode
@@ -467,7 +467,10 @@ export class TestElement extends TestNode {
   }
 
   closest(selector: string): TestElement | null {
-    let cur: TestNode | null = this
+    if (this.matches(selector)) {
+      return this
+    }
+    let cur: TestNode | null = this.parentNode
     while (cur) {
       if (cur.nodeType === 1 && (cur as TestElement).matches(selector)) {
         return cur as TestElement

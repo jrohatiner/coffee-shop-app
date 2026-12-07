@@ -1,7 +1,13 @@
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import type { InputProps } from '../components/ui/Input'
+import type { ButtonProps } from '../components/ui/Button'
+import type OrderDetailModalComponent from '../components/OrderDetailModal'
+import type { Table as TableComponent } from '../components/ui/Table'
 
-;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+;(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
 
 const mockApi = {
   get: jest.fn(),
@@ -13,16 +19,16 @@ const mockApi = {
 jest.mock('../lib/api', () => ({
   __esModule: true,
   default: {
-    get: (...args: any[]) => mockApi.get(...args),
-    post: (...args: any[]) => mockApi.post(...args),
-    put: (...args: any[]) => mockApi.put(...args),
-    delete: (...args: any[]) => mockApi.delete(...args),
+    get: (...args: unknown[]) => mockApi.get(...args),
+    post: (...args: unknown[]) => mockApi.post(...args),
+    put: (...args: unknown[]) => mockApi.put(...args),
+    delete: (...args: unknown[]) => mockApi.delete(...args),
   },
 }))
 
 const mockToast = jest.fn()
 jest.mock('../components/ui/use-toast', () => ({
-  toast: (...args: any[]) => mockToast(...args),
+  toast: (...args: unknown[]) => mockToast(...args),
 }))
 
 const mockRouterPush = jest.fn(() => Promise.resolve(true))
@@ -51,7 +57,7 @@ jest.mock('../hooks/useAuth', () => ({
   useAuthUser: () => currentAuthUser,
 }))
 
-type Listener = (...args: any[]) => void
+type Listener = (...args: unknown[]) => void
 let socketListeners: Record<string, Listener[]> = {}
 const mockSocket = {
   on: jest.fn((event: string, cb: Listener) => {
@@ -60,24 +66,29 @@ const mockSocket = {
   }),
   disconnect: jest.fn(),
 }
-const mockUseSocket = jest.fn((onReady?: (s: any) => void, enabled = true) => {
-  React.useEffect(() => {
-    if (enabled && onReady) onReady(mockSocket)
-  }, [onReady, enabled])
-  return { current: enabled ? mockSocket : null }
-})
+type MockSocket = typeof mockSocket
+const mockUseSocket = jest.fn(
+  (onReady?: (s: MockSocket) => void, enabled = true) => {
+    React.useEffect(() => {
+      if (enabled && onReady) onReady(mockSocket)
+    }, [onReady, enabled])
+    return { current: enabled ? mockSocket : null }
+  }
+)
 jest.mock('../hooks/useSocket', () => ({
-  useSocket: (onReady?: (s: any) => void, enabled?: boolean) =>
+  useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
     mockUseSocket(onReady, enabled),
 }))
 
 const inputRenderSpy = jest.fn()
 jest.mock('../components/ui/Input', () => {
   const actual = jest.requireActual('../components/ui/Input')
-  const WrappedInput = React.forwardRef((props: any, ref: any) => {
-    inputRenderSpy(props)
-    return React.createElement(actual.Input, { ...props, ref })
-  })
+  const WrappedInput = React.forwardRef(
+    (props: InputProps, ref: React.ForwardedRef<HTMLInputElement>) => {
+      inputRenderSpy(props)
+      return React.createElement(actual.Input, { ...props, ref })
+    }
+  )
   WrappedInput.displayName = 'WrappedInput'
   return {
     __esModule: true,
@@ -89,10 +100,12 @@ jest.mock('../components/ui/Input', () => {
 const buttonRenderSpy = jest.fn()
 jest.mock('../components/ui/Button', () => {
   const actual = jest.requireActual('../components/ui/Button')
-  const WrappedButton = React.forwardRef((props: any, ref: any) => {
-    buttonRenderSpy(props)
-    return React.createElement(actual.Button, { ...props, ref })
-  })
+  const WrappedButton = React.forwardRef(
+    (props: ButtonProps, ref: React.ForwardedRef<HTMLButtonElement>) => {
+      buttonRenderSpy(props)
+      return React.createElement(actual.Button, { ...props, ref })
+    }
+  )
   WrappedButton.displayName = 'WrappedButton'
   return {
     __esModule: true,
@@ -104,7 +117,7 @@ jest.mock('../components/ui/Button', () => {
 const tableRenderSpy = jest.fn()
 jest.mock('../components/ui/Table', () => {
   const actual = jest.requireActual('../components/ui/Table')
-  const WrappedTable = (props: any) => {
+  const WrappedTable = (props: React.ComponentProps<typeof TableComponent>) => {
     tableRenderSpy(props)
     return React.createElement(actual.Table, props)
   }
@@ -119,7 +132,9 @@ jest.mock('../components/ui/Table', () => {
 const modalRenderSpy = jest.fn()
 jest.mock('../components/OrderDetailModal', () => {
   const actual = jest.requireActual('../components/OrderDetailModal')
-  const WrappedModal = (props: any) => {
+  const WrappedModal = (
+    props: React.ComponentProps<typeof OrderDetailModalComponent>
+  ) => {
     modalRenderSpy(props)
     return React.createElement(actual.default, props)
   }
@@ -171,9 +186,16 @@ function findButtonByText(
 
 function findAllMemo(
   root: ReactTestInstance,
-  memoComp: any
+  memoComp: React.ElementType | { type?: React.ElementType }
 ): ReactTestInstance[] {
-  return root.findAllByType(memoComp.type ?? memoComp)
+  const target =
+    typeof memoComp === 'object' &&
+    memoComp !== null &&
+    'type' in memoComp &&
+    memoComp.type
+      ? memoComp.type
+      : (memoComp as React.ElementType)
+  return root.findAllByType(target)
 }
 
 describe('Staff pages state isolation and row memoization', () => {
@@ -1073,7 +1095,16 @@ describe('Staff pages state isolation and row memoization', () => {
       const tabNodes = tablistNode.findAll(
         (n) => n.type === 'button' && n.props.role === 'tab'
       )
-      const mockTablist: any = {}
+      interface MockTab {
+        focus: jest.Mock
+        closest: (selector: string) => MockTablist | null
+        getAttribute: (attr: string) => string | null
+      }
+      interface MockTablist {
+        querySelectorAll?: () => MockTab[]
+        ownerDocument?: { activeElement: MockTab }
+      }
+      const mockTablist: MockTablist = {}
       const mockTabs = tabNodes.map((n) => ({
         focus: jest.fn(),
         closest: (selector: string) =>
@@ -1299,8 +1330,8 @@ describe('Staff pages state isolation and row memoization', () => {
       type PendingCall = {
         url: string
         signal: AbortSignal
-        resolve: (val: any) => void
-        reject: (err: any) => void
+        resolve: (val: unknown) => void
+        reject: (err: unknown) => void
       }
       const pendingCalls: PendingCall[] = []
 
