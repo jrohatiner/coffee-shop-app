@@ -5,9 +5,8 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import case, false, insert, update
+from sqlalchemy import Select, case, false, insert, select, update
 from sqlalchemy.engine import CursorResult, Row
-from sqlalchemy.orm import Query as SAQuery
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -52,17 +51,20 @@ def _serialize_order_stock_delta(order_out: schemas.OrderOut) -> dict[str, Any]:
     return encoded
 
 
-def _orders_with_details_query(db: Session) -> SAQuery[models.Order]:
-    return db.query(models.Order).options(
+def _orders_with_details_query() -> Select[tuple[models.Order]]:
+    return select(models.Order).options(
         joinedload(models.Order.items).joinedload(models.OrderItem.product)
     )
 
 
 def _get_order_with_details(db: Session, order_id: int) -> models.Order | None:
     return (
-        _orders_with_details_query(db)
-        .populate_existing()
-        .filter(models.Order.id == order_id)
+        db.scalars(
+            _orders_with_details_query()
+            .where(models.Order.id == order_id)
+            .execution_options(populate_existing=True)
+        )
+        .unique()
         .first()
     )
 
@@ -102,13 +104,12 @@ def _create_order_sync(
         product_ids = sorted({item.product_id for item in order.items})
         product_map: dict[int, models.Product] = {}
         if product_ids:
-            products = (
-                db.query(models.Product)
-                .filter(models.Product.id.in_(product_ids))
+            products = db.scalars(
+                select(models.Product)
+                .where(models.Product.id.in_(product_ids))
                 .order_by(models.Product.id)
                 .with_for_update()
-                .all()
-            )
+            ).all()
             product_map = {prod.id: prod for prod in products}
 
         qty_by_product: dict[int, int] = {}
@@ -208,7 +209,9 @@ def _cancel_order_sync(
     request: Request,
 ) -> tuple[schemas.OrderOut, dict[str, Any] | None, dict[str, Any] | None, bool]:
     with database.session_scope(request) as db:
-        order = db.query(models.Order).filter(models.Order.id == order_id).first()
+        order = db.scalars(
+            select(models.Order).where(models.Order.id == order_id)
+        ).first()
         if not order:
             raise HTTPException(404, "Order not found")
 
@@ -218,11 +221,12 @@ def _cancel_order_sync(
         if order.status in ("completed", "shipped"):
             raise HTTPException(400, "Cannot cancel order in current status")
 
-        items = (
-            db.query(models.OrderItem)
-            .filter(models.OrderItem.order_id == order_id)
-            .order_by(models.OrderItem.id)
-            .all()
+        items = list(
+            db.scalars(
+                select(models.OrderItem)
+                .where(models.OrderItem.order_id == order_id)
+                .order_by(models.OrderItem.id)
+            ).all()
         )
         set_committed_value(order, "items", items)
 
@@ -236,12 +240,11 @@ def _cancel_order_sync(
         if order.status == "cancelled":
             product_map: dict[int, models.Product] = {}
             if product_ids:
-                products = (
-                    db.query(models.Product)
-                    .filter(models.Product.id.in_(product_ids))
+                products = db.scalars(
+                    select(models.Product)
+                    .where(models.Product.id.in_(product_ids))
                     .order_by(models.Product.id)
-                    .all()
-                )
+                ).all()
                 product_map = {prod.id: prod for prod in products}
             for it in items:
                 set_committed_value(it, "product", product_map.get(it.product_id))
@@ -249,13 +252,12 @@ def _cancel_order_sync(
 
         product_map = {}
         if product_ids:
-            products = (
-                db.query(models.Product)
-                .filter(models.Product.id.in_(product_ids))
+            products = db.scalars(
+                select(models.Product)
+                .where(models.Product.id.in_(product_ids))
                 .order_by(models.Product.id)
                 .with_for_update()
-                .all()
-            )
+            ).all()
             product_map = {prod.id: prod for prod in products}
 
         update_result = cast(
@@ -278,10 +280,8 @@ def _cancel_order_sync(
                     db.expunge(it)
             db.rollback()
 
-            latest_status = (
-                db.query(models.Order.status)
-                .filter(models.Order.id == order_id)
-                .scalar()
+            latest_status = db.scalar(
+                select(models.Order.status).where(models.Order.id == order_id)
             )
             if latest_status is None:
                 raise HTTPException(404, "Order not found")
@@ -290,12 +290,11 @@ def _cancel_order_sync(
 
             refreshed_map: dict[int, models.Product] = {}
             if product_ids:
-                refreshed_products = (
-                    db.query(models.Product)
-                    .filter(models.Product.id.in_(product_ids))
+                refreshed_products = db.scalars(
+                    select(models.Product)
+                    .where(models.Product.id.in_(product_ids))
                     .order_by(models.Product.id)
-                    .all()
-                )
+                ).all()
                 refreshed_map = {prod.id: prod for prod in refreshed_products}
             set_committed_value(order, "status", latest_status)
             set_committed_value(order, "items", items)
@@ -387,7 +386,11 @@ def get_order(
     db: DbSession,
     current_user: CurrentUser,
 ) -> schemas.OrderOut:
-    order = _orders_with_details_query(db).filter(models.Order.id == order_id).first()
+    order = (
+        db.scalars(_orders_with_details_query().where(models.Order.id == order_id))
+        .unique()
+        .first()
+    )
     if not order:
         raise HTTPException(404, "Order not found")
     if order.user_id != current_user.id and not current_user.is_manager:
@@ -404,7 +407,7 @@ def update_order(
     db: DbSession,
     current_user: CurrentUser,
 ) -> schemas.OrderOut:
-    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order = db.scalars(select(models.Order).where(models.Order.id == order_id)).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -447,28 +450,27 @@ def list_orders(
             description="Number of orders to skip (must be >= 0)",
         ),
     ] = 0,
-) -> Sequence[Row[int, str, datetime]]:
-    q = db.query(models.Order.id, models.Order.status, models.Order.created_at)
+) -> Sequence[Row[tuple[int, str, datetime]]]:
+    stmt = select(models.Order.id, models.Order.status, models.Order.created_at)
     if not current_user.is_manager:
         if current_user.id is None:
-            q = q.filter(false())
+            stmt = stmt.where(false())
         else:
-            q = q.filter(models.Order.user_id == current_user.id)
+            stmt = stmt.where(models.Order.user_id == current_user.id)
     if status:
-        q = q.filter(models.Order.status == status)
+        stmt = stmt.where(models.Order.status == status)
     if date_filter is not None:
         start_dt = datetime.combine(date_filter, time.min)
         next_day_dt = start_dt + timedelta(days=1)
-        q = q.filter(
+        stmt = stmt.where(
             models.Order.created_at >= start_dt,
             models.Order.created_at < next_day_dt,
         )
-    rows = (
-        q.order_by(models.Order.created_at.desc(), models.Order.id.desc())
+    rows = db.execute(
+        stmt.order_by(models.Order.created_at.desc(), models.Order.id.desc())
         .offset(offset)
         .limit(limit + 1)
-        .all()
-    )
+    ).all()
     has_more = len(rows) > limit
     response.headers["X-Has-More"] = "true" if has_more else "false"
     return rows[:limit]
