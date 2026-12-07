@@ -5,6 +5,7 @@ import api from '../lib/api'
 import { toast } from '../components/ui/use-toast'
 import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
+import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { useSocket } from '../hooks/useSocket'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
@@ -130,7 +131,9 @@ export const CreateProductForm = memo(function CreateProductForm({
           }
         />
         <FormErrorBanner id={createErrorId} message={createError} />
-        <Button onClick={create}>Add Product</Button>
+        <Button variant="primary" onClick={create}>
+          Add Product
+        </Button>
       </div>
     </section>
   )
@@ -245,12 +248,18 @@ export const ProductRow = memo(function ProductRow({
         />
       </div>
       <div className="flex gap-2">
-        <Button type="button" contextLabel={productLabel} onClick={handleSave}>
+        <Button
+          type="button"
+          variant="primary"
+          contextLabel={productLabel}
+          onClick={handleSave}
+        >
           Save
         </Button>
         <Button
           ref={setDeleteButtonRef}
           type="button"
+          variant="destructive"
           contextLabel={productLabel}
           onClick={() => onDelete(product.id)}
         >
@@ -282,6 +291,9 @@ export default function Inventory() {
   const user = useAuth()
   const username = user?.sub ?? null
   const [products, setProducts] = useState<Product[]>([])
+  const [pendingDeleteProduct, setPendingDeleteProduct] =
+    useState<Product | null>(null)
+  const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const requestSeqRef = useRef(0)
@@ -290,6 +302,8 @@ export default function Inventory() {
   productsRef.current = products
   const productsHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const deleteButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  const confirmDeleteButtonRef = useRef<HTMLButtonElement>(null)
+  const isDeletingRef = useRef(false)
   const activeDeleteHandoffIdsRef = useRef<Set<number>>(new Set())
   const pendingLocalStockRef = useRef<ReturnType<typeof setTimeout>[]>([])
   const { prepareFocusHandoff } = useFocusHandoff()
@@ -564,10 +578,23 @@ export default function Inventory() {
     [armLocalEchoToken, disarmLocalEchoToken, load]
   )
 
+  const requestDeleteProduct = useCallback((id: number) => {
+    const target = productsRef.current.find((p) => p.id === id)
+    if (target) {
+      setPendingDeleteProduct(target)
+    }
+  }, [])
+
+  const handleDismissDeleteModal = useCallback(() => {
+    if (!isDeletingRef.current) {
+      setPendingDeleteProduct(null)
+    }
+  }, [])
+
   const del = useCallback(
     async (id: number) => {
       const handoff = prepareFocusHandoff(
-        deleteButtonRefs.current.get(id),
+        confirmDeleteButtonRef.current ?? deleteButtonRefs.current.get(id),
         buildDeleteFocusTargets(id, productsRef.current)
       )
       activeDeleteHandoffIdsRef.current.add(id)
@@ -594,6 +621,7 @@ export default function Inventory() {
             return next
           })
           activeDeleteHandoffIdsRef.current.delete(id)
+          setPendingDeleteProduct(null)
           handoff.commit()
           toast({ title: 'Product deleted' })
         } else {
@@ -601,11 +629,13 @@ export default function Inventory() {
           toast({ title: 'Product deleted' })
           await load()
           activeDeleteHandoffIdsRef.current.delete(id)
+          setPendingDeleteProduct(null)
           handoff.commit()
         }
       } catch (e: unknown) {
         activeDeleteHandoffIdsRef.current.delete(id)
         handoff.cancel()
+        setPendingDeleteProduct(null)
         if (stockEchoToken !== null) disarmLocalEchoToken(stockEchoToken)
         toast({
           title: 'Error',
@@ -622,6 +652,18 @@ export default function Inventory() {
       prepareFocusHandoff,
     ]
   )
+
+  const handleConfirmDeleteProduct = useCallback(async () => {
+    if (!pendingDeleteProduct || isDeletingRef.current) return
+    isDeletingRef.current = true
+    setIsDeleting(true)
+    try {
+      await del(pendingDeleteProduct.id)
+    } finally {
+      isDeletingRef.current = false
+      setIsDeleting(false)
+    }
+  }, [del, pendingDeleteProduct])
 
   if (!user) return null
 
@@ -682,11 +724,26 @@ export default function Inventory() {
                   key={p.id}
                   product={p}
                   onSave={save}
-                  onDelete={del}
+                  onDelete={requestDeleteProduct}
                   onRegisterDeleteButton={registerDeleteButton}
                 />
               )))}
       </section>
+
+      {pendingDeleteProduct && (
+        <ConfirmDialog
+          open={Boolean(pendingDeleteProduct)}
+          title={`Delete ${pendingDeleteProduct.name.trim() || `Product #${pendingDeleteProduct.id}`}?`}
+          description={`Removing "${pendingDeleteProduct.name.trim() || `Product #${pendingDeleteProduct.id}`}" permanently deletes it from the product catalog if it is not referenced by existing orders.`}
+          confirmLabel="Delete Product"
+          cancelLabel="Keep Product"
+          confirmVariant="destructive"
+          isPending={isDeleting}
+          confirmButtonRef={confirmDeleteButtonRef}
+          onConfirm={handleConfirmDeleteProduct}
+          onCancel={handleDismissDeleteModal}
+        />
+      )}
     </div>
   )
 }

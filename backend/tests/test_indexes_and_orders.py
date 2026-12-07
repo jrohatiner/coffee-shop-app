@@ -24,7 +24,6 @@ from sqlalchemy import (  # noqa: E402
     text,
 )
 from sqlalchemy.dialects import postgresql, sqlite  # noqa: E402
-from sqlalchemy.exc import IntegrityError  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.schema import CreateIndex  # noqa: E402
 
@@ -648,13 +647,16 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
     assert del_unused.status_code == 200
     assert del_unused.json() == {"detail": "Product deleted"}
 
-    # Users allows deleting staff with no orders, enforces FK when orders reference user
+    # Users allows deleting staff with no orders, returns 400 when orders exist
     del_staff_ok = client.delete(f"/users/{staff_unused_id}", headers=headers)
     assert del_staff_ok.status_code == 200
     assert del_staff_ok.json() == {"detail": "User deleted"}
 
-    with pytest.raises(IntegrityError):
-        client.delete(f"/users/{staff_with_orders_id}", headers=headers)
+    del_staff_with_orders = client.delete(
+        f"/users/{staff_with_orders_id}", headers=headers
+    )
+    assert del_staff_with_orders.status_code == 400
+    assert "existing orders" in del_staff_with_orders.json()["detail"]
 
     # Non-manager staff can GET /inventory/ but gets 403 on manager routes/mutations
     staff_headers = _auth_headers("busy_staff")

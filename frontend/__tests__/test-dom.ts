@@ -127,6 +127,10 @@ export class TestNode {
       : null
   }
 
+  get isConnected(): boolean {
+    return this.ownerDocument.contains(this)
+  }
+
   appendChild<T extends TestNode>(child: T): T {
     if (child.parentNode) {
       child.parentNode.removeChild(child)
@@ -432,6 +436,30 @@ export class TestElement extends TestNode {
 
   set type(value: string) {
     this.setAttribute('type', String(value))
+  }
+
+  get open(): boolean {
+    return this.hasAttribute('open')
+  }
+
+  set open(value: boolean) {
+    if (value) {
+      this.setAttribute('open', '')
+    } else {
+      this.removeAttribute('open')
+    }
+  }
+
+  showModal() {
+    this.open = true
+  }
+
+  close() {
+    if (!this.open) return
+    this.open = false
+    this.dispatchEvent(
+      new TestEvent('close', { bubbles: false, cancelable: false })
+    )
   }
 
   setAttribute(name: string, value: string) {
