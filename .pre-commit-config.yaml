@@ -49,3 +49,9 @@ repos:
         language: system
         pass_filenames: false
         files: ^frontend/.*\.(ts|tsx|json)$
+      - id: stylelint
+        name: stylelint
+        entry: ./frontend/node_modules/.bin/stylelint --config frontend/.stylelintrc.json
+        language: system
+        files: ^frontend/.*\.css$
+        types: [css]

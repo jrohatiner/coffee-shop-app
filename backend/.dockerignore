@@ -2,6 +2,8 @@
 Dockerfile
 .dockerignore
 cloudbuild.yaml
+requirements-dev.in
+requirements-dev.txt
 seed.py
 app/routers/_init_.py
 tests/

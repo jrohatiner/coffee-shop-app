@@ -48,6 +48,11 @@ steps:
       - |
         set -euo pipefail
         npm ci --no-audit --no-fund
+        npm run typecheck
+        npm run lint
+        npm run format:check
+        npm run test:unit
+        node --test __tests__/orderState.test.mjs
         ./node_modules/.bin/tsc --noEmit
         npm run build
         expected_pages=(
