@@ -1,6 +1,7 @@
 steps:
   - id: 'validate-substitutions'
-    name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    name: 'gcr.io/google.com/cloudsdktool/cloud-sdk@sha256:40b952d2f5144e5333b8f133a18f5e55c0a7f4a76c5348f8b9345874c6dd0ba7'
+    dir: 'backend'
     entrypoint: 'bash'
     args:
       - '-ceu'
@@ -8,6 +9,9 @@ steps:
         fail() { echo "ERROR: $$1" >&2; exit 1; }
         check_val() {
           local name="$$1" val="$$2" lower
+          if [[ "$$val" == *$$'\n'* || "$$val" == *$$'\r'* ]]; then
+            fail "$${name} must not contain newline characters."
+          fi
           lower="$$(printf '%s' "$$val" | tr '[:upper:]' '[:lower:]')"
           if [[ -z "$${val//[[:space:]]/}" ]]; then
             fail "$${name} must not be empty."
@@ -16,45 +20,76 @@ steps:
             fail "$${name} contains an unconfigured placeholder value: '$${val}'."
           fi
         }
-        check_val "_CLOUD_SQL_INSTANCE" "$$1"
-        check_val "_BUILD_SERVICE_ACCOUNT" "$$2"
-        check_val "_RUN_SERVICE_ACCOUNT" "$$3"
-        check_val "_DB_URL_SECRET" "$$4"
-        check_val "_JWT_SECRET_NAME" "$$5"
-        if [[ ! "$$1" =~ ^[a-z0-9.:-]+:[a-z0-9-]+:[a-z0-9-]+$$ ]]; then
-          fail "_CLOUD_SQL_INSTANCE must match '<project>:<region>:<instance>', got '$$1'."
+        check_val "_REGION" "$$1"
+        if [[ ! "$$1" =~ ^[a-z]+-[a-z]+[0-9]+$$ ]]; then
+          fail "_REGION must match a valid Google Cloud region (e.g. 'us-central1'), got '$$1'."
         fi
-        if [[ ! "$$2" =~ ^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$$ ]]; then
-          fail "_BUILD_SERVICE_ACCOUNT must be a valid IAM service account email, got '$$2'."
+        check_val "_CLOUD_SQL_INSTANCE" "$$2"
+        check_val "_BUILD_SERVICE_ACCOUNT" "$$3"
+        check_val "_RUN_SERVICE_ACCOUNT" "$$4"
+        check_val "_DB_URL_SECRET" "$$5"
+        check_val "_JWT_SECRET_NAME" "$$6"
+        if [[ ! "$$2" =~ ^[a-z0-9.:-]+:[a-z0-9-]+:[a-z0-9-]+$$ ]]; then
+          fail "_CLOUD_SQL_INSTANCE must match '<project>:<region>:<instance>', got '$$2'."
         fi
         if [[ ! "$$3" =~ ^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$$ ]]; then
-          fail "_RUN_SERVICE_ACCOUNT must be a valid IAM service account email, got '$$3'."
+          fail "_BUILD_SERVICE_ACCOUNT must be a valid IAM service account email, got '$$3'."
+        fi
+        if [[ ! "$$4" =~ ^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$$ ]]; then
+          fail "_RUN_SERVICE_ACCOUNT must be a valid IAM service account email, got '$$4'."
+        fi
+        if [[ ! "$$5" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,254}$$ ]]; then
+          fail "_DB_URL_SECRET must be a valid Secret Manager secret ID, got '$$5'."
+        fi
+        if [[ ! "$$6" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,254}$$ ]]; then
+          fail "_JWT_SECRET_NAME must be a valid Secret Manager secret ID, got '$$6'."
         fi
       - '_'
+      - '${_REGION}'
       - '${_CLOUD_SQL_INSTANCE}'
       - '${_BUILD_SERVICE_ACCOUNT}'
       - '${_RUN_SERVICE_ACCOUNT}'
       - '${_DB_URL_SECRET}'
       - '${_JWT_SECRET_NAME}'
   - id: 'build-image'
-    name: 'gcr.io/cloud-builders/docker'
+    name: 'gcr.io/cloud-builders/docker@sha256:2d89b48c704ddcc4a199dd1cc70c21813fb675227600f19cb77e5bbf368012bc'
+    dir: 'backend'
     entrypoint: 'bash'
     args:
-      - '-c'
+      - '-ceu'
       - |
-        set -euo pipefail
-        TAGS=("-t" "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID")
-        if [ -n "$COMMIT_SHA" ]; then
-          TAGS+=("-t" "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$COMMIT_SHA")
+        set -o pipefail
+        if [ -f /workspace/Dockerfile ]; then
+          cd /workspace
+        fi
+        REGION="$$1"
+        PROJECT="$$2"
+        BUILD="$$3"
+        COMMIT="$${4:-}"
+        TAGS=("-t" "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend:$${BUILD}")
+        if [ -n "$$COMMIT" ]; then
+          TAGS+=("-t" "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend:$${COMMIT}")
         fi
         docker build "$${TAGS[@]}" .
+      - '_'
+      - '${_REGION}'
+      - '$PROJECT_ID'
+      - '$BUILD_ID'
+      - '$COMMIT_SHA'
   - id: 'test-image'
-    name: 'gcr.io/cloud-builders/docker'
+    name: 'gcr.io/cloud-builders/docker@sha256:2d89b48c704ddcc4a199dd1cc70c21813fb675227600f19cb77e5bbf368012bc'
+    dir: 'backend'
     entrypoint: 'bash'
     args:
-      - '-c'
+      - '-ceu'
       - |
-        set -euo pipefail
+        set -o pipefail
+        if [ -f /workspace/Dockerfile ]; then
+          cd /workspace
+        fi
+        REGION="$$1"
+        PROJECT="$$2"
+        BUILD="$$3"
         TEST_PATHS=()
         [ -f seed.py ] && TEST_PATHS+=("seed.py")
         [ -f cloudbuild.yaml ] && TEST_PATHS+=("cloudbuild.yaml")
@@ -66,7 +101,7 @@ steps:
           tar -cf - --files-from /dev/null
         fi | docker run --rm -i \
           -e JWT_SECRET=cloudbuild-test-jwt-secret-key \
-          "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID" \
+          "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend:$${BUILD}" \
           sh -ceu '
             tar -xf - -C /app
             unset DATABASE_URL
@@ -80,36 +115,62 @@ steps:
               PYTHONPATH=. python -m pytest -v
             fi
           '
+      - '_'
+      - '${_REGION}'
+      - '$PROJECT_ID'
+      - '$BUILD_ID'
   - id: 'push-image'
-    name: 'gcr.io/cloud-builders/docker'
-    entrypoint: 'bash'
-    args:
-      - '-c'
-      - |
-        set -euo pipefail
-        docker push "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID"
-        if [ -n "$COMMIT_SHA" ]; then
-          docker push "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$COMMIT_SHA"
-        fi
-        IMAGE_DIGEST="$$(docker image inspect "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID" --format='{{range .RepoDigests}}{{println .}}{{end}}' | grep -F "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend@sha256:" | head -n 1 || true)"
-        if [ -z "$$IMAGE_DIGEST" ]; then
-          echo "Error: failed to resolve pushed @sha256: digest for ${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID" >&2
-          exit 1
-        fi
-        printf '%s\n' "$$IMAGE_DIGEST" > /workspace/image-digest.txt
-  - id: 'deploy-cloud-run'
-    name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    name: 'gcr.io/cloud-builders/docker@sha256:2d89b48c704ddcc4a199dd1cc70c21813fb675227600f19cb77e5bbf368012bc'
+    dir: 'backend'
     entrypoint: 'bash'
     args:
       - '-ceu'
       - |
+        set -o pipefail
+        if [ -f /workspace/Dockerfile ]; then
+          cd /workspace
+        fi
+        REGION="$$1"
+        PROJECT="$$2"
+        BUILD="$$3"
+        COMMIT="$${4:-}"
+        docker push "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend:$${BUILD}"
+        if [ -n "$$COMMIT" ]; then
+          docker push "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend:$${COMMIT}"
+        fi
+        IMAGE_DIGEST="$$(docker image inspect "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend:$${BUILD}" --format='{{range .RepoDigests}}{{println .}}{{end}}' | grep -F "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend@sha256:" | head -n 1 || true)"
+        if [ -z "$$IMAGE_DIGEST" ]; then
+          echo "Error: failed to resolve pushed @sha256: digest for $${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend:$${BUILD}" >&2
+          exit 1
+        fi
+        printf '%s\n' "$$IMAGE_DIGEST" > /workspace/image-digest.txt
+      - '_'
+      - '${_REGION}'
+      - '$PROJECT_ID'
+      - '$BUILD_ID'
+      - '$COMMIT_SHA'
+  - id: 'deploy-cloud-run'
+    name: 'gcr.io/google.com/cloudsdktool/cloud-sdk@sha256:40b952d2f5144e5333b8f133a18f5e55c0a7f4a76c5348f8b9345874c6dd0ba7'
+    dir: 'backend'
+    entrypoint: 'bash'
+    args:
+      - '-ceu'
+      - |
+        if [ -f /workspace/Dockerfile ]; then
+          cd /workspace
+        fi
+        REGION="$$1"
+        PROJECT="$$2"
+        shift 2
         IMAGE_DIGEST="$$(tr -d '[:space:]' < /workspace/image-digest.txt)"
-        if [[ "$$IMAGE_DIGEST" != "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend@sha256:"* ]]; then
+        if [[ "$$IMAGE_DIGEST" != "$${REGION}-docker.pkg.dev/$${PROJECT}/coffee-repo/coffee-backend@sha256:"* ]]; then
           echo "Error: expected immutable @sha256: digest in /workspace/image-digest.txt, got '$$IMAGE_DIGEST'" >&2
           exit 1
         fi
         exec gcloud run deploy coffee-backend --image="$$IMAGE_DIGEST" "$$@"
       - '_'
+      - '${_REGION}'
+      - '$PROJECT_ID'
       - '--region=${_REGION}'
       - '--platform=managed'
       - '--allow-unauthenticated'
@@ -117,6 +178,7 @@ steps:
       - '--add-cloudsql-instances=${_CLOUD_SQL_INSTANCE}'
       - '--set-env-vars=^|^INSTANCE_UNIX_SOCKET=${_CLOUD_SQL_INSTANCE}|APP_ENV=production'
       - '--set-secrets=DATABASE_URL=${_DB_URL_SECRET}:latest,JWT_SECRET=${_JWT_SECRET_NAME}:latest'
+timeout: '1200s'
 images:
   - '${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID'
 serviceAccount: projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}
