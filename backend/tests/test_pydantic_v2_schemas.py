@@ -1,9 +1,7 @@
 import importlib.util
-import re
 import warnings
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,6 +11,10 @@ from pydantic.warnings import PydanticDeprecatedSince20
 from app import auth, models, schemas
 from app.routers.orders import _serialize_order
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCHEMAS_PATH = REPO_ROOT / "backend" / "app" / "schemas.py"
+INVENTORY_ROUTER_PATH = REPO_ROOT / "backend" / "app" / "routers" / "inventory.py"
+ORDERS_ROUTER_PATH = REPO_ROOT / "backend" / "app" / "routers" / "orders.py"
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
 SCHEMAS_PATH = BACKEND_DIR / "app" / "schemas.py"
