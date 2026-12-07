@@ -81,12 +81,15 @@ NEXT_PUBLIC_API_URL=/ npm run build
 
 ## Pre-commit and Static Analysis Guardrails
 
-Install Git pre-commit hooks locally so every commit enforces formatting, linting, type checking, YAML syntax, and whitespace rules:
+Install frontend dependencies and Git pre-commit hooks locally so every commit enforces Python and frontend formatting, linting, type checking, YAML syntax, and whitespace rules:
 
 ```bash
+npm --prefix frontend ci --no-audit --no-fund
 pre-commit install
 pre-commit run --all-files
 ```
+
+Note: `.pre-commit-config.yaml` pins `mirrors-mypy` `additional_dependencies` (`bcrypt`, `fastapi`, `pydantic`, `sqlalchemy`) to match the locked versions in `backend/requirements.txt`; keep them in sync whenever `backend/requirements.txt` is recompiled.
 
 ### Python Lint, Format, and Type Checking (`backend/`)
 
@@ -94,6 +97,16 @@ pre-commit run --all-files
 ruff check --config backend/pyproject.toml backend
 ruff format --check --config backend/pyproject.toml backend
 mypy --config-file backend/pyproject.toml backend
+```
+
+### Frontend TypeScript, ESLint, and Prettier (`frontend/`)
+
+```bash
+npm --prefix frontend ci --no-audit --no-fund
+(cd frontend && ./node_modules/.bin/tsc --noEmit --incremental false)
+(cd frontend && ./node_modules/.bin/next lint --max-warnings 0 --dir pages --dir components --dir lib --dir hooks --dir e2e)
+npm --prefix frontend run format:check
+npm --prefix frontend run format
 ```
 
 ### Markdown Formatting (Prettier)
