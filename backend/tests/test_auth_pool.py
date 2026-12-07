@@ -9,38 +9,36 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 from sqlalchemy.pool import QueuePool
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-# Ensure app.database can initialize lazily without an external Postgres instance
-os.environ.setdefault(
-    "DATABASE_URL",
-    "postgresql+psycopg2://postgres:postgres@localhost:5432/coffee_test",
+from tests.conftest import (  # noqa: E402
+    build_test_engine,
+    get_configured_database_url,
+    reset_test_database,
 )
+
+_bootstrap_db_path: str | None = None
+if get_configured_database_url() is None:
+    _bootstrap_db_fd, _bootstrap_db_path = tempfile.mkstemp(suffix=".db")
+    os.close(_bootstrap_db_fd)
+    os.environ.setdefault("DATABASE_URL", f"sqlite:///{_bootstrap_db_path}")
 
 import app.database as database_module  # noqa: E402
-
-_bootstrap_db_fd, _bootstrap_db_path = tempfile.mkstemp(suffix=".db")
-os.close(_bootstrap_db_fd)
-_bootstrap_engine = create_engine(
-    f"sqlite:///{_bootstrap_db_path}",
-    connect_args={"check_same_thread": False},
-)
-database_module.engine = _bootstrap_engine
-database_module.SessionLocal.configure(bind=_bootstrap_engine)
-
 from app import auth, models  # noqa: E402
 from app.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import users as users_router  # noqa: E402
 
-_bootstrap_engine.dispose()
-if os.path.exists(_bootstrap_db_path):
-    os.remove(_bootstrap_db_path)
+if _bootstrap_db_path and os.path.exists(_bootstrap_db_path):
+    try:
+        os.remove(_bootstrap_db_path)
+    except OSError:
+        pass
 
 # Precompute 12-round bcrypt hashes once for fast per-test fixture seeding
 MANAGER_HASH = auth.get_password_hash("manager123")
@@ -48,26 +46,28 @@ STAFF_HASH = auth.get_password_hash("staff123")
 
 
 @pytest.fixture()
-def pool_env(tmp_path):
+def pool_env(tmp_path, monkeypatch):
     db_file = tmp_path / "coffee_pool_test.db"
-    test_engine = create_engine(
+    test_engine = build_test_engine(
         f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False, "timeout": 30},
+        sqlite_connect_args={"timeout": 30},
         poolclass=QueuePool,
         pool_size=5,
         max_overflow=10,
         pool_timeout=30,
     )
 
-    @event.listens_for(test_engine, "connect")
-    def _configure_sqlite(dbapi_connection, _connection_record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.close()
+    if test_engine.dialect.name == "sqlite":
 
-    database_module.engine = test_engine
+        @event.listens_for(test_engine, "connect")
+        def _configure_sqlite(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.close()
+
+    monkeypatch.setattr(database_module, "engine", test_engine)
     database_module.SessionLocal.configure(bind=test_engine)
-    models.Base.metadata.create_all(bind=test_engine)
+    reset_test_database(test_engine)
 
     seed_db = database_module.SessionLocal()
     try:
@@ -367,9 +367,9 @@ def test_inventory_latency_under_16_concurrent_logins(pool_env, monkeypatch):
 
 def test_dependency_override_get_db_preserved(tmp_path, monkeypatch):
     override_file = tmp_path / "override_pool.db"
-    override_engine = create_engine(
+    override_engine = build_test_engine(
         f"sqlite:///{override_file}",
-        connect_args={"check_same_thread": False, "timeout": 30},
+        sqlite_connect_args={"timeout": 30},
         poolclass=QueuePool,
         pool_size=5,
         max_overflow=10,
@@ -379,7 +379,7 @@ def test_dependency_override_get_db_preserved(tmp_path, monkeypatch):
     OverrideSession = sessionmaker(
         autocommit=False, autoflush=False, bind=override_engine
     )
-    models.Base.metadata.create_all(bind=override_engine)
+    reset_test_database(override_engine)
 
     seed = OverrideSession()
     try:

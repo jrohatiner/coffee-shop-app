@@ -17,7 +17,7 @@ This file defines repository conventions, deterministic dependency management, p
 ### Backend
 
 - `JWT_SECRET`: **Required** whenever `app.auth` or `app.main` is imported. Locally, it must be at least 8 characters and must not match insecure placeholders (`dev_secret_key`, `secret`, `password`, `changeme`, `replace-me`, `replace-with-strong-random`). In production (`APP_ENV=production` or `K_SERVICE` set), it must be at least 32 characters and bound from Secret Manager.
-- `DATABASE_URL`: Optional for local runs and smoke checks. When unset or blank locally, `backend/app/database.py` defaults to `sqlite:///./dev.db` with `check_same_thread=False`. Set `DATABASE_URL=postgresql://postgres:postgres@localhost:5432/coffee_test` to target PostgreSQL locally; in production it is required and bound from Secret Manager.
+- `DATABASE_URL`: Optional for local runs and smoke checks. When unset or blank locally, `backend/app/database.py` defaults to `sqlite:///./dev.db` with `check_same_thread=False` and `PRAGMA foreign_keys=ON`. Set `DATABASE_URL=postgresql://postgres:postgres@localhost:5432/coffee_test` to target PostgreSQL locally; in production it is required and bound from Secret Manager.
 
 Copy the tracked template `backend/.env.example` to `backend/.env` (which remains ignored by Git) for local development:
 
@@ -184,11 +184,23 @@ print("Production startup guards verified.")
 '
 ```
 
-### 4. Backend `pytest` Suite
+### 4. Backend `pytest` Suite (SQLite Default & PostgreSQL)
+
+Default local containerless run (isolated SQLite fallback with `PRAGMA foreign_keys=ON`):
 
 ```bash
 cd backend
+unset DATABASE_URL
 JWT_SECRET="local-dev-jwt-secret-key-12345" PYTHONPATH=. python -m pytest -v
+```
+
+PostgreSQL 15 parity run matching CI (`Backend Checks` -> `Run pytest suite`):
+
+```bash
+cd backend
+DATABASE_URL="postgresql://postgres:postgres@localhost:5432/coffee_test" \
+  JWT_SECRET="local-dev-jwt-secret-key-12345" \
+  PYTHONPATH=. python -m pytest -v
 ```
 
 ### 5. Backend Container & Cloud Build Pipeline Gate
