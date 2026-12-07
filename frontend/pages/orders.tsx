@@ -184,10 +184,10 @@ export const OrderCreator = memo(function OrderCreator({
   }
 
   return (
-    <section className="border rounded p-4 space-y-3 max-w-3xl">
+    <section className="border rounded p-4 flex flex-col gap-3 max-w-3xl">
       <h2 className="font-semibold text-lg">Create New Order</h2>
       <div className="grid md:grid-cols-2 gap-4">
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <div className="font-medium">Pick Products</div>
           {isProductsLoading && (
             <div
@@ -211,7 +211,7 @@ export const OrderCreator = memo(function OrderCreator({
             </div>
           )}
           {!productsError && (
-            <div className="space-y-2 max-h-80 overflow-auto pr-2">
+            <div className="flex flex-col gap-2 max-h-80 overflow-auto pr-2">
               {products.map((p) => (
                 <ProductOrderRow
                   key={p.id}
@@ -224,7 +224,7 @@ export const OrderCreator = memo(function OrderCreator({
           )}
         </div>
 
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
           <Select
             id="order-status"
             label="Order Status"
@@ -240,7 +240,7 @@ export const OrderCreator = memo(function OrderCreator({
 
           <div className="border rounded p-3">
             <div className="font-medium mb-2">Cart</div>
-            <ul className="space-y-1">
+            <ul className="flex flex-col gap-1">
               {Object.entries(cart).map(([pid, qty]) => {
                 const p = productById.get(Number(pid))
                 if (!p) return null
@@ -258,7 +258,9 @@ export const OrderCreator = memo(function OrderCreator({
           </div>
 
           <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button onClick={createOrder}>Create Order</Button>
+          <Button className="self-start" onClick={createOrder}>
+            Create Order
+          </Button>
         </div>
       </div>
     </section>
@@ -345,38 +347,40 @@ export const OrdersTable = memo(function OrdersTable({
   )
 
   return (
-    <Table caption="Orders" hideCaption>
-      <TableHeader>
-        <TableRow>
-          <TableHead>ID</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Created</TableHead>
-          <TableHead>Actions</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {orderRows.map(({ order: o, formattedCreatedAt }) => (
-          <OrderRow
-            key={o.id}
-            order={o}
-            formattedCreatedAt={formattedCreatedAt}
-            onSelect={onSelect}
-            onCancel={onCancel}
-            onRegisterViewButton={onRegisterViewButton}
-            onRegisterCancelButton={onRegisterCancelButton}
-          />
-        ))}
-        {orders.length === 0 && (
+    <div className="relative overflow-x-auto">
+      <Table caption="Orders" hideCaption>
+        <TableHeader>
           <TableRow>
-            <TableCell colSpan={4} className="p-4 text-center text-gray-700">
-              <div role="status" aria-live="polite">
-                No orders found.
-              </div>
-            </TableCell>
+            <TableHead>ID</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Created</TableHead>
+            <TableHead>Actions</TableHead>
           </TableRow>
-        )}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {orderRows.map(({ order: o, formattedCreatedAt }) => (
+            <OrderRow
+              key={o.id}
+              order={o}
+              formattedCreatedAt={formattedCreatedAt}
+              onSelect={onSelect}
+              onCancel={onCancel}
+              onRegisterViewButton={onRegisterViewButton}
+              onRegisterCancelButton={onRegisterCancelButton}
+            />
+          ))}
+          {orders.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={4} className="p-4 text-center text-gray-700">
+                <div role="status" aria-live="polite">
+                  No orders found.
+                </div>
+              </TableCell>
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
+    </div>
   )
 })
 
@@ -1077,7 +1081,7 @@ export default function Orders() {
   if (!user) return null
 
   return (
-    <div className="p-6 space-y-8">
+    <div className="flex flex-col gap-8">
       <h1
         id="orders-heading"
         ref={ordersHeadingRef}
@@ -1097,7 +1101,7 @@ export default function Orders() {
       />
 
       {/* Orders table & pagination */}
-      <section className="space-y-4">
+      <section className="flex flex-col gap-4">
         <OrdersFilters
           statusFilter={statusFilter}
           dateFilter={dateFilter}

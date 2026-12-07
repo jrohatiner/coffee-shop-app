@@ -84,7 +84,7 @@ export const CreateProductForm = memo(function CreateProductForm({
   }
 
   return (
-    <section className="border rounded p-4 space-y-3">
+    <section className="border rounded p-4 flex flex-col gap-3">
       <h2 className="font-semibold text-lg">Create New Product</h2>
       <div className="grid gap-3 max-w-lg">
         <Input
@@ -197,7 +197,7 @@ export const ProductRow = memo(function ProductRow({
   const productLabel = product.name.trim() || `Product #${product.id}`
 
   return (
-    <fieldset className="min-w-0 border rounded p-4 space-y-2 max-w-lg">
+    <fieldset className="min-w-0 border rounded p-4 grid gap-2 max-w-lg">
       <legend id={legendId} className="px-1 font-medium">
         {productLabel}
       </legend>
@@ -628,7 +628,7 @@ export default function Inventory() {
   const isReadOnly = user.is_manager === false
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Inventory</h1>
 
       {/* Create New Product */}
@@ -640,7 +640,7 @@ export default function Inventory() {
       )}
 
       {/* Existing Products */}
-      <section className="space-y-3">
+      <section className="flex flex-col gap-3">
         <h2
           id="products-heading"
           ref={productsHeadingRef}
@@ -671,7 +671,10 @@ export default function Inventory() {
         {!loadError &&
           (isReadOnly
             ? products.length > 0 && (
-                <ul aria-labelledby="products-heading" className="space-y-3">
+                <ul
+                  aria-labelledby="products-heading"
+                  className="flex flex-col gap-3"
+                >
                   {products.map((p) => (
                     <ReadOnlyProductRow key={p.id} product={p} />
                   ))}

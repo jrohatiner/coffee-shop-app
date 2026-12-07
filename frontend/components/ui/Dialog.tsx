@@ -89,7 +89,7 @@ export const Dialog = ({
       onClose={handleClose}
       onClick={handleClick}
     >
-      <div className="bg-white rounded shadow p-4 min-w-[320px]">
+      <div className="bg-white rounded shadow p-4 w-[min(24rem,calc(100vw-2rem))] max-w-full">
         {children}
       </div>
     </dialog>

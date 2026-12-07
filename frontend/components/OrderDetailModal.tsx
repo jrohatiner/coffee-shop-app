@@ -71,7 +71,7 @@ export default function OrderDetailModal({
       onOpenChange={onClose}
       aria-labelledby={titleId}
     >
-      <div className="space-y-2">
+      <div className="flex flex-col items-start gap-2">
         <h2 id={titleId} className="text-lg font-semibold">
           Order #{order.id}
         </h2>
@@ -96,7 +96,7 @@ export default function OrderDetailModal({
             ))}
           </ul>
         )}
-        <Button type="button" className="mt-3" onClick={onClose}>
+        <Button type="button" className="mt-1" onClick={onClose}>
           Close
         </Button>
       </div>

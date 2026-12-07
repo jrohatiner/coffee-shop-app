@@ -238,7 +238,7 @@ export default function Reports() {
   if (!user || isNonManager) return null
 
   return (
-    <div className="p-6">
+    <div>
       <h1 className="text-2xl font-bold mb-4">Sales Reports</h1>
       <Tabs value={tab} onValueChange={handleTabChange}>
         <TabsList>
@@ -286,7 +286,9 @@ export default function Reports() {
                     )}
                   <ul
                     className={
-                      visibleItems.length > 0 ? 'mt-4 space-y-2' : 'hidden'
+                      visibleItems.length > 0
+                        ? 'mt-4 flex flex-col gap-2'
+                        : 'hidden'
                     }
                   >
                     {visibleItems.map((r) => (
