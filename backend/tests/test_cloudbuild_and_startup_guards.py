@@ -14,6 +14,16 @@ ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
 AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
+REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
+
+
+def _has_requirement_spec(path: Path, package_name: str) -> bool:
+    pattern = re.compile(rf"^{re.escape(package_name)}(?:$|[=<>!~;\s\\])")
+    return any(
+        pattern.match(line.strip())
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    )
 
 
 def _parse_gcloud_dict_flag(raw_value: str) -> dict[str, str]:
@@ -388,24 +398,10 @@ def test_bootstrap_script_synchronized_with_hardened_templates():
     assert env_match.group(1).strip() == ENV_EXAMPLE_PATH.read_text().strip()
 
 
-def _has_package_requirement(requirements_text: str, package_name: str) -> bool:
-    pattern = re.compile(
-        rf"^{re.escape(package_name)}(?:$|[=<>!~;\s\[])", re.IGNORECASE
-    )
-    return any(
-        pattern.match(line.strip())
-        for line in requirements_text.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    )
-
-
 def test_gitignore_tracks_env_example_and_docs_exist():
-    assert _has_package_requirement(REQUIREMENTS_PATH.read_text(), "psycopg2-binary")
-    requirements_in_path = BACKEND_DIR / "requirements.in"
-    if requirements_in_path.exists():
-        assert _has_package_requirement(
-            requirements_in_path.read_text(), "psycopg2-binary"
-        )
+    assert _has_requirement_spec(REQUIREMENTS_PATH, "psycopg2-binary")
+    if REQUIREMENTS_IN_PATH.exists():
+        assert _has_requirement_spec(REQUIREMENTS_IN_PATH, "psycopg2-binary")
     if not (REPO_ROOT / ".git").exists():
         pytest.skip("Git metadata absent in standalone container context")
     gitignore_lines = [line.strip() for line in GITIGNORE_PATH.read_text().splitlines()]
