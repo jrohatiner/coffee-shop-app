@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act } from 'react-test-renderer'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
 import api, { SOCKET_ID_HEADER } from '../lib/api'
 import { clearAuthToken, setAuthToken } from '../hooks/useAuth'
 import { getActiveSocketId } from '../hooks/useSocket'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
-
-const requireModule = createRequire(__filename)
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
-
 import Orders from '../pages/orders'
 import Inventory from '../pages/inventory'
 
@@ -74,8 +78,6 @@ function readHeader(headers: unknown, name: string): string | undefined {
 }
 
 describe('View-scoped sockets and X-Socket-Id header wiring', () => {
-  let prevUseRouter: unknown
-  let prevIo: unknown
   let prevAdapter: unknown
   let prevWindow: unknown
   let prevLocalStorage: unknown
@@ -90,8 +92,6 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
     ;(
       globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true
-    prevUseRouter = routerModule.useRouter
-    prevIo = socketIoModule.io
     prevAdapter = api.defaults.adapter
 
     hasPrevWindow = 'window' in globalThis
@@ -104,50 +104,48 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
     ;(globalThis as Record<string, unknown>).localStorage = storage
     ;(globalThis as Record<string, unknown>).window = { localStorage: storage }
 
-    routerModule.useRouter = () => ({
+    mockUseRouter.mockImplementation(() => ({
       pathname: '/orders',
       push: () => Promise.resolve(true),
-    })
+    }))
 
     ioCalls = []
     createdSockets = []
     nextConnectedState = { connected: true, id: 'sid-orders-live-1' }
 
-    socketIoModule.io = (
-      origin: unknown,
-      options: Record<string, unknown>
-    ): FakeSocket => {
-      ioCalls.push({ origin, options })
-      const listeners: Record<string, SocketCallback[]> = {}
-      const sock: FakeSocket = {
-        id: nextConnectedState.id,
-        connected: nextConnectedState.connected,
-        listeners,
-        on(event: string, cb: SocketCallback) {
-          listeners[event] = listeners[event] || []
-          listeners[event].push(cb)
-        },
-        disconnect() {
-          sock.connected = false
-          sock.id = undefined
-        },
-        emitServerEvent(event: string, payload?: unknown) {
-          for (const cb of listeners[event] || []) {
-            cb(payload)
-          }
-        },
+    mockIo.mockImplementation(
+      (origin: unknown, options: Record<string, unknown>): FakeSocket => {
+        ioCalls.push({ origin, options })
+        const listeners: Record<string, SocketCallback[]> = {}
+        const sock: FakeSocket = {
+          id: nextConnectedState.id,
+          connected: nextConnectedState.connected,
+          listeners,
+          on(event: string, cb: SocketCallback) {
+            listeners[event] = listeners[event] || []
+            listeners[event].push(cb)
+          },
+          disconnect() {
+            sock.connected = false
+            sock.id = undefined
+          },
+          emitServerEvent(event: string, payload?: unknown) {
+            for (const cb of listeners[event] || []) {
+              cb(payload)
+            }
+          },
+        }
+        createdSockets.push(sock)
+        return sock
       }
-      createdSockets.push(sock)
-      return sock
-    }
+    )
 
     clearToasts()
   })
 
   afterEach(() => {
     clearToasts()
-    routerModule.useRouter = prevUseRouter
-    socketIoModule.io = prevIo
+    jest.clearAllMocks()
     api.defaults.adapter = prevAdapter as typeof api.defaults.adapter
 
     if (hasPrevWindow) {
@@ -179,7 +177,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
         auth: readHeader(config.headers, 'Authorization'),
       })
 
-      if (cleanPath.endsWith('/orders') && config.method === 'get') {
+      if (cleanPath.endsWith('/orders/') && config.method === 'get') {
         return {
           data: [],
           status: 200,
@@ -188,7 +186,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
           config,
         }
       }
-      if (cleanPath.endsWith('/inventory') && config.method === 'get') {
+      if (cleanPath.endsWith('/inventory/') && config.method === 'get') {
         return {
           data: [{ id: 1, name: 'Espresso', price: 3.5, stock: 10 }],
           status: 200,
@@ -197,7 +195,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
           config,
         }
       }
-      if (cleanPath.endsWith('/orders') && config.method === 'post') {
+      if (cleanPath.endsWith('/orders/') && config.method === 'post') {
         return {
           data: {
             id: 201,
@@ -268,7 +266,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
     })
 
     const postCall = capturedHeaders.find(
-      (c) => c.url?.endsWith('/orders') && c.method === 'post'
+      (c) => c.url?.endsWith('/orders/') && c.method === 'post'
     )
     assert.ok(postCall)
     assert.equal(postCall.socketId, 'sid-orders-live-1')
@@ -293,7 +291,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
 
     capturedHeaders.length = 0
     await act(async () => {
-      await api.get('/inventory')
+      await api.get('/inventory/')
     })
     assert.equal(capturedHeaders[0].socketId, undefined)
 

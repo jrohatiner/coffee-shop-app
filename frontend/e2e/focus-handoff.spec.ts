@@ -14,6 +14,23 @@ const CORS_HEADERS = {
   'Access-Control-Expose-Headers': 'x-has-more',
 }
 
+const API_PREFIXES = ['/orders', '/inventory', '/users']
+
+function getApiPath(url: URL): string | null {
+  const { pathname } = url
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 function createMockJwt(
   sub = 'manager@coffeeshop.example',
   is_manager = true,
@@ -80,9 +97,15 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
+      (url) => getApiPath(url) === '/inventory',
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+        url.origin === 'http://localhost:8000' &&
+        url.pathname === '/inventory/',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -99,9 +122,14 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     )
 
     await page.route(
+      (url) => getApiPath(url) === '/orders',
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+        url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -126,39 +154,56 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
       }
     )
 
-    await page.route('http://localhost:8000/orders/*/cancel', async (route) => {
-      if (route.request().method() === 'OPTIONS') {
-        await route.fulfill({ status: 204, headers: CORS_HEADERS })
-        return
+    await page.route(
+      (url) => /^\/orders\/\d+\/cancel$/.test(getApiPath(url) ?? ''),
+      async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        if (route.request().method() === 'OPTIONS') {
+          await route.fulfill({ status: 204, headers: CORS_HEADERS })
+          return
+        }
+        const match = route
+          .request()
+          .url()
+          .match(/\/orders\/(\d+)\/cancel$/)
+        const orderId = match ? Number(match[1]) : -1
+        allOrders = allOrders.map((o) =>
+          o.id === orderId ? { ...o, status: 'cancelled' } : o
+        )
+        await route.fulfill({
+          status: 200,
+          headers: CORS_HEADERS,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: orderId,
+            status: 'cancelled',
+            items: [],
+          }),
+        })
       }
-      const match = route
-        .request()
-        .url()
-        .match(/\/orders\/(\d+)\/cancel$/)
-      const orderId = match ? Number(match[1]) : -1
-      allOrders = allOrders.map((o) =>
-        o.id === orderId ? { ...o, status: 'cancelled' } : o
-      )
-      await route.fulfill({
-        status: 200,
-        headers: CORS_HEADERS,
-        contentType: 'application/json',
-        body: JSON.stringify({ id: orderId, status: 'cancelled', items: [] }),
-      })
-    })
+    )
 
     await page.goto('/orders', { waitUntil: 'domcontentloaded' })
     const ordersHeading = page.locator('#orders-heading')
     await expect(ordersHeading).toBeVisible()
     await expect(ordersHeading).toHaveAttribute('tabindex', '-1')
 
-    // 1. Cancel visible row (#202) with Enter -> focus hands off to sibling View button
+    // 1. Cancel visible row (#202) with Enter -> confirm modal -> focus hands off to sibling View button
     const row202 = page.locator('tbody tr').filter({
       has: page.getByRole('rowheader', { name: '202', exact: true }),
     })
     const cancel202 = page.getByRole('button', { name: 'Cancel order #202' })
     const view202 = page.getByRole('button', { name: 'View order #202' })
     await cancel202.focus()
+    await page.keyboard.press('Enter')
+    const confirmCancel202 = page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Cancel Order', exact: true })
+    await expect(confirmCancel202).toBeVisible()
+    await confirmCancel202.focus()
     await page.keyboard.press('Enter')
     await expect(row202).toContainText('cancelled')
     await expect(view202).toBeFocused()
@@ -189,6 +234,11 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     const cancel201 = page.getByRole('button', { name: 'Cancel order #201' })
     await cancel201.focus()
     await page.keyboard.press('Enter')
+    const confirmCancel201 = page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Cancel Order', exact: true })
+    await confirmCancel201.focus()
+    await page.keyboard.press('Enter')
     await expect(row201).toHaveCount(0)
     await expect(
       page.getByRole('button', { name: 'View order #203' })
@@ -196,6 +246,11 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
 
     const cancel203 = page.getByRole('button', { name: 'Cancel order #203' })
     await cancel203.focus()
+    await page.keyboard.press('Space')
+    const confirmCancel203 = page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Cancel Order', exact: true })
+    await confirmCancel203.focus()
     await page.keyboard.press('Space')
     await expect(row203).toHaveCount(0)
     await expect(ordersHeading).toBeFocused()
@@ -245,9 +300,14 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
+      (url) => getApiPath(url) === '/users',
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/users',
+        url.origin === 'http://localhost:8000' && url.pathname === '/users/',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -262,10 +322,12 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     )
 
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        /^\/users\/\d+$/.test(url.pathname),
+      (url) => /^\/users\/\d+$/.test(getApiPath(url) ?? ''),
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -290,20 +352,28 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     const deleteCarol = page.getByRole('button', { name: 'Delete user carol' })
     const deleteAlice = page.getByRole('button', { name: 'Delete user alice' })
 
-    // Delete middle user (bob) -> focus moves to next user (carol)
+    // Delete middle user (bob) -> confirm modal -> focus moves to next user (carol)
+    await expect(deleteAlice).toBeDisabled()
     await deleteBob.focus()
+    await page.keyboard.press('Enter')
+    const confirmDeleteBob = page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Delete User', exact: true })
+    await expect(confirmDeleteBob).toBeVisible()
+    await confirmDeleteBob.focus()
     await page.keyboard.press('Enter')
     await expect(deleteBob).toHaveCount(0)
     await expect(deleteCarol).toBeFocused()
 
-    // Delete last user (carol) -> focus moves to previous user (alice)
+    // Delete last deletable user (carol) -> alice is disabled (self/sole manager), so focus moves to #existing-users-heading
+    await page.keyboard.press('Space')
+    const confirmDeleteCarol = page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Delete User', exact: true })
+    await expect(confirmDeleteCarol).toBeVisible()
+    await confirmDeleteCarol.focus()
     await page.keyboard.press('Space')
     await expect(deleteCarol).toHaveCount(0)
-    await expect(deleteAlice).toBeFocused()
-
-    // Delete final user (alice) -> focus moves to #existing-users-heading
-    await page.keyboard.press('Enter')
-    await expect(deleteAlice).toHaveCount(0)
     await expect(existingHeading).toBeFocused()
     await assertActiveElementNotBody(page)
   })
@@ -320,9 +390,15 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
+      (url) => getApiPath(url) === '/inventory',
       (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+        url.origin === 'http://localhost:8000' &&
+        url.pathname === '/inventory/',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -337,10 +413,12 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     )
 
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        /^\/inventory\/\d+$/.test(url.pathname),
+      (url) => /^\/inventory\/\d+$/.test(getApiPath(url) ?? ''),
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({ status: 204, headers: CORS_HEADERS })
           return
@@ -367,18 +445,36 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     })
     const deleteEspresso = page.getByRole('button', { name: 'Delete Espresso' })
 
-    // Delete middle product (Latte) -> focus moves to Cold Brew's Delete button
+    // Delete middle product (Latte) -> confirm modal -> focus moves to Cold Brew's Delete button
     await deleteLatte.focus()
+    await page.keyboard.press('Enter')
+    const confirmDeleteLatte = page.getByRole('button', {
+      name: 'Delete Product',
+    })
+    await expect(confirmDeleteLatte).toBeVisible()
+    await confirmDeleteLatte.focus()
     await page.keyboard.press('Enter')
     await expect(deleteLatte).toHaveCount(0)
     await expect(deleteColdBrew).toBeFocused()
 
-    // Delete last product (Cold Brew) -> focus moves to Espresso's Delete button
+    // Delete last product (Cold Brew) -> confirm modal -> focus moves to Espresso's Delete button
+    await page.keyboard.press('Space')
+    const confirmDeleteColdBrew = page.getByRole('button', {
+      name: 'Delete Product',
+    })
+    await expect(confirmDeleteColdBrew).toBeVisible()
+    await confirmDeleteColdBrew.focus()
     await page.keyboard.press('Space')
     await expect(deleteColdBrew).toHaveCount(0)
     await expect(deleteEspresso).toBeFocused()
 
-    // Delete final product (Espresso) -> focus moves to Products heading
+    // Delete final product (Espresso) -> confirm modal -> focus moves to Products heading
+    await page.keyboard.press('Enter')
+    const confirmDeleteEspresso = page.getByRole('button', {
+      name: 'Delete Product',
+    })
+    await expect(confirmDeleteEspresso).toBeVisible()
+    await confirmDeleteEspresso.focus()
     await page.keyboard.press('Enter')
     await expect(deleteEspresso).toHaveCount(0)
     await expect(productsHeading).toBeFocused()

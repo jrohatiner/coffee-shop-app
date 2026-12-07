@@ -1,19 +1,32 @@
 import asyncio
 import inspect
 import os
+import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.routing import APIRoute
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from tests.conftest import (  # noqa: E402
+    build_test_engine,
+    get_configured_database_url,
+    reset_test_database,
+)
+
 # Ensure module-level create_engine() and JWT config have valid defaults on import
-os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+if get_configured_database_url() is None:
+    os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-concurrency-tests")
 
 from app import auth, database, models  # noqa: E402
@@ -37,29 +50,31 @@ def _run_async(coro):
 
 @pytest.fixture()
 def pooled_db(tmp_path, monkeypatch):
-    """Bind app.database to a QueuePool(5, 10) SQLite DB matching prod limits."""
+    """Bind app.database to a QueuePool(5, 10) DB honoring DATABASE_URL."""
     db_file = tmp_path / "coffee_test.db"
-    test_engine = create_engine(
+    test_engine = build_test_engine(
         f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False, "timeout": 30.0},
+        sqlite_connect_args={"timeout": 30.0},
         poolclass=QueuePool,
         pool_size=5,
         max_overflow=10,
         pool_timeout=1.5,
     )
 
-    @event.listens_for(test_engine, "connect")
-    def _set_sqlite_pragma(dbapi_conn, _connection_record):
-        cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.close()
+    if test_engine.dialect.name == "sqlite":
+
+        @event.listens_for(test_engine, "connect")
+        def _set_sqlite_pragma(dbapi_conn, _connection_record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.close()
 
     TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
     monkeypatch.setattr(database, "engine", test_engine)
     monkeypatch.setattr(database, "SessionLocal", TestSessionLocal)
 
-    models.Base.metadata.create_all(bind=test_engine)
+    reset_test_database(test_engine)
 
     # Seed manager, staff, and sample products
     db = TestSessionLocal()
@@ -116,6 +131,8 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
         if inspect.iscoroutinefunction(route.endpoint)
     }
     assert async_route_names == {
+        "login",
+        "create_user",
         "create_order",
         "cancel_order",
         "create_inventory_item",
@@ -317,6 +334,40 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                 )
             ]
 
+            # 6. POST /auth/token (login)
+            sql_threads.clear()
+            emit_pool_snapshots.clear()
+            resp = await client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert resp.status_code == 200
+            assert len(sql_threads) > 0
+            assert [
+                stmt for thread_name, stmt in sql_threads if thread_name == "MainThread"
+            ] == []
+            assert test_engine.pool.checkedout() == 0
+
+            # 7. POST /users/ (create_user)
+            sql_threads.clear()
+            emit_pool_snapshots.clear()
+            resp = await client.post(
+                "/users/",
+                json={
+                    "username": "async_barista",
+                    "password": "barista_password_123",
+                    "is_manager": False,
+                },
+                headers=headers,
+            )
+            assert resp.status_code == 200
+            assert resp.json()["username"] == "async_barista"
+            assert len(sql_threads) > 0
+            assert [
+                stmt for thread_name, stmt in sql_threads if thread_name == "MainThread"
+            ] == []
+            assert test_engine.pool.checkedout() == 0
+
     try:
         _run_async(_exercise_all_five_routes())
     finally:
@@ -465,6 +516,7 @@ def test_event_loop_stays_responsive_during_concurrent_orders_with_query_latency
 
             order_resps = await asyncio.gather(*order_tasks)
             assert all(r.status_code == 200 for r in order_resps)
+            await flush_broadcast_queue()
 
     try:
         _run_async(_run())

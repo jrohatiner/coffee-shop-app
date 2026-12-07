@@ -29,6 +29,7 @@ ALLOWED_ORDER_STATUSES = {s.value for s in schemas.OrderStatus}
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
+AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context)]
 
 
 def _serialize_order_summary(
@@ -63,18 +64,6 @@ def _orders_with_details_query() -> Select[tuple[models.Order]]:
     )
 
 
-def _get_order_with_details(db: Session, order_id: int) -> models.Order | None:
-    return (
-        db.scalars(
-            _orders_with_details_query()
-            .where(models.Order.id == order_id)
-            .execution_options(populate_existing=True)
-        )
-        .unique()
-        .first()
-    )
-
-
 def _serialize_order(order: models.Order) -> schemas.OrderOut:
     if all(it.product is not None for it in order.items):
         return schemas.OrderOut.model_validate(order)
@@ -102,11 +91,13 @@ def _serialize_order(order: models.Order) -> schemas.OrderOut:
 
 
 def _create_order_sync(
-    user_id: int | None,
+    auth_ctx: auth.AsyncAuthContext,
     order: schemas.OrderCreate,
     request: Request,
 ) -> tuple[schemas.OrderOut, dict[str, Any], dict[str, Any]]:
     with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        user_id = current_user.id
         product_ids = sorted({item.product_id for item in order.items})
         product_map: dict[int, models.Product] = {}
         if product_ids:
@@ -210,11 +201,13 @@ def _create_order_sync(
 
 def _cancel_order_sync(
     order_id: int,
-    user_id: int | None,
-    is_manager: bool,
+    auth_ctx: auth.AsyncAuthContext,
     request: Request,
 ) -> tuple[schemas.OrderOut, dict[str, Any] | None, dict[str, Any] | None, bool]:
     with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        user_id = current_user.id
+        is_manager = bool(current_user.is_manager)
         order = db.scalars(
             select(models.Order).where(models.Order.id == order_id)
         ).first()
@@ -238,9 +231,10 @@ def _cancel_order_sync(
 
         qty_by_product: dict[int, int] = {}
         for it in items:
-            qty_by_product[it.product_id] = (
-                qty_by_product.get(it.product_id, 0) + it.quantity
-            )
+            if it.product_id is not None:
+                qty_by_product[it.product_id] = (
+                    qty_by_product.get(it.product_id, 0) + it.quantity
+                )
         product_ids = sorted(qty_by_product)
 
         if order.status == "cancelled":
@@ -253,7 +247,13 @@ def _cancel_order_sync(
                 ).all()
                 product_map = {prod.id: prod for prod in products}
             for it in items:
-                set_committed_value(it, "product", product_map.get(it.product_id))
+                set_committed_value(
+                    it,
+                    "product",
+                    product_map.get(it.product_id)
+                    if it.product_id is not None
+                    else None,
+                )
             return _serialize_order(order), None, None, False
 
         product_map = {}
@@ -305,7 +305,13 @@ def _cancel_order_sync(
             set_committed_value(order, "status", latest_status)
             set_committed_value(order, "items", items)
             for it in items:
-                set_committed_value(it, "product", refreshed_map.get(it.product_id))
+                set_committed_value(
+                    it,
+                    "product",
+                    refreshed_map.get(it.product_id)
+                    if it.product_id is not None
+                    else None,
+                )
             return _serialize_order(order), None, None, False
 
         existing_restocks = [
@@ -332,7 +338,11 @@ def _cancel_order_sync(
 
         set_committed_value(order, "status", "cancelled")
         for it in items:
-            set_committed_value(it, "product", product_map.get(it.product_id))
+            set_committed_value(
+                it,
+                "product",
+                product_map.get(it.product_id) if it.product_id is not None else None,
+            )
 
         order_out = _serialize_order(order)
         db.commit()
@@ -350,11 +360,11 @@ def _cancel_order_sync(
 async def create_order(
     order: schemas.OrderCreate,
     request: Request,
-    current_user: CurrentUser,
+    auth_ctx: AsyncAuth,
 ) -> schemas.OrderOut:
     order_out, order_summary, stock_delta = await run_in_threadpool(
         _create_order_sync,
-        current_user.id,
+        auth_ctx,
         order,
         request,
     )
@@ -381,13 +391,12 @@ async def create_order(
 async def cancel_order(
     order_id: int,
     request: Request,
-    current_user: CurrentUser,
+    auth_ctx: AsyncAuth,
 ) -> schemas.OrderOut:
     order_out, cancelled_payload, stock_delta, did_cancel = await run_in_threadpool(
         _cancel_order_sync,
         order_id,
-        current_user.id,
-        bool(current_user.is_manager),
+        auth_ctx,
         request,
     )
     if did_cancel:
@@ -435,7 +444,11 @@ def update_order(
     db: DbSession,
     current_user: CurrentUser,
 ) -> schemas.OrderOut:
-    order = db.scalars(select(models.Order).where(models.Order.id == order_id)).first()
+    order = (
+        db.scalars(_orders_with_details_query().where(models.Order.id == order_id))
+        .unique()
+        .first()
+    )
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -448,11 +461,10 @@ def update_order(
         raise HTTPException(status_code=400, detail="Invalid order status")
 
     order.status = status
+    db.flush()
+    order_out = _serialize_order(order)
     db.commit()
-    updated_order = _get_order_with_details(db, order_id)
-    if updated_order is None:
-        raise HTTPException(status_code=404, detail="Order not found")
-    return _serialize_order(updated_order)
+    return order_out
 
 
 @router.get("/", response_model=list[schemas.OrderSummaryOut])

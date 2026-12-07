@@ -23,12 +23,35 @@ repos:
         args: [--config-file=backend/pyproject.toml]
         files: ^backend/
         additional_dependencies:
-          - bcrypt
-          - fastapi
-          - sqlalchemy
+          - bcrypt==4.0.1
+          - fastapi==0.165.0
+          - pydantic==2.14.4
+          - sqlalchemy==2.0.58
 
   - repo: https://github.com/rbubley/mirrors-prettier
     rev: v3.9.10
     hooks:
       - id: prettier
-        types_or: [markdown]
+        files: (^frontend/.*\.(ts|tsx|js|cjs|mjs|json|css)$|\.md$)
+        exclude: ^frontend/package-lock\.json$
+
+  - repo: local
+    hooks:
+      - id: frontend-eslint
+        name: frontend-eslint
+        entry: bash -c 'cd frontend && ./node_modules/.bin/next lint --max-warnings 0 --dir pages --dir components --dir lib --dir hooks --dir e2e'
+        language: system
+        pass_filenames: false
+        files: ^frontend/.*\.(ts|tsx|js|cjs|mjs|json)$
+      - id: frontend-typecheck
+        name: frontend-typecheck
+        entry: bash -c 'cd frontend && ./node_modules/.bin/tsc --noEmit --incremental false'
+        language: system
+        pass_filenames: false
+        files: ^frontend/.*\.(ts|tsx|json)$
+      - id: stylelint
+        name: stylelint
+        entry: ./frontend/node_modules/.bin/stylelint --config frontend/.stylelintrc.json
+        language: system
+        files: ^frontend/.*\.css$
+        types: [css]

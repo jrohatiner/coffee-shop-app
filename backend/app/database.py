@@ -5,7 +5,8 @@ from contextlib import contextmanager
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -128,6 +129,21 @@ def _build_engine_kwargs(db_url: str) -> dict[str, Any]:
     return engine_kwargs
 
 
+def _set_sqlite_foreign_keys(dbapi_connection: Any, *_args: Any) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+def enable_sqlite_foreign_keys(target_engine: Engine) -> Engine:
+    if target_engine.dialect.name == "sqlite":
+        if not event.contains(target_engine, "connect", _set_sqlite_foreign_keys):
+            event.listen(target_engine, "connect", _set_sqlite_foreign_keys)
+        if not event.contains(target_engine, "checkout", _set_sqlite_foreign_keys):
+            event.listen(target_engine, "checkout", _set_sqlite_foreign_keys)
+    return target_engine
+
+
 DATABASE_URL, INSTANCE_SOCKET = validate_database_config()
 DATABASE_URL = _normalize_database_url(DATABASE_URL, INSTANCE_SOCKET)
 
@@ -135,7 +151,7 @@ engine_kwargs = _build_engine_kwargs(DATABASE_URL)
 connect_args: dict[str, Any] = engine_kwargs["connect_args"]
 
 # Create the SQLAlchemy engine
-engine = create_engine(DATABASE_URL, **engine_kwargs)
+engine = enable_sqlite_foreign_keys(create_engine(DATABASE_URL, **engine_kwargs))
 
 # Session factory
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

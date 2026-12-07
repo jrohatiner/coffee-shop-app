@@ -1,9 +1,6 @@
 import React from 'react'
-import { createRequire } from 'node:module'
-
-const requireModule = createRequire(__filename)
-const { createRoot } = requireModule('react-dom/client')
-const { act } = requireModule('react-dom/test-utils')
+import { createRoot } from 'react-dom/client'
+import { act } from 'react-dom/test-utils'
 
 export type EventInitDict = {
   bubbles?: boolean
@@ -127,6 +124,10 @@ export class TestNode {
       : null
   }
 
+  get isConnected(): boolean {
+    return this.ownerDocument.contains(this)
+  }
+
   appendChild<T extends TestNode>(child: T): T {
     if (child.parentNode) {
       child.parentNode.removeChild(child)
@@ -204,8 +205,8 @@ export class TestNode {
     event.srcElement = this
     event.view = this.ownerDocument.defaultView
 
-    const path: TestNode[] = []
-    let cur: TestNode | null = this
+    const path: TestNode[] = [this]
+    let cur: TestNode | null = this.parentNode
     while (cur) {
       path.push(cur)
       cur = cur.parentNode
@@ -434,6 +435,30 @@ export class TestElement extends TestNode {
     this.setAttribute('type', String(value))
   }
 
+  get open(): boolean {
+    return this.hasAttribute('open')
+  }
+
+  set open(value: boolean) {
+    if (value) {
+      this.setAttribute('open', '')
+    } else {
+      this.removeAttribute('open')
+    }
+  }
+
+  showModal() {
+    this.open = true
+  }
+
+  close() {
+    if (!this.open) return
+    this.open = false
+    this.dispatchEvent(
+      new TestEvent('close', { bubbles: false, cancelable: false })
+    )
+  }
+
   setAttribute(name: string, value: string) {
     this.attributes.set(name, String(value))
   }
@@ -467,7 +492,10 @@ export class TestElement extends TestNode {
   }
 
   closest(selector: string): TestElement | null {
-    let cur: TestNode | null = this
+    if (this.matches(selector)) {
+      return this
+    }
+    let cur: TestNode | null = this.parentNode
     while (cur) {
       if (cur.nodeType === 1 && (cur as TestElement).matches(selector)) {
         return cur as TestElement
@@ -622,7 +650,7 @@ export const render = (ui: React.ReactElement) => {
   const doc = installDomGlobals()
   const container = doc.createElement('div')
   doc.body.appendChild(container)
-  const root = createRoot(container)
+  const root = createRoot(container as unknown as Element)
 
   act(() => {
     root.render(ui)
