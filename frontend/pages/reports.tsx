@@ -3,6 +3,7 @@ import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
+import { formatReportDate } from '../lib/dateFormat'
 import Button from '../components/ui/Button'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/Tabs'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -289,12 +290,21 @@ export default function Reports() {
                       visibleItems.length > 0 ? 'mt-4 space-y-2' : 'hidden'
                     }
                   >
-                    {visibleItems.map((r) => (
-                      <li key={r.id} className="border rounded p-3">
-                        <strong>{r.report_type.toUpperCase()}</strong> — $
-                        {r.total_sales?.toFixed?.(2) ?? 0}
-                      </li>
-                    ))}
+                    {visibleItems.map((r) => {
+                      const formattedPeriodDate = formatReportDate(
+                        r.created_at,
+                        r.report_type
+                      )
+                      return (
+                        <li key={r.id} className="border rounded p-3">
+                          <strong>{r.report_type.toUpperCase()}</strong>
+                          {formattedPeriodDate
+                            ? ` — ${formattedPeriodDate}`
+                            : ''}{' '}
+                          — ${r.total_sales?.toFixed?.(2) ?? 0}
+                        </li>
+                      )
+                    })}
                   </ul>
                   <ReportsPagination
                     page={periodState.page}

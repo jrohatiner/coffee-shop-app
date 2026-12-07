@@ -593,13 +593,6 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
             db.flush()
             db.add(models.OrderItem(order_id=o.id, product_id=used_prod.id, quantity=1))
 
-        db.add_all(
-            [
-                models.SalesReport(report_type="daily", total_sales=120.5),
-                models.SalesReport(report_type="weekly", total_sales=840.0),
-                models.SalesReport(report_type="monthly", total_sales=3600.0),
-            ]
-        )
         db.commit()
         used_prod_id = used_prod.id
         unused_prod_id = unused_prod.id
@@ -610,20 +603,21 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
 
     headers = _auth_headers("mgr")
 
-    # Dashboard returns 10 most recent orders in descending created_at order
+    # Dashboard returns live revenue (12 * $3.00 = $36.00) and 10 most recent orders
     dash = client.get("/dashboard/summary", headers=headers)
     assert dash.status_code == 200
     dash_data = dash.json()
-    assert dash_data["totalSales"] == 0.0
+    assert dash_data["totalSales"] == 36.0
     assert len(dash_data["recentOrders"]) == 10
     created_ats = [o["created_at"] for o in dash_data["recentOrders"]]
     assert created_ats == sorted(created_ats, reverse=True)
 
-    # Reports return matching daily, weekly, and monthly records
-    for rtype, expected_total in [
-        ("daily", 120.5),
-        ("weekly", 840.0),
-        ("monthly", 3600.0),
+    # Reports aggregate live non-cancelled order revenue into UTC buckets
+    # 2026-11-01 is a Sunday, so its ISO week starts on Monday 2026-10-26.
+    for rtype, expected_bucket_date in [
+        ("daily", "2026-11-01T00:00:00Z"),
+        ("weekly", "2026-10-26T00:00:00Z"),
+        ("monthly", "2026-11-01T00:00:00Z"),
     ]:
         rep = client.get(f"/reports/{rtype}", headers=headers)
         assert rep.status_code == 200
@@ -631,7 +625,8 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
         items = rep.json()
         assert len(items) == 1
         assert items[0]["report_type"] == rtype
-        assert items[0]["total_sales"] == expected_total
+        assert items[0]["total_sales"] == 36.0
+        assert items[0]["created_at"] == expected_bucket_date
         assert set(items[0].keys()) == {
             "id",
             "report_type",
@@ -725,76 +720,60 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
         assert empty_resp.json() == []
         assert empty_resp.headers.get("X-Has-More") == "false"
 
-    # Seed 45 daily reports (with duplicate created_at timestamps to test id DESC
-    # tie-breaking), 20 weekly reports (exact multiple of default limit=20), and
-    # 5 monthly reports.
-    base_dt = _naive_utc(2026, 1, 1, 12, 0, 0)
+    # Seed non-cancelled orders across 45 distinct UTC days spanning exactly
+    # 20 distinct ISO weeks (Mondays 2026-01-05 .. 2026-05-18) and 5 distinct
+    # UTC months (Jan..May 2026), plus a cancelled order in June that must be
+    # excluded from all buckets.
+    base_monday = _naive_utc(2026, 1, 5, 12, 0, 0)
     db = SessionLocal()
     try:
-        expected_daily_ids = []
-        daily_records = []
-        for i in range(45):
-            # Pair indices (42, 43) share the exact same created_at timestamp
-            day_offset = 42 if i in (42, 43) else i
-            rec = models.SalesReport(
-                report_type="daily",
-                total_sales=round(100.0 + i, 2),
-                created_at=base_dt + timedelta(days=day_offset),
+        prod = models.Product(name="Drip Coffee", price=4.0, stock=500)
+        db.add(prod)
+        db.flush()
+
+        order_dates: list[datetime] = []
+        for w in range(20):
+            order_dates.append(base_monday + timedelta(weeks=w))
+        for w in range(12):
+            order_dates.append(base_monday + timedelta(weeks=w, days=1))
+            order_dates.append(base_monday + timedelta(weeks=w, days=2))
+        order_dates.append(base_monday + timedelta(days=3))
+
+        for idx, dt in enumerate(order_dates):
+            order = models.Order(
+                status="completed",
+                created_at=dt,
             )
-            db.add(rec)
+            db.add(order)
             db.flush()
-            daily_records.append((rec.created_at, rec.id))
-
-        expected_daily_ids = [
-            rid
-            for _dt, rid in sorted(
-                daily_records, key=lambda pair: (pair[0], pair[1]), reverse=True
-            )
-        ]
-
-        for i in range(20):
             db.add(
-                models.SalesReport(
-                    report_type="weekly",
-                    total_sales=round(500.0 + i * 10, 2),
-                    created_at=base_dt + timedelta(weeks=i),
+                models.OrderItem(
+                    order_id=order.id,
+                    product_id=prod.id,
+                    quantity=idx + 1,
                 )
             )
 
-        for i in range(5):
-            db.add(
-                models.SalesReport(
-                    report_type="monthly",
-                    total_sales=round(2000.0 + i * 100, 2),
-                    created_at=base_dt + timedelta(days=30 * i),
-                )
+        cancelled_order = models.Order(
+            status="cancelled",
+            created_at=_naive_utc(2026, 6, 15, 12, 0, 0),
+        )
+        db.add(cancelled_order)
+        db.flush()
+        db.add(
+            models.OrderItem(
+                order_id=cancelled_order.id,
+                product_id=prod.id,
+                quantity=50,
             )
+        )
         db.commit()
 
-        # Verify EXPLAIN QUERY PLAN for paginated non-zero offset report queries
-        # across report types
-        with engine.connect() as conn:
-            for rtype in ("daily", "weekly", "monthly"):
-                q = (
-                    db.query(models.SalesReport)
-                    .filter(models.SalesReport.report_type == rtype)
-                    .order_by(
-                        models.SalesReport.created_at.desc(),
-                        models.SalesReport.id.desc(),
-                    )
-                    .offset(20)
-                    .limit(21)
-                )
-                compiled = q.statement.compile(
-                    dialect=sqlite.dialect(),
-                    compile_kwargs={"literal_binds": True},
-                )
-                plan_rows = conn.execute(
-                    text(f"EXPLAIN QUERY PLAN {compiled}")
-                ).fetchall()
-                details = " | ".join(str(row[-1]) for row in plan_rows)
-                assert "ix_sales_reports_report_type_created_at" in details
-                assert "TEMP B-TREE" not in details
+        expected_daily_dates = sorted(
+            {dt.strftime("%Y-%m-%dT00:00:00Z") for dt in order_dates},
+            reverse=True,
+        )
+        assert len(expected_daily_dates) == 45
     finally:
         db.close()
 
@@ -804,12 +783,7 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
     assert p1.headers.get("X-Has-More") == "true"
     p1_items = p1.json()
     assert len(p1_items) == 20
-    assert [r["id"] for r in p1_items] == expected_daily_ids[:20]
-
-    # Verify identical created_at tie-break orders higher id first
-    tied_slice = [r for r in p1_items if r["created_at"].startswith("2026-02-12")]
-    assert len(tied_slice) == 2
-    assert tied_slice[0]["id"] > tied_slice[1]["id"]
+    assert [r["created_at"] for r in p1_items] == expected_daily_dates[:20]
 
     # Daily page 2 (limit=20, offset=20) -> 20 items, X-Has-More: true
     p2 = client.get("/reports/daily?limit=20&offset=20", headers=headers)
@@ -817,7 +791,7 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
     assert p2.headers.get("X-Has-More") == "true"
     p2_items = p2.json()
     assert len(p2_items) == 20
-    assert [r["id"] for r in p2_items] == expected_daily_ids[20:40]
+    assert [r["created_at"] for r in p2_items] == expected_daily_dates[20:40]
 
     # Daily page 3 (limit=20, offset=40) -> 5 items, X-Has-More: false
     p3 = client.get("/reports/daily?limit=20&offset=40", headers=headers)
@@ -825,16 +799,16 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
     assert p3.headers.get("X-Has-More") == "false"
     p3_items = p3.json()
     assert len(p3_items) == 5
-    assert [r["id"] for r in p3_items] == expected_daily_ids[40:]
+    assert [r["created_at"] for r in p3_items] == expected_daily_dates[40:]
 
-    # Exact multiple of limit (20 weekly rows with default limit=20) ->
+    # Exact multiple of limit (20 weekly buckets with default limit=20) ->
     # X-Has-More: false
     weekly_default = client.get("/reports/weekly", headers=headers)
     assert weekly_default.status_code == 200
     assert len(weekly_default.json()) == 20
     assert weekly_default.headers.get("X-Has-More") == "false"
 
-    # Custom limit=5 across weekly rows
+    # Custom limit=5 across weekly buckets
     weekly_slice = client.get("/reports/weekly?limit=5&offset=0", headers=headers)
     assert weekly_slice.status_code == 200
     assert len(weekly_slice.json()) == 5
@@ -845,11 +819,19 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
     assert len(weekly_last.json()) == 5
     assert weekly_last.headers.get("X-Has-More") == "false"
 
-    # Monthly with max limit=100
+    # Monthly with max limit=100 (5 distinct UTC months: May..Jan 2026)
     monthly_max = client.get("/reports/monthly?limit=100&offset=0", headers=headers)
     assert monthly_max.status_code == 200
-    assert len(monthly_max.json()) == 5
+    monthly_items = monthly_max.json()
+    assert len(monthly_items) == 5
     assert monthly_max.headers.get("X-Has-More") == "false"
+    assert [r["created_at"] for r in monthly_items] == [
+        "2026-05-01T00:00:00Z",
+        "2026-04-01T00:00:00Z",
+        "2026-03-01T00:00:00Z",
+        "2026-02-01T00:00:00Z",
+        "2026-01-01T00:00:00Z",
+    ]
 
 
 def test_reports_pagination_bounds_return_422(db_env):

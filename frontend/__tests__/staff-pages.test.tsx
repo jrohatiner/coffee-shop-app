@@ -1,5 +1,6 @@
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import { formatReportDate } from '../lib/dateFormat'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1148,7 +1149,9 @@ describe('Staff pages state isolation and row memoization', () => {
       // Active panel keeps <ul> and <li> markup and enables Next when x-has-more is true
       const dailyItems = renderer.root.findByType('ul').findAllByType('li')
       expect(dailyItems).toHaveLength(20)
-      expect(getTextContent(dailyItems[0])).toBe('DAILY — $150.00')
+      expect(getTextContent(dailyItems[0])).toBe(
+        `DAILY — ${formatReportDate(dailyPage1[0].created_at, 'daily')} — $150.00`
+      )
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         true
       )
@@ -1171,7 +1174,9 @@ describe('Staff pages state isolation and row memoization', () => {
       )
       const weeklyItems = renderer.root.findByType('ul').findAllByType('li')
       expect(weeklyItems).toHaveLength(3)
-      expect(getTextContent(weeklyItems[0])).toBe('WEEKLY — $900.00')
+      expect(getTextContent(weeklyItems[0])).toBe(
+        `WEEKLY — ${formatReportDate(weeklyPage1[0].created_at, 'weekly')} — $900.00`
+      )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
       // Switch back to Daily -> skips network request and restores cached Daily slice
@@ -1186,7 +1191,9 @@ describe('Staff pages state isolation and row memoization', () => {
         .findByType('ul')
         .findAllByType('li')
       expect(restoredDailyItems).toHaveLength(20)
-      expect(getTextContent(restoredDailyItems[0])).toBe('DAILY — $150.00')
+      expect(getTextContent(restoredDailyItems[0])).toBe(
+        `DAILY — ${formatReportDate(dailyPage1[0].created_at, 'daily')} — $150.00`
+      )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
 
       renderer.unmount()
@@ -1246,7 +1253,9 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(renderer.root.findByType('ul').findAllByType('li')).toHaveLength(5)
       expect(
         getTextContent(renderer.root.findByType('ul').findAllByType('li')[0])
-      ).toBe('DAILY — $400.00')
+      ).toBe(
+        `DAILY — ${formatReportDate(dailyPage2[0].created_at, 'daily')} — $400.00`
+      )
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         false
       )
@@ -1378,7 +1387,14 @@ describe('Staff pages state isolation and row memoization', () => {
       // Final in-flight Monthly request resolves cleanly
       await act(async () => {
         pendingCalls[4].resolve({
-          data: [{ id: 501, report_type: 'monthly', total_sales: 3600 }],
+          data: [
+            {
+              id: 501,
+              report_type: 'monthly',
+              total_sales: 3600,
+              created_at: '2026-11-01T00:00:00Z',
+            },
+          ],
           headers: { 'x-has-more': 'false' },
         })
         await flushPromises()
@@ -1388,7 +1404,9 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(pendingCalls[4].signal.aborted).toBe(false)
       const items = renderer.root.findByType('ul').findAllByType('li')
       expect(items).toHaveLength(1)
-      expect(getTextContent(items[0])).toBe('MONTHLY — $3600.00')
+      expect(getTextContent(items[0])).toBe(
+        `MONTHLY — ${formatReportDate('2026-11-01T00:00:00Z', 'monthly')} — $3600.00`
+      )
 
       renderer.unmount()
     })
