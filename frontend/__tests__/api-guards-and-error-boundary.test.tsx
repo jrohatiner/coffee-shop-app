@@ -1,20 +1,7 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
 import type { Router } from 'next/router'
-import api, { resolveApiBaseUrl } from '../lib/api'
-import { clearAuthToken } from '../hooks/useAuth'
-import { clearToasts } from '../components/ui/use-toast'
-
-const requireModule = createRequire(__filename)
-const routerModule = requireModule('next/router') as {
-  useRouter: () => FakeRouter
-}
-const socketIoModule = requireModule('socket.io-client') as {
-  io: () => { on: () => void; disconnect: () => void }
-}
 
 type FakeRouter = {
   pathname: string
@@ -23,6 +10,19 @@ type FakeRouter = {
   push: (url: string) => Promise<boolean>
 }
 
+const mockUseRouter = jest.fn<FakeRouter, []>()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: () => mockIo(),
+}))
+
+import api, { resolveApiBaseUrl } from '../lib/api'
+import { clearAuthToken } from '../hooks/useAuth'
+import { clearToasts } from '../components/ui/use-toast'
 import App, { PageWithTitle } from '../pages/_app'
 import Dashboard from '../pages/dashboard'
 import Inventory from '../pages/inventory'
@@ -142,14 +142,10 @@ describe('resolveApiBaseUrl', () => {
 
 describe('POS HTML / non-array payload guards and App ErrorBoundary', () => {
   const originalApiGet = api.get
-  let originalUseRouter: typeof routerModule.useRouter
-  let originalSocketIo: typeof socketIoModule.io
   let currentRouter: FakeRouter
 
   beforeEach(() => {
     ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
-    originalUseRouter = routerModule.useRouter
-    originalSocketIo = socketIoModule.io
     currentRouter = {
       pathname: '/orders',
       asPath: '/orders',
@@ -163,11 +159,11 @@ describe('POS HTML / non-array payload guards and App ErrorBoundary', () => {
         return Promise.resolve(true)
       },
     }
-    routerModule.useRouter = () => currentRouter
-    socketIoModule.io = () => ({
+    mockUseRouter.mockImplementation(() => currentRouter)
+    mockIo.mockImplementation(() => ({
       on: () => {},
       disconnect: () => {},
-    })
+    }))
     clearToasts()
     clearAuthToken()
     const storage = createMemoryStorage()
@@ -177,8 +173,7 @@ describe('POS HTML / non-array payload guards and App ErrorBoundary', () => {
 
   afterEach(() => {
     api.get = originalApiGet
-    routerModule.useRouter = originalUseRouter
-    socketIoModule.io = originalSocketIo
+    jest.clearAllMocks()
     clearToasts()
     clearAuthToken()
   })

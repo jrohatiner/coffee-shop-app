@@ -4,13 +4,18 @@ This file defines repository conventions, deterministic dependency management, p
 
 ## Repository Structure & Architecture
 
-- `backend/` — FastAPI, SQLAlchemy 2.0.x, JWT (`python-jose` + `bcrypt`), and `python-socketio` ASGI backend running on Python 3.11 (`app/main.py`, `seed.py`, `tests/`, `pyproject.toml`, `requirements.in`, `requirements.txt`, `Dockerfile`, `.dockerignore`, `cloudbuild.yaml`, `.env.example`) deployed to Cloud Run as `coffee-backend` in `us-central1`.
+- `backend/` — FastAPI, SQLAlchemy 2.0.x, JWT (`python-jose` + `bcrypt`), and `python-socketio` ASGI backend running on Python 3.11 (`app/main.py`, `seed.py`, `tests/`, `pyproject.toml`, `requirements.in`, `requirements.txt`, `requirements-dev.in`, `requirements-dev.txt`, `Dockerfile`, `.dockerignore`, `cloudbuild.yaml`, `.env.example`) deployed to Cloud Run as `coffee-backend` in `us-central1`.
   - REST routers in `backend/app/main.py`: `/api/auth`, `/api/dashboard`, `/api/orders`, `/api/inventory`, `/api/reports`, `/api/users` (with legacy root prefixes `/auth`, `/dashboard`, `/orders`, `/inventory`, `/reports`, `/users` retained for compatibility).
   - Socket.IO ASGI endpoint in `backend/app/websockets.py`: mounted at `/ws` with `socketio_path='/ws/socket.io'`.
+- `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
 - `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, Radix UI Toast, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
+- `.github/workflows/ci.yml` — Three unconditional parallel GitHub Actions jobs (`backend-static-and-tests`, `frontend-checks-and-unit-tests`, and `frontend-e2e`) triggered on every push and pull request to `main` (with no `paths:` filters).
+- `.github/workflows/deploy-frontend.yml` — Frontend static export verification (`verify`, enforcing TypeScript, ESLint, Prettier, unit tests, Firebase config, and static export bundle audit) and Workload Identity Federation deployment with SHA-256 manifest provenance attestation (`deploy`), triggered on `main` pushes and `workflow_dispatch`.
+- `.pre-commit-config.yaml` — Pre-commit hooks enforcing Ruff, Mypy, Prettier, YAML syntax, and whitespace rules.
+- `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, Radix UI Toast, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `.stylelintrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
 - `.github/workflows/ci.yml` — Parallel `backend-checks` and `frontend-build` GitHub Actions jobs triggered on pushes and pull requests to `main`.
 - `.github/workflows/deploy-frontend.yml` — Frontend static export verification (`verify`) and Workload Identity Federation deployment with SHA-256 manifest provenance attestation (`deploy`).
-- `.pre-commit-config.yaml` — Pre-commit hooks enforcing Ruff, Mypy, Prettier, YAML syntax, and whitespace rules.
+- `.pre-commit-config.yaml` — Pre-commit hooks enforcing Ruff, Mypy, Prettier (Markdown and CSS), Stylelint (`frontend/**/*.css`), YAML syntax, and whitespace rules.
 
 ## Environment Variables & Local Setup
 
@@ -33,15 +38,17 @@ cp backend/.env.example backend/.env
 
 ## Deterministic Dependency Installation & Lockfile Maintenance
 
-### Backend (`backend/requirements.in` -> `backend/requirements.txt`)
+### Backend (`backend/requirements.in` -> `backend/requirements.txt`, `backend/requirements-dev.in` -> `backend/requirements-dev.txt`)
 
-`backend/requirements.txt` is a hash-locked file compiled from `backend/requirements.in` for Python 3.11 (`python:3.11-slim` in `backend/Dockerfile`). Never hand-edit `backend/requirements.txt` or mix unhashed packages into a `--require-hashes` install command.
+`backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (linting, typechecking, and testing: `ruff`, `mypy`, `pytest`, `httpx`, `websockets`, `pyyaml`, constrained via `-c requirements.txt`) are hash-locked files compiled for Python 3.11 (`python:3.11-slim` in `backend/Dockerfile`). Never hand-edit `backend/requirements.txt` or `backend/requirements-dev.txt`, and never mix unhashed packages into a `--require-hashes` install command.
 
-To update backend dependencies, edit `backend/requirements.in` and recompile against Python 3.11 so wheel and sdist SHA-256 hashes match `python:3.11-slim`:
+To update backend runtime or development dependencies, edit `backend/requirements.in` and/or `backend/requirements-dev.in` and recompile against Python 3.11 so wheel and sdist SHA-256 hashes match `python:3.11-slim` (always compile `requirements.txt` before `requirements-dev.txt` so `-c requirements.txt` constraints stay synchronized):
 
 ```bash
 docker run --rm -v "$PWD/backend:/work" -w /work python:3.11-slim sh -c \
-  "pip install --no-cache-dir pip-tools && pip-compile --generate-hashes --strip-extras --output-file=requirements.txt requirements.in"
+  "pip install --no-cache-dir pip-tools && \
+   pip-compile --generate-hashes --strip-extras --output-file=requirements.txt requirements.in && \
+   pip-compile --generate-hashes --strip-extras --output-file=requirements-dev.txt requirements-dev.in"
 ```
 
 Alternatively, from an activated Python 3.11 virtual environment with `pip-tools` installed:
@@ -49,6 +56,7 @@ Alternatively, from an activated Python 3.11 virtual environment with `pip-tools
 ```bash
 cd backend
 pip-compile --generate-hashes --strip-extras --output-file=requirements.txt requirements.in
+pip-compile --generate-hashes --strip-extras --output-file=requirements-dev.txt requirements-dev.in
 ```
 
 Key compatibility constraints maintained in `backend/requirements.in`:
@@ -77,6 +85,7 @@ NEXT_PUBLIC_API_URL=/ npm run build
 - **Custom Delimiter for Non-Secret Env Vars**: `gcloud run deploy` passes non-secret environment variables using `--set-env-vars=^|^INSTANCE_UNIX_SOCKET=${_CLOUD_SQL_INSTANCE}|APP_ENV=production` so colons in Cloud SQL connection names never collide with `gcloud` argument delimiters.
 - **Production Startup Guards**: When `APP_ENV=production` or `K_SERVICE` is set, `app.auth` and `app.database` reject placeholder values (`replace-me`, `dev_secret_key`, `YOUR_PROJECT_ID`, `YOUR_DB_PASSWORD`, `local-dev-secret-not-for-production`), unconfigured `DATABASE_URL` / `INSTANCE_UNIX_SOCKET` values, and any `JWT_SECRET` shorter than 32 characters with `RuntimeError`.
 - **No Mutable `:latest` Image Tags & `@sha256:` Digest Deployment**: Every build in `backend/cloudbuild.yaml` tags the image with `$BUILD_ID` (and `$COMMIT_SHA` whenever Git metadata is present), resolves the pushed `@sha256:` digest from Artifact Registry (`RepoDigests`) into `/workspace/image-digest.txt`, and deploys that immutable `@sha256:` digest to Cloud Run (keeping `$BUILD_ID` unconditional so manual `gcloud builds submit` works when `$COMMIT_SHA` is empty).
+- **SLSA Build Provenance & Filtered Build Context**: `backend/cloudbuild.yaml` registers `${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID` in top-level `images` with `options.requestedVerifyOption: VERIFIED` (note that full SLSA Level 3 source provenance requires trigger-driven builds from connected repositories). `backend/Dockerfile` pins `python:3.11-slim` by `@sha256:` digest, and `backend/.dockerignore` excludes `cloudbuild.yaml`, `Dockerfile`, `requirements-dev.in`, `requirements-dev.txt`, `seed.py`, `app/routers/_init_.py`, `tests/`, `.env*`, `.venv/`, `__pycache__/`, and `*.db` from the production container image.
 - **SLSA Build Provenance & Filtered Build Context**: `backend/cloudbuild.yaml` registers `${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID` in top-level `images` with `options.requestedVerifyOption: VERIFIED` (note that full SLSA Level 3 source provenance requires trigger-driven builds from connected repositories). `backend/Dockerfile` pins `python:3.11-slim` by `@sha256:` digest, and `backend/.dockerignore` excludes `cloudbuild.yaml`, `Dockerfile`, `seed.py`, `app/routers/_init_.py`, `tests/`, `.env*`, `.venv/`, `__pycache__/`, and `*.db` from the production container image.
 - **Frontend Cloud Build Hardening & Provenance (`frontend/cloudbuild.yaml`)**: Every step pins `node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb`, executes under `projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}` with `options.logging: CLOUD_LOGGING_ONLY` and `options.requestedVerifyOption: VERIFIED`, runs `validate-substitutions` first (rejecting empty or placeholder `_BUILD_SERVICE_ACCOUNT`, `_ARTIFACT_BUCKET`, and `_NEXT_PUBLIC_API_URL`, as well as `http://localhost:8000` URLs), enforces the 8-page HTML check and `out/manifest.sha256` verification, archives `frontend/out/manifest.sha256` to `gs://${_ARTIFACT_BUCKET}/frontend/$BUILD_ID/` via `artifacts.objects`, and deploys with locked `./node_modules/.bin/firebase` (`firebase-tools` `15.37.0` in `frontend/package.json` and `frontend/package-lock.json`) with zero `npx --yes firebase-tools` calls.
 - **Frontend GitHub Actions Artifact Promotion (`.github/workflows/deploy-frontend.yml`)**: Top-level permissions stay `contents: read` (granting `id-token: write` and `attestations: write` only to `deploy`), every `uses:` step pins a verified 40-character commit SHA with `persist-credentials: false` on every `actions/checkout` step, `verify` builds `frontend/out` once and uploads `frontend-hosting-bundle-${{ github.sha }}.tar.gz` (containing `frontend/out`, `frontend/out/manifest.sha256`, `frontend/firebase.json`, and `frontend/.firebaserc`) on every event, and `deploy` installs locked CLI tooling via `npm ci --ignore-scripts` prior to WIF cloud auth, downloads and verifies `manifest.sha256` from the promoted archive without running `npm run build` again, attests provenance, and deploys via `./node_modules/.bin/firebase`.
@@ -122,7 +131,7 @@ prettier --write "**/*.md"
 
 Run all commands below from the repository root (`coffee-shop-app/`) before opening or updating a pull request.
 
-### 1. Backend Setup & `.gitignore` Verification
+### 1. Backend Setup, Static Analysis & `.gitignore` Verification
 
 ```bash
 ! git check-ignore -q backend/.env.example
@@ -133,8 +142,12 @@ cd backend
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-pip install --no-cache-dir --require-hashes -r requirements.txt
-pip install pytest httpx websockets
+pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt
+
+cd ..
+ruff check --config backend/pyproject.toml backend
+ruff format --check --config backend/pyproject.toml backend
+mypy --config-file backend/pyproject.toml backend
 ```
 
 ### 2. Backend Smoke Checks (SQLite Default & PostgreSQL)
@@ -211,7 +224,7 @@ JWT_SECRET="local-dev-jwt-secret-key-12345" PYTHONPATH=. python -m pytest -v
 1. **Validate `backend/cloudbuild.yaml` syntax and provenance invariants**:
 
    ```bash
-   yq -e '.options.requestedVerifyOption == "VERIFIED" and (.images | length > 0) and (.steps | length == 4)' backend/cloudbuild.yaml
+   yq -e '.options.requestedVerifyOption == "VERIFIED" and (.images | length > 0) and (.steps | length == 5)' backend/cloudbuild.yaml
    ```
 
    Or with Python (`PyYAML`):
@@ -223,24 +236,24 @@ JWT_SECRET="local-dev-jwt-secret-key-12345" PYTHONPATH=. python -m pytest -v
    cfg = yaml.safe_load(raw)
    assert cfg["options"]["requestedVerifyOption"] == "VERIFIED"
    assert "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID" in cfg["images"]
-   assert [s["id"] for s in cfg["steps"]] == ["build-image", "test-image", "push-image", "deploy-cloud-run"]
+   assert [s["id"] for s in cfg["steps"]] == ["validate-substitutions", "build-image", "test-image", "push-image", "deploy-cloud-run"]
    assert not re.search(r"coffee-repo/coffee-backend(?![:@])|:latest\b", raw)
    print("cloudbuild.yaml validation passed")
    '
    ```
 
-2. **Build `backend/Dockerfile` and inspect built image contents** (verify `.dockerignore` excludes `cloudbuild.yaml`, `Dockerfile`, `seed.py`, `app/routers/_init_.py`, `tests/`, `.env*`, `.venv/`, `__pycache__/`, and `*.db`):
+2. **Build `backend/Dockerfile` and inspect built image contents** (verify `.dockerignore` excludes `cloudbuild.yaml`, `Dockerfile`, `requirements-dev.in`, `requirements-dev.txt`, `seed.py`, `app/routers/_init_.py`, `tests/`, `.env*`, `.venv/`, `__pycache__/`, and `*.db`):
 
    ```bash
    docker build -t coffee-backend:local backend
    docker run --rm --entrypoint find coffee-backend:local /app -mindepth 1 -maxdepth 3 | sort
    ```
 
-3. **Run ephemeral container smoke and `pytest` gate** (reproduces `test-image` in `backend/cloudbuild.yaml` without baking tests or seed scripts into `coffee-backend:local`):
+3. **Run ephemeral container smoke, static analysis, and `pytest` gate** (reproduces `test-image` in `backend/cloudbuild.yaml` without baking dev dependencies, tests, or seed scripts into `coffee-backend:local`):
 
    ```bash
    cd backend
-   tar -cf - seed.py cloudbuild.yaml .env.example tests | docker run --rm -i \
+   tar -cf - pyproject.toml requirements-dev.txt seed.py cloudbuild.yaml .env.example tests | docker run --rm -i \
      -e JWT_SECRET="cloudbuild-test-jwt-secret-key" \
      coffee-backend:local \
      sh -ceu '
@@ -249,39 +262,47 @@ JWT_SECRET="local-dev-jwt-secret-key-12345" PYTHONPATH=. python -m pytest -v
        python -c "import app.main"
        python seed.py
        rm -f dev.db
-       if [ -d tests ] && ls tests/test_*.py >/dev/null 2>&1; then
-         pip install --no-cache-dir pytest httpx websockets pyyaml
-         PYTHONPATH=. python -m pytest -v
-       fi
+       pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt
+       ruff check --config pyproject.toml .
+       ruff format --check --config pyproject.toml .
+       mypy --config-file pyproject.toml .
+       PYTHONPATH=. python -m pytest -v
      '
    ```
 
-### 6. Frontend Setup, Typecheck, Lint, Format, and Tests (`frontend/`)
+### 6. Frontend Setup, Typecheck, Lint, Format, Unit Tests, and E2E (`frontend/`)
 
 ```bash
 cd frontend
 npm ci --no-audit --no-fund
 
 # Strict TypeScript typechecking (tsc --noEmit)
-npm install --no-package-lock --legacy-peer-deps --no-audit --no-fund
+# Static analysis & unit tests (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
 npm run typecheck
 npm run lint
+npm run lint:css
 npm run format:check
 npm run test:unit
-node --test __tests__/orderState.test.mjs
 npm run test:e2e
+node --test __tests__/orderState.test.mjs
 
-# Production Next.js build (matches CI frontend-build)
+# Production Next.js static export build
 NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build
-NEXT_TELEMETRY_DISABLED=1 npm run build
+
+# Playwright Chromium E2E suite (matches CI frontend-e2e)
+npx playwright install --with-deps chromium
+npm run test:e2e
 ```
 
 ### 7. Static Next.js Build, Export, and Bundle Audit
 
-Build the static export into `frontend/out` with production API/Socket URLs and verify that all eight static HTML pages exist with zero `http://localhost:8000` references:
+Build the static export into `frontend/out` with production API/Socket URLs and verify that all eight static HTML pages exist with zero `http://localhost:8000` references and zero legacy vendor-prefixed CSS rules:
 
 ```bash
 cd frontend
+npm run lint:css
+npm run format:check
+
 NEXT_PUBLIC_API_URL="https://coffee-backend-example.us-central1.run.app" \
 NEXT_PUBLIC_SOCKET_URL="https://coffee-backend-example.us-central1.run.app" \
 npm run build
@@ -293,6 +314,7 @@ for page in index.html login.html dashboard.html orders.html inventory.html repo
 done
 test "$(find out -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')" -eq 8
 ! grep -rnF 'http://localhost:8000' out/
+! grep -rnE -- '-moz-tab-size|-o-tab-size|-moz-column-gap|::-moz-placeholder' out/_next/static/css/
 
 cd out
 find . -type f ! -name 'manifest.sha256' -print0 \

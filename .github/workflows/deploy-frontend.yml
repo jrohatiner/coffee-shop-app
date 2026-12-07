@@ -7,20 +7,14 @@ on:
     paths:
       - 'frontend/**'
       - '.github/workflows/deploy-frontend.yml'
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'frontend/**'
-      - '.github/workflows/deploy-frontend.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -82,28 +76,37 @@ jobs:
           }
           ./node_modules/.bin/firebase --version
 
-      - name: Run TypeScript typecheck and unit tests
+      - name: Run TypeScript typecheck, ESLint, Prettier, and unit tests
         working-directory: frontend
         run: |
+          set -euo pipefail
+          npm run typecheck
+          npm run lint
+          npm run format:check
+          npm run test:unit
+          node --test __tests__/orderState.test.mjs
+      - name: Run CSS lint, formatting check, TypeScript typecheck, and unit tests
+        working-directory: frontend
+        run: |
+          npm run lint:css || { echo "::error::npm run lint:css failed" >&2; exit 1; }
+          npm run format:check || { echo "::error::npm run format:check failed" >&2; exit 1; }
           ./node_modules/.bin/tsc --noEmit || { echo "::error::tsc --noEmit failed" >&2; exit 1; }
           npm run test:unit || { echo "::error::npm run test:unit failed" >&2; exit 1; }
-          node --test __tests__/orderState.test.mjs || { echo "::error::orderState.test.mjs failed" >&2; exit 1; }
 
       - name: Build static export, audit bundle URLs, and generate SHA-256 manifest
         working-directory: frontend
         env:
-          EVENT_NAME: ${{ github.event_name }}
           CONFIGURED_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || secrets.NEXT_PUBLIC_API_URL }}
           NEXT_PUBLIC_SOCKET_URL: ${{ vars.NEXT_PUBLIC_SOCKET_URL || secrets.NEXT_PUBLIC_SOCKET_URL }}
         run: |
           set -euo pipefail
 
-          if [ "$EVENT_NAME" != "pull_request" ] && [ -z "${CONFIGURED_API_URL:-}" ]; then
+          if [ -z "${CONFIGURED_API_URL:-}" ]; then
             echo "::error::NEXT_PUBLIC_API_URL must be configured for release builds." >&2
             exit 1
           fi
 
-          export NEXT_PUBLIC_API_URL="${CONFIGURED_API_URL:-/}"
+          export NEXT_PUBLIC_API_URL="$CONFIGURED_API_URL"
 
           if printf '%s\n%s\n' "$NEXT_PUBLIC_API_URL" "${NEXT_PUBLIC_SOCKET_URL:-}" | grep -Fq 'http://localhost:8000'; then
             echo "::error::Frontend build URLs must not reference http://localhost:8000." >&2
