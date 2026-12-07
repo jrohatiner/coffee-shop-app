@@ -89,20 +89,15 @@ def test_import_app_main_emits_no_deprecation_warnings():
     """Importing app.main under -W error::DeprecationWarning succeeds cleanly."""
     script = """
 import os
-import warnings
 
 os.environ["JWT_SECRET"] = "strict-deprecation-check-secret-key"
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
-with warnings.catch_warnings():
-    warnings.filterwarnings(
-        "ignore", category=DeprecationWarning, module=r"passlib\\..*"
-    )
-    import app.main
-    from fastapi.testclient import TestClient
+import app.main
+from fastapi.testclient import TestClient
 
-    with TestClient(app.main.app):
-        pass
+with TestClient(app.main.app):
+    pass
 """
     result = subprocess.run(
         [sys.executable, "-W", "error::DeprecationWarning", "-c", script],

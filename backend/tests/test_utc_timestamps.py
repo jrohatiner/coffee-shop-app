@@ -42,9 +42,6 @@ from app.database import Base
 
 with warnings.catch_warnings():
     warnings.filterwarnings(
-        "ignore", category=DeprecationWarning, module=r"passlib\\..*"
-    )
-    warnings.filterwarnings(
         "ignore", category=DeprecationWarning, module=r"app\\.schemas"
     )
     from app import auth

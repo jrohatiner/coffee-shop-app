@@ -31,8 +31,6 @@ module = [
     "httpx.*",
     "jose",
     "jose.*",
-    "passlib",
-    "passlib.*",
     "pytest",
     "pytest.*",
     "socketio",
