@@ -31,4 +31,13 @@ repos:
     rev: v3.9.10
     hooks:
       - id: prettier
-        types_or: [markdown]
+        types_or: [markdown, css]
+
+  - repo: local
+    hooks:
+      - id: stylelint
+        name: stylelint
+        entry: ./frontend/node_modules/.bin/stylelint --config frontend/.stylelintrc.json
+        language: system
+        files: ^frontend/.*\.css$
+        types: [css]

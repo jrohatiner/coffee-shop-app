@@ -7,10 +7,10 @@ This file defines repository conventions, deterministic dependency management, p
 - `backend/` — FastAPI, SQLAlchemy 2.0.x, JWT (`python-jose` + `bcrypt`), and `python-socketio` ASGI backend running on Python 3.11 (`app/main.py`, `seed.py`, `tests/`, `pyproject.toml`, `requirements.in`, `requirements.txt`, `Dockerfile`, `.dockerignore`, `cloudbuild.yaml`, `.env.example`) deployed to Cloud Run as `coffee-backend` in `us-central1`.
   - REST routers in `backend/app/main.py`: `/api/auth`, `/api/dashboard`, `/api/orders`, `/api/inventory`, `/api/reports`, `/api/users` (with legacy root prefixes `/auth`, `/dashboard`, `/orders`, `/inventory`, `/reports`, `/users` retained for compatibility).
   - Socket.IO ASGI endpoint in `backend/app/websockets.py`: mounted at `/ws` with `socketio_path='/ws/socket.io'`.
-- `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, Radix UI Toast, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
+- `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, Radix UI Toast, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `.stylelintrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
 - `.github/workflows/ci.yml` — Parallel `backend-checks` and `frontend-build` GitHub Actions jobs triggered on pushes and pull requests to `main`.
 - `.github/workflows/deploy-frontend.yml` — Frontend static export verification (`verify`) and Workload Identity Federation deployment with SHA-256 manifest provenance attestation (`deploy`).
-- `.pre-commit-config.yaml` — Pre-commit hooks enforcing Ruff, Mypy, Prettier, YAML syntax, and whitespace rules.
+- `.pre-commit-config.yaml` — Pre-commit hooks enforcing Ruff, Mypy, Prettier (Markdown and CSS), Stylelint (`frontend/**/*.css`), YAML syntax, and whitespace rules.
 
 ## Environment Variables & Local Setup
 
@@ -251,6 +251,7 @@ npm ci --no-audit --no-fund
 npm install --no-package-lock --legacy-peer-deps --no-audit --no-fund
 npm run typecheck
 npm run lint
+npm run lint:css
 npm run format:check
 npm run test:unit
 node --test __tests__/orderState.test.mjs
@@ -263,10 +264,13 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 
 ### 7. Static Next.js Build, Export, and Bundle Audit
 
-Build the static export into `frontend/out` with production API/Socket URLs and verify that all eight static HTML pages exist with zero `http://localhost:8000` references:
+Build the static export into `frontend/out` with production API/Socket URLs and verify that all eight static HTML pages exist with zero `http://localhost:8000` references and zero legacy vendor-prefixed CSS rules:
 
 ```bash
 cd frontend
+npm run lint:css
+npm run format:check
+
 NEXT_PUBLIC_API_URL="https://coffee-backend-example.us-central1.run.app" \
 NEXT_PUBLIC_SOCKET_URL="https://coffee-backend-example.us-central1.run.app" \
 npm run build
@@ -278,6 +282,7 @@ for page in index.html login.html dashboard.html orders.html inventory.html repo
 done
 test "$(find out -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')" -eq 8
 ! grep -rnF 'http://localhost:8000' out/
+! grep -rnE -- '-moz-tab-size|-o-tab-size|-moz-column-gap|::-moz-placeholder' out/_next/static/css/
 
 cd out
 find . -type f ! -name 'manifest.sha256' -print0 \
