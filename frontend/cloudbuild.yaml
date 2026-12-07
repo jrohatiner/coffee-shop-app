@@ -18,7 +18,11 @@ steps:
           exit 1
         fi
         npm ci --no-audit --no-fund
-        npx tsc --noEmit
+        npm run typecheck
+        npm run lint
+        npm run format:check
+        npm run test:unit
+        node --test __tests__/orderState.test.mjs
         npm run build
         if grep -rnF 'http://localhost:8000' out/; then
           echo "Error: Found forbidden http://localhost:8000 reference in frontend/out" >&2

@@ -55,16 +55,11 @@ steps:
       - '-c'
       - |
         set -euo pipefail
-        TEST_PATHS=()
+        TEST_PATHS=("pyproject.toml" "requirements-dev.txt" "tests")
         [ -f seed.py ] && TEST_PATHS+=("seed.py")
         [ -f cloudbuild.yaml ] && TEST_PATHS+=("cloudbuild.yaml")
         [ -f .env.example ] && TEST_PATHS+=(".env.example")
-        [ -d tests ] && TEST_PATHS+=("tests")
-        if [ "$${#TEST_PATHS[@]}" -gt 0 ]; then
-          tar -cf - "$${TEST_PATHS[@]}"
-        else
-          tar -cf - --files-from /dev/null
-        fi | docker run --rm -i \
+        tar -cf - "$${TEST_PATHS[@]}" | docker run --rm -i \
           -e JWT_SECRET=cloudbuild-test-jwt-secret-key \
           "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID" \
           sh -ceu '
@@ -75,10 +70,11 @@ steps:
               python seed.py
             fi
             rm -f dev.db
-            if [ -d tests ] && ls tests/test_*.py >/dev/null 2>&1; then
-              pip install --no-cache-dir pytest httpx websockets pyyaml
-              PYTHONPATH=. python -m pytest -v
-            fi
+            pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt
+            ruff check --config pyproject.toml .
+            ruff format --check --config pyproject.toml .
+            mypy --config-file pyproject.toml .
+            PYTHONPATH=. python -m pytest -v
           '
   - id: 'push-image'
     name: 'gcr.io/cloud-builders/docker'
