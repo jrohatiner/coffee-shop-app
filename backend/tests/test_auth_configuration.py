@@ -1,8 +1,14 @@
 import importlib
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.auth import ConfigurationError, get_jwt_secret
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
 def test_missing_jwt_secret_raises_configuration_error(monkeypatch):
@@ -65,3 +71,47 @@ def test_module_reload_fails_without_jwt_secret(monkeypatch):
 
     with pytest.raises(RuntimeError):
         importlib.reload(auth)
+
+
+def test_lifespan_startup_fails_without_jwt_secret(monkeypatch):
+    """Entering TestClient(app) without JWT_SECRET raises auth.ConfigurationError."""
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    from app import auth
+    from app.main import app
+
+    with pytest.raises(auth.ConfigurationError) as exc_info:
+        with TestClient(app):
+            pass
+    assert "missing or blank" in str(exc_info.value)
+
+
+def test_import_app_main_emits_no_deprecation_warnings():
+    """Importing app.main under -W error::DeprecationWarning succeeds cleanly."""
+    script = """
+import os
+import warnings
+
+os.environ["JWT_SECRET"] = "strict-deprecation-check-secret-key"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+
+with warnings.catch_warnings():
+    warnings.filterwarnings(
+        "ignore", category=DeprecationWarning, module=r"passlib\\..*"
+    )
+    import app.main
+    from fastapi.testclient import TestClient
+
+    with TestClient(app.main.app):
+        pass
+"""
+    result = subprocess.run(
+        [sys.executable, "-W", "error::DeprecationWarning", "-c", script],
+        cwd=str(BACKEND_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"Subprocess failed with code {result.returncode}:\n"
+        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    )
