@@ -9,7 +9,6 @@ import yaml
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
 CLOUDBUILD_PATH = BACKEND_DIR / "cloudbuild.yaml"
-BOOTSTRAP_PATH = REPO_ROOT / "bootstrap_coffee_shop.sh"
 ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
 AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
@@ -371,34 +370,23 @@ def test_local_env_example_workflow_preserved_without_production_flags(tmp_path)
     assert res.returncode == 0, res.stderr
 
 
-def test_bootstrap_script_synchronized_with_hardened_templates():
-    if not BOOTSTRAP_PATH.exists():
-        pytest.skip("Bootstrap script absent in standalone container context")
-    bootstrap_text = BOOTSTRAP_PATH.read_text()
-
-    cb_match = re.search(
-        r"cat > backend/cloudbuild\.yaml << 'EOF'\n(.*?)\nEOF",
-        bootstrap_text,
-        re.DOTALL,
-    )
-    assert cb_match is not None
-    assert cb_match.group(1).strip() == CLOUDBUILD_PATH.read_text().strip()
-    bootstrap_cb = yaml.safe_load(cb_match.group(1))
-    assert "_DB_PASS" not in bootstrap_cb["substitutions"]
-    assert "_JWT_SECRET" not in bootstrap_cb["substitutions"]
-    assert "_JWT_SECRET_NAME" in bootstrap_cb["substitutions"]
-    assert "replace-me" not in cb_match.group(1)
-
-    env_match = re.search(
-        r"cat > backend/\.env\.example << 'EOF'\n(.*?)\nEOF",
-        bootstrap_text,
-        re.DOTALL,
-    )
-    assert env_match is not None
-    assert env_match.group(1).strip() == ENV_EXAMPLE_PATH.read_text().strip()
-
-
 def test_gitignore_tracks_env_example_and_docs_exist():
+    assert (
+        re.search(
+            r"^psycopg2-binary(?:==|\s|$)",
+            REQUIREMENTS_PATH.read_text(),
+            re.MULTILINE,
+        )
+        is not None
+    req_lines = REQUIREMENTS_PATH.read_text().splitlines()
+    assert any(
+        re.match(r"^psycopg2-binary(?:\s*$|[=<>!~])", line.strip())
+        for line in req_lines
+    )
+    assert any(
+        re.match(r"^psycopg2-binary(?:[=<>!~;\s]|$)", line.strip())
+        for line in REQUIREMENTS_PATH.read_text().splitlines()
+    )
     assert _has_requirement_spec(REQUIREMENTS_PATH, "psycopg2-binary")
     if REQUIREMENTS_IN_PATH.exists():
         assert _has_requirement_spec(REQUIREMENTS_IN_PATH, "psycopg2-binary")

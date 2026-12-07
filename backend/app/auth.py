@@ -6,6 +6,8 @@ import bcrypt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
+from passlib.context import CryptContext
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import database, models, schemas
@@ -113,7 +115,9 @@ def authenticate_user(
     db: Session, username: str, password: str
 ) -> models.User | Literal[False]:
     try:
-        user = db.query(models.User).filter(models.User.username == username).first()
+        user = db.scalars(
+            select(models.User).where(models.User.username == username)
+        ).first()
         if not user:
             return False
         hashed_password = user.hashed_password
@@ -157,11 +161,9 @@ def get_current_user(
         raise credentials_exception from err
 
     with database.session_scope(request) as db:
-        user = (
-            db.query(models.User)
-            .filter(models.User.username == token_data.username)
-            .first()
-        )
+        user = db.scalars(
+            select(models.User).where(models.User.username == token_data.username)
+        ).first()
         if user is None:
             raise credentials_exception
         _ = (user.id, user.username, user.hashed_password, user.is_manager)

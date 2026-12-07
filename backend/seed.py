@@ -1,6 +1,8 @@
 from typing import TypedDict
 
 import bcrypt
+from passlib.context import CryptContext
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -17,7 +19,9 @@ def main() -> None:
     Base.metadata.create_all(bind=engine)
     db: Session = SessionLocal()
     try:
-        if not db.query(models.User).filter_by(username="manager").first():
+        if not db.scalars(
+            select(models.User).where(models.User.username == "manager")
+        ).first():
             db.add(
                 models.User(
                     username="manager",
@@ -27,7 +31,9 @@ def main() -> None:
                     is_manager=True,
                 )
             )
-        if not db.query(models.User).filter_by(username="staff").first():
+        if not db.scalars(
+            select(models.User).where(models.User.username == "staff")
+        ).first():
             db.add(
                 models.User(
                     username="staff",
@@ -45,7 +51,9 @@ def main() -> None:
             {"name": "Mocha", "price": 4.8, "stock": 60},
         ]
         for p in products:
-            if not db.query(models.Product).filter_by(name=p["name"]).first():
+            if not db.scalars(
+                select(models.Product).where(models.Product.name == p["name"])
+            ).first():
                 db.add(
                     models.Product(name=p["name"], price=p["price"], stock=p["stock"])
                 )
