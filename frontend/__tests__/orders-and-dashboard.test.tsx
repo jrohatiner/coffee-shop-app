@@ -1,17 +1,9 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
-import api from '../lib/api'
-import * as dateFormatModule from '../lib/dateFormat'
-import { formatOrderDate } from '../lib/dateFormat'
-import OrderDetailModal from '../components/OrderDetailModal'
+import type { DashboardSummary, ProductOut } from '../types/api'
 
-// Stub next/router and socket.io-client via CommonJS cache before importing pages
-const routerModule = require('next/router')
-const socketIoModule = require('socket.io-client')
-
-type SocketHandler = (...args: any[]) => void
+type SocketHandler = (...args: unknown[]) => void
 
 let socketListeners: Record<string, SocketHandler[]> = {}
 let pushedRoutes: string[] = []
@@ -24,16 +16,39 @@ const fakeRouter = {
   },
 }
 
-routerModule.useRouter = () => fakeRouter
-socketIoModule.io = () => ({
+const mockUseRouter = jest.fn(() => fakeRouter)
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn(() => ({
   on: (event: string, cb: SocketHandler) => {
     socketListeners[event] = socketListeners[event] || []
     socketListeners[event].push(cb)
   },
   disconnect: () => {},
+}))
+jest.mock('socket.io-client', () => ({
+  io: () => mockIo(),
+}))
+
+const formatOrderDateSpy = jest.fn()
+jest.mock('../lib/dateFormat', () => {
+  const actual =
+    jest.requireActual<typeof import('../lib/dateFormat')>('../lib/dateFormat')
+  return {
+    __esModule: true,
+    ...actual,
+    formatOrderDate: (createdAt: string) => {
+      formatOrderDateSpy(createdAt)
+      return actual.formatOrderDate(createdAt)
+    },
+  }
 })
 
-// Import pages after stubs are installed
+import api from '../lib/api'
+import { formatOrderDate } from '../lib/dateFormat'
+import OrderDetailModal from '../components/OrderDetailModal'
 import Orders from '../pages/orders'
 import Dashboard from '../pages/dashboard'
 
@@ -97,17 +112,24 @@ describe('formatOrderDate', () => {
   })
 })
 
+interface TestGlobal {
+  IS_REACT_ACT_ENVIRONMENT?: boolean
+  localStorage?: ReturnType<typeof createMemoryStorage>
+}
+
+const testGlobal = globalThis as unknown as TestGlobal
+
 describe('Orders page', () => {
   const originalApiGet = api.get
   const originalToLocaleString = Date.prototype.toLocaleString
 
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
     socketListeners = {}
     pushedRoutes = []
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt())
-    ;(globalThis as any).localStorage = storage
+    testGlobal.localStorage = storage
   })
 
   afterEach(() => {
@@ -137,30 +159,30 @@ describe('Orders page', () => {
 
     const expectedValidDate = formatOrderDate(sampleOrders[0].created_at)
 
-    let currentProducts = sampleProducts
+    let currentProducts: ProductOut[] = sampleProducts
     api.get = (async (url: string) => {
-      if (url === '/orders') return { data: sampleOrders } as any
-      if (url === '/inventory') return { data: currentProducts } as any
+      if (url === '/orders/') return { data: sampleOrders }
+      if (url === '/inventory/') return { data: currentProducts }
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
 
     // Spy on Date.prototype.toLocaleString and formatOrderDate
     let toLocaleStringCalls = 0
-    Date.prototype.toLocaleString = function (...args: any[]) {
+    Date.prototype.toLocaleString = function (
+      ...args: Parameters<typeof originalToLocaleString>
+    ) {
       toLocaleStringCalls++
-      return originalToLocaleString.apply(this, args as any)
+      return originalToLocaleString.apply(this, args)
     }
 
-    const originalFormatOrderDate = dateFormatModule.formatOrderDate
-    let formatOrderDateCalls = 0
-    ;(dateFormatModule as any).formatOrderDate = function (createdAt: string) {
-      formatOrderDateCalls++
-      return originalFormatOrderDate(createdAt)
-    }
+    formatOrderDateSpy.mockClear()
 
     const originalArrayFind = Array.prototype.find
     let productFindCalls = 0
-    Array.prototype.find = function (...args: any[]) {
+    Array.prototype.find = function (
+      this: unknown[],
+      ...args: Parameters<typeof originalArrayFind>
+    ) {
       if (
         this.length > 0 &&
         this[0] &&
@@ -169,8 +191,8 @@ describe('Orders page', () => {
       ) {
         productFindCalls++
       }
-      return originalArrayFind.apply(this, args as any)
-    }
+      return originalArrayFind.apply(this, args)
+    } as typeof Array.prototype.find
 
     let renderer!: TestRenderer.ReactTestRenderer
     try {
@@ -182,7 +204,7 @@ describe('Orders page', () => {
       // Zero calls to Date.prototype.toLocaleString
       assert.equal(toLocaleStringCalls, 0)
       // formatOrderDate ran once per order in sampleOrders (2 orders)
-      assert.equal(formatOrderDateCalls, 2)
+      assert.equal(formatOrderDateSpy.mock.calls.length, 2)
 
       // Check rendered table rows contain valid formatted date and 'Invalid Date'
       const rows = renderer.root.findAllByType('tr')
@@ -220,7 +242,7 @@ describe('Orders page', () => {
       // Cart items resolved via O(1) Map lookup without products.find and without reformatting dates
       assert.equal(productFindCalls, 0)
       assert.equal(toLocaleStringCalls, 0)
-      assert.equal(formatOrderDateCalls, 2)
+      assert.equal(formatOrderDateSpy.mock.calls.length, 2)
 
       const cartListItems = renderer.root
         .findByType('ul')
@@ -262,7 +284,7 @@ describe('Orders page', () => {
         'items',
       ])
       assert.equal(toLocaleStringCalls, 0)
-      assert.equal(formatOrderDateCalls, 2)
+      assert.equal(formatOrderDateSpy.mock.calls.length, 2)
 
       // Close modal
       await act(async () => {
@@ -270,7 +292,6 @@ describe('Orders page', () => {
       })
       assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
     } finally {
-      ;(dateFormatModule as any).formatOrderDate = originalFormatOrderDate
       Array.prototype.find = originalArrayFind
       renderer?.unmount()
     }
@@ -282,10 +303,10 @@ describe('Dashboard page', () => {
   const originalToLocaleString = Date.prototype.toLocaleString
 
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt())
-    ;(globalThis as any).localStorage = storage
+    testGlobal.localStorage = storage
   })
 
   afterEach(() => {
@@ -302,13 +323,17 @@ describe('Dashboard page', () => {
 
     api.get = (async (url: string) => {
       assert.equal(url, '/dashboard/summary')
-      return { data: { totalSales: 48.5, recentOrders } } as any
-    }) as any
+      return {
+        data: { totalSales: 48.5, recentOrders } satisfies DashboardSummary,
+      }
+    }) as unknown as typeof api.get
 
     let toLocaleStringCalls = 0
-    Date.prototype.toLocaleString = function (...args: any[]) {
+    Date.prototype.toLocaleString = function (
+      ...args: Parameters<typeof originalToLocaleString>
+    ) {
       toLocaleStringCalls++
-      return originalToLocaleString.apply(this, args as any)
+      return originalToLocaleString.apply(this, args)
     }
 
     let renderer!: TestRenderer.ReactTestRenderer
@@ -339,7 +364,9 @@ describe('Dashboard page', () => {
   })
 
   it('renders an empty list safely when summary.recentOrders is missing from API payload', async () => {
-    api.get = (async () => ({ data: { totalSales: 15 } }) as any) as any
+    api.get = (async () => ({
+      data: { totalSales: 15 } satisfies DashboardSummary,
+    })) as unknown as typeof api.get
 
     let renderer!: TestRenderer.ReactTestRenderer
     try {

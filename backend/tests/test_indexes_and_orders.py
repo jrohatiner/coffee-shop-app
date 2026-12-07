@@ -21,6 +21,7 @@ from sqlalchemy import (  # noqa: E402
     create_engine,
     event,
     inspect,
+    select,
     text,
 )
 from sqlalchemy.dialects import postgresql, sqlite  # noqa: E402
@@ -97,12 +98,27 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     engine, _, _ = db_env
     inspector = inspect(engine)
 
-    order_index_cols = {
-        tuple(idx["column_names"]) for idx in inspector.get_indexes("orders")
+    order_indexes = inspector.get_indexes("orders")
+    order_index_cols = {tuple(idx["column_names"]) for idx in order_indexes}
+    order_index_by_name = {
+        idx["name"]: tuple(idx["column_names"]) for idx in order_indexes
     }
     assert ("user_id",) in order_index_cols
     assert ("created_at",) in order_index_cols
     assert ("status", "created_at") in order_index_cols
+    assert ("user_id", "created_at", "id") in order_index_cols
+    assert ("user_id", "status", "created_at", "id") in order_index_cols
+    assert order_index_by_name["ix_orders_user_id_created_at_id"] == (
+        "user_id",
+        "created_at",
+        "id",
+    )
+    assert order_index_by_name["ix_orders_user_id_status_created_at_id"] == (
+        "user_id",
+        "status",
+        "created_at",
+        "id",
+    )
 
     order_item_index_cols = {
         tuple(idx["column_names"]) for idx in inspector.get_indexes("order_items")
@@ -205,9 +221,11 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         for idx in inspect(legacy_engine).get_indexes("orders")
     }
     assert ("status", "created_at") not in before_orders
+    assert ("user_id", "created_at", "id") not in before_orders
+    assert ("user_id", "status", "created_at", "id") not in before_orders
 
     # Startup ensure_indexes creates all missing indexes on 1 connection checkout
-    # and is idempotent on repeat runs (1 checkout, 19 reflection queries, 0 DDL)
+    # and is idempotent on repeat runs (1 checkout, 21 reflection queries, 0 DDL)
     backfill_checkouts = []
     backfill_statements = []
 
@@ -227,14 +245,14 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
             for stmt in backfill_statements
             if stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
         ]
-        assert len(created_ddl) == 13
+        assert len(created_ddl) == 15
 
         backfill_checkouts.clear()
         backfill_statements.clear()
 
         ensure_indexes(bind_engine=legacy_engine)
         assert len(backfill_checkouts) == 1
-        assert len(backfill_statements) == 19
+        assert len(backfill_statements) == 21
         assert not any(
             stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             for stmt in backfill_statements
@@ -248,6 +266,8 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         ("user_id",),
         ("created_at",),
         ("status", "created_at"),
+        ("user_id", "created_at", "id"),
+        ("user_id", "status", "created_at", "id"),
     }
     assert {tuple(i["column_names"]) for i in inspector.get_indexes("order_items")} >= {
         ("order_id",),
@@ -290,10 +310,10 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
     def _record_statement(_conn, _cursor, statement, _params, _context, _executemany):
         statements.append(statement)
 
-    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 19 queries
+    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 21 queries
     ensure_indexes(bind_engine=warm_engine)
     assert len(checkouts) == 1
-    assert len(statements) == 19
+    assert len(statements) == 21
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
@@ -304,7 +324,7 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ensure_indexes(bind_engine=conn)
 
     assert len(checkouts) == 1
-    assert len(statements) == 24
+    assert len(statements) == 26
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     warm_engine.dispose()
@@ -520,6 +540,62 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(db_env):
             "users_fk_orders_by_user_id": (
                 db.query(models.Order.id).filter(models.Order.user_id == 1)
             ),
+            "staff_orders_unfiltered": (
+                select(
+                    models.Order.id,
+                    models.Order.status,
+                    models.Order.created_at,
+                )
+                .where(models.Order.user_id == 1)
+                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                .offset(0)
+                .limit(21)
+            ),
+            "staff_orders_by_date_range": (
+                select(
+                    models.Order.id,
+                    models.Order.status,
+                    models.Order.created_at,
+                )
+                .where(
+                    models.Order.user_id == 1,
+                    models.Order.created_at >= start_dt,
+                    models.Order.created_at < next_day_dt,
+                )
+                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                .offset(0)
+                .limit(21)
+            ),
+            "staff_orders_by_status": (
+                select(
+                    models.Order.id,
+                    models.Order.status,
+                    models.Order.created_at,
+                )
+                .where(
+                    models.Order.user_id == 1,
+                    models.Order.status == "pending",
+                )
+                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                .offset(0)
+                .limit(21)
+            ),
+            "staff_orders_by_status_and_date_range": (
+                select(
+                    models.Order.id,
+                    models.Order.status,
+                    models.Order.created_at,
+                )
+                .where(
+                    models.Order.user_id == 1,
+                    models.Order.status == "pending",
+                    models.Order.created_at >= start_dt,
+                    models.Order.created_at < next_day_dt,
+                )
+                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                .offset(0)
+                .limit(21)
+            ),
         }
 
         expected_index = {
@@ -531,11 +607,22 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(db_env):
             "inventory_order_items_by_product_id": "ix_order_items_product_id",
             "reports_by_type": "ix_sales_reports_report_type_created_at",
             "users_fk_orders_by_user_id": "ix_orders_user_id",
+            "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
+            "staff_orders_by_date_range": "ix_orders_user_id_created_at_id",
+            "staff_orders_by_status": "ix_orders_user_id_status_created_at_id",
+            "staff_orders_by_status_and_date_range": (
+                "ix_orders_user_id_status_created_at_id"
+            ),
+        }
+        covering_required = {
+            "staff_orders_by_status",
+            "staff_orders_by_status_and_date_range",
         }
 
         with engine.connect() as conn:
             for name, orm_query in queries.items():
-                compiled = orm_query.statement.compile(
+                stmt = getattr(orm_query, "statement", orm_query)
+                compiled = stmt.compile(
                     dialect=sqlite.dialect(),
                     compile_kwargs={"literal_binds": True},
                 )
@@ -546,6 +633,10 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(db_env):
                 assert "USING INDEX" in details or "USING COVERING INDEX" in details, (
                     f"{name} did not use an index: {details}"
                 )
+                if name in covering_required:
+                    assert "USING COVERING INDEX" in details, (
+                        f"{name} did not use a covering index: {details}"
+                    )
                 assert expected_index[name] in details, (
                     f"{name} expected {expected_index[name]}, got: {details}"
                 )
@@ -554,6 +645,110 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(db_env):
                 )
     finally:
         db.close()
+
+
+def test_staff_orders_tie_break_ordering_and_partial_index_upgrade(db_env, tmp_path):
+    _, SessionLocal, client = db_env
+    db = SessionLocal()
+    try:
+        staff = models.User(
+            username="tie_staff",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=False,
+        )
+        other = models.User(
+            username="other_staff",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=False,
+        )
+        mgr = models.User(
+            username="tie_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        db.add_all([staff, other, mgr])
+        db.commit()
+        for u in (staff, other, mgr):
+            db.refresh(u)
+
+        shared_ts = _naive_utc(2026, 11, 18, 14, 0, 0)
+        o1 = models.Order(user_id=staff.id, status="pending", created_at=shared_ts)
+        o2 = models.Order(user_id=staff.id, status="pending", created_at=shared_ts)
+        o3 = models.Order(user_id=staff.id, status="completed", created_at=shared_ts)
+        o_other = models.Order(user_id=other.id, status="pending", created_at=shared_ts)
+        o_null = models.Order(user_id=None, status="pending", created_at=shared_ts)
+        db.add_all([o1, o2, o3, o_other, o_null])
+        db.commit()
+        for o in (o1, o2, o3, o_other, o_null):
+            db.refresh(o)
+        o1_id, o2_id, o3_id, o_other_id, o_null_id = (
+            o1.id,
+            o2.id,
+            o3.id,
+            o_other.id,
+            o_null.id,
+        )
+    finally:
+        db.close()
+
+    staff_headers = _auth_headers("tie_staff")
+    mgr_headers = _auth_headers("tie_mgr")
+
+    # Unfiltered staff list orders identical timestamps by id DESC and sets X-Has-More
+    resp_unfiltered = client.get("/orders/?limit=2&offset=0", headers=staff_headers)
+    assert resp_unfiltered.status_code == 200
+    assert resp_unfiltered.headers.get("X-Has-More") == "true"
+    assert [o["id"] for o in resp_unfiltered.json()] == [o3_id, o2_id]
+
+    resp_page2 = client.get("/orders/?limit=2&offset=2", headers=staff_headers)
+    assert resp_page2.status_code == 200
+    assert resp_page2.headers.get("X-Has-More") == "false"
+    assert [o["id"] for o in resp_page2.json()] == [o1_id]
+
+    # Status-filtered and date-filtered staff queries preserve id DESC tie-breaking
+    for query in (
+        "status=pending&limit=10",
+        "status=pending&date_filter=2026-11-18&limit=10",
+    ):
+        resp_filtered = client.get(f"/orders/?{query}", headers=staff_headers)
+        assert resp_filtered.status_code == 200
+        assert resp_filtered.headers.get("X-Has-More") == "false"
+        assert [o["id"] for o in resp_filtered.json()] == [o2_id, o1_id]
+
+    # Manager query still includes null user_id and other staff orders
+    resp_mgr = client.get("/orders/?status=pending", headers=mgr_headers)
+    assert resp_mgr.status_code == 200
+    assert [o["id"] for o in resp_mgr.json()] == [o_null_id, o_other_id, o2_id, o1_id]
+
+    # Partial upgrade: dropping only the two staff composite indexes backfills 2 DDL
+    upgrade_db = tmp_path / "partial_upgrade.db"
+    upgrade_engine = create_engine(
+        f"sqlite:///{upgrade_db}",
+        connect_args={"check_same_thread": False},
+    )
+    try:
+        with upgrade_engine.begin() as conn:
+            Base.metadata.create_all(bind=conn)
+            conn.execute(text("DROP INDEX ix_orders_user_id_created_at_id"))
+            conn.execute(text("DROP INDEX ix_orders_user_id_status_created_at_id"))
+
+        ddl_stmts = []
+        event.listen(
+            upgrade_engine,
+            "before_cursor_execute",
+            lambda _c, _cur, stmt, *_a: ddl_stmts.append(stmt),
+        )
+        ensure_indexes(bind_engine=upgrade_engine)
+        created = [
+            stmt
+            for stmt in ddl_stmts
+            if stmt.lstrip().upper().startswith("CREATE INDEX")
+        ]
+        assert len(created) == 2
+        assert any("ix_orders_user_id_created_at_id" in s for s in created)
+        assert any("ix_orders_user_id_status_created_at_id" in s for s in created)
+    finally:
+        upgrade_engine.dispose()
 
 
 def test_all_routers_preserve_contracts_and_foreign_keys(db_env):

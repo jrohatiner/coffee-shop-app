@@ -116,6 +116,8 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
         if inspect.iscoroutinefunction(route.endpoint)
     }
     assert async_route_names == {
+        "login",
+        "create_user",
         "create_order",
         "cancel_order",
         "create_inventory_item",
@@ -317,6 +319,40 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                 )
             ]
 
+            # 6. POST /auth/token (login)
+            sql_threads.clear()
+            emit_pool_snapshots.clear()
+            resp = await client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert resp.status_code == 200
+            assert len(sql_threads) > 0
+            assert [
+                stmt for thread_name, stmt in sql_threads if thread_name == "MainThread"
+            ] == []
+            assert test_engine.pool.checkedout() == 0
+
+            # 7. POST /users/ (create_user)
+            sql_threads.clear()
+            emit_pool_snapshots.clear()
+            resp = await client.post(
+                "/users/",
+                json={
+                    "username": "async_barista",
+                    "password": "barista_password_123",
+                    "is_manager": False,
+                },
+                headers=headers,
+            )
+            assert resp.status_code == 200
+            assert resp.json()["username"] == "async_barista"
+            assert len(sql_threads) > 0
+            assert [
+                stmt for thread_name, stmt in sql_threads if thread_name == "MainThread"
+            ] == []
+            assert test_engine.pool.checkedout() == 0
+
     try:
         _run_async(_exercise_all_five_routes())
     finally:
@@ -465,6 +501,7 @@ def test_event_loop_stays_responsive_during_concurrent_orders_with_query_latency
 
             order_resps = await asyncio.gather(*order_tasks)
             assert all(r.status_code == 200 for r in order_resps)
+            await flush_broadcast_queue()
 
     try:
         _run_async(_run())

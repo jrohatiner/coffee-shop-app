@@ -1,9 +1,6 @@
 import React from 'react'
-import { createRequire } from 'node:module'
-
-const requireModule = createRequire(__filename)
-const { createRoot } = requireModule('react-dom/client')
-const { act } = requireModule('react-dom/test-utils')
+import { createRoot } from 'react-dom/client'
+import { act } from 'react-dom/test-utils'
 
 export type EventInitDict = {
   bubbles?: boolean
@@ -208,8 +205,8 @@ export class TestNode {
     event.srcElement = this
     event.view = this.ownerDocument.defaultView
 
-    const path: TestNode[] = []
-    let cur: TestNode | null = this
+    const path: TestNode[] = [this]
+    let cur: TestNode | null = this.parentNode
     while (cur) {
       path.push(cur)
       cur = cur.parentNode
@@ -495,7 +492,10 @@ export class TestElement extends TestNode {
   }
 
   closest(selector: string): TestElement | null {
-    let cur: TestNode | null = this
+    if (this.matches(selector)) {
+      return this
+    }
+    let cur: TestNode | null = this.parentNode
     while (cur) {
       if (cur.nodeType === 1 && (cur as TestElement).matches(selector)) {
         return cur as TestElement
@@ -650,7 +650,7 @@ export const render = (ui: React.ReactElement) => {
   const doc = installDomGlobals()
   const container = doc.createElement('div')
   doc.body.appendChild(container)
-  const root = createRoot(container)
+  const root = createRoot(container as unknown as Element)
 
   act(() => {
     root.render(ui)

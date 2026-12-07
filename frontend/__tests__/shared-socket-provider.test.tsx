@@ -1,0 +1,662 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import React from 'react'
+import { renderToString } from 'react-dom/server'
+import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import type { Router } from 'next/router'
+import api, { SOCKET_ID_HEADER } from '../lib/api'
+import { clearAuthToken, setAuthToken } from '../hooks/useAuth'
+import { getActiveSocketId, SocketProvider } from '../hooks/useSocket'
+import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
+
+const requireModule = createRequire(__filename)
+requireModule.extensions['.css'] = () => {}
+
+type FakeRouter = {
+  pathname: string
+  asPath: string
+  query: Record<string, string>
+  push: (url: string) => Promise<boolean>
+}
+
+type SocketCallback = (...args: unknown[]) => void
+
+interface FakeSocket {
+  id: string | undefined
+  connected: boolean
+  disconnectCount: number
+  listeners: Record<string, SocketCallback[]>
+  on: (event: string, cb: SocketCallback) => void
+  off?: (event: string, cb: SocketCallback) => void
+  disconnect: () => void
+  emitServerEvent: (event: string, payload?: unknown) => void
+  listenerCount: (event: string) => number
+}
+
+const routerModule = requireModule('next/router') as {
+  useRouter: () => FakeRouter
+}
+const socketIoModule = requireModule('socket.io-client') as {
+  io: (origin: unknown, options: Record<string, unknown>) => FakeSocket
+}
+
+import App, { PageWithTitle } from '../pages/_app'
+import Dashboard from '../pages/dashboard'
+import Inventory from '../pages/inventory'
+import Login from '../pages/login'
+import Orders from '../pages/orders'
+
+function makeJwt(
+  sub = 'manager@coffee.test',
+  expOffsetSeconds = 3600,
+  isManager = true,
+  userId = 1
+): string {
+  const header = Buffer.from(
+    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
+  ).toString('base64url')
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub,
+      user_id: userId,
+      is_manager: isManager,
+      exp: Math.floor(Date.now() / 1000) + expOffsetSeconds,
+    })
+  ).toString('base64url')
+  return `${header}.${payload}.sig`
+}
+
+function createMemoryStorage() {
+  const store = new Map<string, string>()
+  return {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, val: string) => {
+      store.set(key, String(val))
+    },
+    removeItem: (key: string) => {
+      store.delete(key)
+    },
+    clear: () => {
+      store.clear()
+    },
+  }
+}
+
+function getText(node: ReactTestInstance): string {
+  return node.children
+    .map((child) => (typeof child === 'string' ? child : getText(child)))
+    .join('')
+}
+
+function readHeader(headers: unknown, name: string): string | undefined {
+  if (!headers || typeof headers !== 'object') return undefined
+  const withGetter = headers as { get?: (key: string) => unknown }
+  if (typeof withGetter.get === 'function') {
+    const val = withGetter.get(name)
+    if (typeof val === 'string') return val
+  }
+  const record = headers as Record<string, unknown>
+  const direct = record[name] ?? record[name.toLowerCase()]
+  return typeof direct === 'string' ? direct : undefined
+}
+
+async function flushPromises() {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve()
+  }
+}
+
+describe('Shared authenticated SocketProvider across route transitions', () => {
+  let prevUseRouter: typeof routerModule.useRouter
+  let prevIo: typeof socketIoModule.io
+  let prevAdapter: typeof api.defaults.adapter
+  let prevWindow: unknown
+  let prevSelf: unknown
+  let prevLocalStorage: unknown
+  let hasPrevWindow = false
+  let hasPrevSelf = false
+  let hasPrevLocalStorage = false
+
+  let currentRouter: FakeRouter
+  let pushedRoutes: string[]
+  let storage: ReturnType<typeof createMemoryStorage>
+  let storageListeners: Set<
+    (event: { key?: string; newValue?: string | null }) => void
+  >
+  let ioCalls: Array<{ origin: unknown; options: Record<string, unknown> }>
+  let createdSockets: FakeSocket[]
+  let includeOffMethod: boolean
+  let capturedSocketHeaders: Array<{ url: string; socketId?: string }>
+
+  beforeEach(() => {
+    const globals = globalThis as Record<string, unknown>
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+
+    prevUseRouter = routerModule.useRouter
+    prevIo = socketIoModule.io
+    prevAdapter = api.defaults.adapter
+
+    hasPrevWindow = 'window' in globals
+    prevWindow = globals.window
+    hasPrevSelf = 'self' in globals
+    prevSelf = globals.self
+    hasPrevLocalStorage = 'localStorage' in globals
+    prevLocalStorage = globals.localStorage
+
+    storage = createMemoryStorage()
+    storageListeners = new Set()
+    const mockWin = {
+      localStorage: storage,
+      setTimeout,
+      clearTimeout,
+      addEventListener: (
+        type: string,
+        cb: (event: { key?: string; newValue?: string | null }) => void
+      ) => {
+        if (type === 'storage') storageListeners.add(cb)
+      },
+      removeEventListener: (
+        type: string,
+        cb: (event: { key?: string; newValue?: string | null }) => void
+      ) => {
+        if (type === 'storage') storageListeners.delete(cb)
+      },
+    }
+    globals.localStorage = storage
+    globals.window = mockWin
+    globals.self = mockWin
+
+    pushedRoutes = []
+    currentRouter = {
+      pathname: '/orders',
+      asPath: '/orders',
+      query: {},
+      push: (url: string) => {
+        pushedRoutes.push(url)
+        currentRouter = {
+          ...currentRouter,
+          pathname: url,
+          asPath: url,
+        }
+        return Promise.resolve(true)
+      },
+    }
+    routerModule.useRouter = () => currentRouter
+
+    ioCalls = []
+    createdSockets = []
+    includeOffMethod = true
+
+    socketIoModule.io = (
+      origin: unknown,
+      options: Record<string, unknown>
+    ): FakeSocket => {
+      ioCalls.push({ origin, options })
+      const socketIndex = createdSockets.length + 1
+      const listeners: Record<string, SocketCallback[]> = {}
+      const sock: FakeSocket = {
+        id: `sid-shared-${socketIndex}`,
+        connected: true,
+        disconnectCount: 0,
+        listeners,
+        on(event: string, cb: SocketCallback) {
+          listeners[event] = listeners[event] || []
+          listeners[event].push(cb)
+        },
+        ...(includeOffMethod
+          ? {
+              off(event: string, cb: SocketCallback) {
+                const list = listeners[event]
+                if (!list) return
+                listeners[event] = list.filter((fn) => fn !== cb)
+              },
+            }
+          : {}),
+        disconnect() {
+          sock.disconnectCount += 1
+          sock.connected = false
+          sock.id = undefined
+        },
+        emitServerEvent(event: string, payload?: unknown) {
+          for (const cb of [...(listeners[event] || [])]) {
+            cb(payload)
+          }
+        },
+        listenerCount(event: string) {
+          return (listeners[event] || []).length
+        },
+      }
+      createdSockets.push(sock)
+      return sock
+    }
+
+    capturedSocketHeaders = []
+    api.defaults.adapter = async (config) => {
+      const cleanPath = (config.url ?? '').replace(/\?.*$/, '')
+      capturedSocketHeaders.push({
+        url: cleanPath,
+        socketId: readHeader(config.headers, SOCKET_ID_HEADER),
+      })
+
+      if (cleanPath.endsWith('/dashboard/summary')) {
+        return {
+          data: { totalSales: 120.5, recentOrders: [] },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      if (cleanPath.endsWith('/orders')) {
+        return {
+          data: [
+            {
+              id: 101,
+              status: 'pending',
+              created_at: '2026-12-07T10:00:00Z',
+            },
+          ],
+          status: 200,
+          statusText: 'OK',
+          headers: { 'x-has-more': 'false' },
+          config,
+        }
+      }
+      if (cleanPath.endsWith('/inventory')) {
+        return {
+          data: [{ id: 1, name: 'Espresso', price: 3.5, stock: 20 }],
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      if (cleanPath.endsWith('/auth/token')) {
+        return {
+          data: {
+            access_token: makeJwt('relogin@coffee.test', 3600, false, 9),
+            token_type: 'bearer',
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      return {
+        data: [],
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+
+    clearToasts()
+    clearAuthToken()
+  })
+
+  afterEach(() => {
+    clearToasts()
+    clearAuthToken()
+    routerModule.useRouter = prevUseRouter
+    socketIoModule.io = prevIo
+    api.defaults.adapter = prevAdapter
+
+    const globals = globalThis as Record<string, unknown>
+    if (hasPrevWindow) {
+      globals.window = prevWindow
+    } else {
+      delete globals.window
+    }
+    if (hasPrevSelf) {
+      globals.self = prevSelf
+    } else {
+      delete globals.self
+    }
+    if (hasPrevLocalStorage) {
+      globals.localStorage = prevLocalStorage
+    } else {
+      delete globals.localStorage
+    }
+  })
+
+  it('keeps 1 WebSocket-first session across 6 route steps, cleans up page listeners, and fires each toast once', async () => {
+    storage.setItem('token', makeJwt('manager@coffee.test', 3600, true, 1))
+
+    const routeSteps: Array<{ path: string; Comp: PageWithTitle }> = [
+      { path: '/orders', Comp: Orders },
+      { path: '/inventory', Comp: Inventory },
+      { path: '/orders', Comp: Orders },
+      { path: '/dashboard', Comp: Dashboard },
+      { path: '/orders', Comp: Orders },
+      { path: '/inventory', Comp: Inventory },
+    ]
+
+    currentRouter = {
+      ...currentRouter,
+      pathname: routeSteps[0].path,
+      asPath: routeSteps[0].path,
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <App
+          Component={routeSteps[0].Comp}
+          pageProps={{}}
+          router={currentRouter as unknown as Router}
+        />
+      )
+      await flushPromises()
+    })
+
+    assert.equal(ioCalls.length, 1)
+    assert.deepEqual(ioCalls[0].options, {
+      path: '/ws/socket.io',
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+    })
+    const sharedSocket = createdSockets[0]
+    assert.equal(sharedSocket.disconnectCount, 0)
+    assert.equal(getActiveSocketId(), 'sid-shared-1')
+    assert.equal(sharedSocket.listenerCount('new_order'), 1)
+    assert.equal(sharedSocket.listenerCount('order_cancelled'), 1)
+    assert.equal(sharedSocket.listenerCount('stock_update'), 1)
+
+    for (let idx = 1; idx < routeSteps.length; idx += 1) {
+      const step = routeSteps[idx]
+      currentRouter = {
+        ...currentRouter,
+        pathname: step.path,
+        asPath: step.path,
+      }
+      await act(async () => {
+        renderer.update(
+          <App
+            Component={step.Comp}
+            pageProps={{}}
+            router={currentRouter as unknown as Router}
+          />
+        )
+        await flushPromises()
+      })
+
+      assert.equal(
+        ioCalls.length,
+        1,
+        `Expected 1 shared socket session at step ${idx + 1} (${step.path})`
+      )
+      assert.equal(
+        sharedSocket.disconnectCount,
+        0,
+        `Expected 0 disconnects at step ${idx + 1} (${step.path})`
+      )
+      assert.equal(getActiveSocketId(), 'sid-shared-1')
+
+      if (step.path === '/orders') {
+        assert.equal(sharedSocket.listenerCount('new_order'), 1)
+        assert.equal(sharedSocket.listenerCount('order_cancelled'), 1)
+        assert.equal(sharedSocket.listenerCount('stock_update'), 1)
+
+        clearToasts()
+        await act(async () => {
+          sharedSocket.emitServerEvent('new_order', {
+            id: 500 + idx,
+            status: 'pending',
+            created_at: '2026-12-07T12:00:00Z',
+          })
+          sharedSocket.emitServerEvent('order_cancelled', {
+            id: 101,
+            order_id: 101,
+            status: 'cancelled',
+            created_at: '2026-12-07T10:00:00Z',
+          })
+          await flushPromises()
+        })
+
+        const titles = getToastsSnapshot().map((t) => t.title)
+        assert.equal(
+          titles.filter((t) => t === 'New Order').length,
+          1,
+          'Expected exactly 1 New Order toast after remounting Orders'
+        )
+        assert.equal(
+          titles.filter((t) => t === 'Order cancelled').length,
+          1,
+          'Expected exactly 1 Order cancelled toast after remounting Orders'
+        )
+      } else if (step.path === '/inventory') {
+        assert.equal(sharedSocket.listenerCount('new_order'), 0)
+        assert.equal(sharedSocket.listenerCount('order_cancelled'), 0)
+        assert.equal(sharedSocket.listenerCount('stock_update'), 1)
+
+        clearToasts()
+        await act(async () => {
+          sharedSocket.emitServerEvent('stock_update', {
+            updated: [{ id: 1, name: 'Espresso', price: 3.5, stock: 15 }],
+            deleted_ids: [],
+          })
+          await flushPromises()
+        })
+
+        const titles = getToastsSnapshot().map((t) => t.title)
+        assert.equal(
+          titles.filter((t) => t === 'Inventory Changed').length,
+          1,
+          'Expected exactly 1 Inventory Changed toast after remounting Inventory'
+        )
+      } else if (step.path === '/dashboard') {
+        assert.equal(sharedSocket.listenerCount('new_order'), 0)
+        assert.equal(sharedSocket.listenerCount('order_cancelled'), 0)
+        assert.equal(sharedSocket.listenerCount('stock_update'), 0)
+      }
+    }
+
+    // Subsequent REST calls continue carrying the shared X-Socket-Id header
+    capturedSocketHeaders.length = 0
+    await act(async () => {
+      await api.get('/inventory')
+    })
+    assert.equal(capturedSocketHeaders[0]?.socketId, 'sid-shared-1')
+
+    await act(async () => {
+      renderer.unmount()
+    })
+    assert.equal(sharedSocket.disconnectCount, 1)
+    assert.equal(getActiveSocketId(), null)
+  })
+
+  it('opens zero connections during SSR and initial hydration pass, disconnects immediately on Logout, cross-tab storage clear, and token expiry, and reconnects cleanly on next login', async () => {
+    const globals = globalThis as Record<string, unknown>
+
+    // 1. Server-side render opens 0 connections
+    const savedWindow = globals.window
+    const savedStorage = globals.localStorage
+    delete globals.window
+    delete globals.localStorage
+    const ssrHtml = renderToString(
+      <App
+        Component={Orders}
+        pageProps={{}}
+        router={currentRouter as unknown as Router}
+      />
+    )
+    assert.ok(ssrHtml.includes('<main id="main-content"'))
+    assert.ok(!ssrHtml.includes('<nav'))
+    assert.ok(!ssrHtml.includes('orders-heading'))
+    assert.equal(ioCalls.length, 0)
+    globals.window = savedWindow
+    globals.localStorage = savedStorage
+
+    // 2. Initial client hydration pass before passive effects opens 0 connections
+    storage.setItem('token', makeJwt('staff@coffee.test', 3600, false, 2))
+    currentRouter = {
+      ...currentRouter,
+      pathname: '/orders',
+      asPath: '/orders',
+    }
+    const renderer = TestRenderer.create(
+      <App
+        Component={Orders}
+        pageProps={{}}
+        router={currentRouter as unknown as Router}
+      />
+    )
+    assert.equal(ioCalls.length, 0)
+
+    await act(async () => {
+      await flushPromises()
+    })
+    assert.equal(ioCalls.length, 1)
+    const firstSocket = createdSockets[0]
+    assert.equal(firstSocket.connected, true)
+    assert.equal(getActiveSocketId(), 'sid-shared-1')
+
+    // 3. Clicking Logout in Navbar disconnects immediately and opens 0 sockets on /login
+    const logoutBtn = renderer.root
+      .findAllByType('button')
+      .find((b) => getText(b).trim() === 'Logout')
+    assert.ok(logoutBtn, 'Expected Logout button in Navbar')
+
+    await act(async () => {
+      logoutBtn.props.onClick()
+      await flushPromises()
+    })
+
+    assert.equal(firstSocket.disconnectCount, 1)
+    assert.equal(firstSocket.connected, false)
+    assert.equal(firstSocket.listenerCount('new_order'), 0)
+    assert.equal(getActiveSocketId(), null)
+    assert.ok(pushedRoutes.includes('/login'))
+
+    await act(async () => {
+      renderer.update(
+        <App
+          Component={Login}
+          pageProps={{}}
+          router={currentRouter as unknown as Router}
+        />
+      )
+      await flushPromises()
+    })
+    assert.equal(
+      ioCalls.length,
+      1,
+      'Expected 0 new socket connections on /login'
+    )
+
+    // 4. Signing back in on /login keeps /login socket-free until navigating to /orders, then opens a fresh session
+    const loginForm = renderer.root.findByType('form')
+    await act(async () => {
+      await loginForm.props.onSubmit({ preventDefault: () => {} })
+      await flushPromises()
+    })
+    assert.equal(currentRouter.pathname, '/orders')
+
+    await act(async () => {
+      renderer.update(
+        <App
+          Component={Orders}
+          pageProps={{}}
+          router={currentRouter as unknown as Router}
+        />
+      )
+      await flushPromises()
+    })
+    assert.equal(ioCalls.length, 2)
+    const secondSocket = createdSockets[1]
+    assert.equal(secondSocket.connected, true)
+    assert.equal(getActiveSocketId(), 'sid-shared-2')
+
+    // 5. Cross-tab storage sign-out disconnects immediately
+    storage.removeItem('token')
+    await act(async () => {
+      storageListeners.forEach((fn) => fn({ key: 'token', newValue: null }))
+      await flushPromises()
+    })
+    assert.equal(secondSocket.disconnectCount, 1)
+    assert.equal(secondSocket.connected, false)
+    assert.equal(getActiveSocketId(), null)
+
+    // 6. Holding a short-lived token disconnects immediately when token expires
+    const shortExpSeconds = Math.ceil(Date.now() / 1000) + 1
+    const header = Buffer.from(
+      JSON.stringify({ alg: 'HS256', typ: 'JWT' })
+    ).toString('base64url')
+    const payload = Buffer.from(
+      JSON.stringify({
+        sub: 'expiring@coffee.test',
+        user_id: 3,
+        is_manager: false,
+        exp: shortExpSeconds,
+      })
+    ).toString('base64url')
+    const expiringToken = `${header}.${payload}.sig`
+
+    currentRouter = {
+      ...currentRouter,
+      pathname: '/orders',
+      asPath: '/orders',
+    }
+    await act(async () => {
+      setAuthToken(expiringToken)
+      renderer.update(
+        <App
+          Component={Orders}
+          pageProps={{}}
+          router={currentRouter as unknown as Router}
+        />
+      )
+      await flushPromises()
+    })
+    assert.equal(ioCalls.length, 3)
+    const thirdSocket = createdSockets[2]
+    assert.equal(thirdSocket.connected, true)
+
+    const waitMs = Math.max(20, shortExpSeconds * 1000 - Date.now() + 40)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, waitMs))
+      await flushPromises()
+    })
+    assert.equal(thirdSocket.disconnectCount, 1)
+    assert.equal(thirdSocket.connected, false)
+    assert.equal(getActiveSocketId(), null)
+
+    await act(async () => {
+      renderer.unmount()
+    })
+  })
+
+  it('guards listener cleanup when socket test doubles omit an off method', async () => {
+    includeOffMethod = false
+    storage.setItem('token', makeJwt('barista@coffee.test', 3600, false, 5))
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <SocketProvider>
+          <Orders />
+        </SocketProvider>
+      )
+      await flushPromises()
+    })
+
+    await act(async () => {
+      renderer.update(
+        <SocketProvider>
+          <Inventory />
+        </SocketProvider>
+      )
+      await flushPromises()
+    })
+
+    await act(async () => {
+      renderer.unmount()
+    })
+
+    assert.equal(createdSockets.length, 1)
+    assert.equal(createdSockets[0].disconnectCount, 1)
+  })
+})

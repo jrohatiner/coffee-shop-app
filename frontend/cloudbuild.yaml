@@ -1,5 +1,43 @@
 steps:
-  - name: 'node:22'
+  - id: 'validate-substitutions'
+    name: 'node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb'
+    entrypoint: 'bash'
+    args:
+      - '-ceu'
+      - |
+        fail() { echo "ERROR: $$1" >&2; exit 1; }
+        check_val() {
+          local name="$$1" val="$$2" lower
+          lower="$$(printf '%s' "$$val" | tr '[:upper:]' '[:lower:]')"
+          if [[ -z "$${val//[[:space:]]/}" ]]; then
+            fail "$${name} must not be empty."
+          fi
+          if [[ "$$lower" == *your_* || "$$lower" == *your-* || "$$lower" == *replace* || "$$lower" == *changeme* || "$$lower" == *placeholder* || "$$val" == *"<"* || "$$val" == *">"* ]]; then
+            fail "$${name} contains an unconfigured placeholder value: '$${val}'."
+          fi
+        }
+        check_val "_BUILD_SERVICE_ACCOUNT" "$$1"
+        check_val "_ARTIFACT_BUCKET" "$$2"
+        check_val "_NEXT_PUBLIC_API_URL" "$$3"
+        if [[ ! "$$1" =~ ^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$$ ]]; then
+          fail "_BUILD_SERVICE_ACCOUNT must be a valid IAM service account email, got '$$1'."
+        fi
+        if [[ "$$2" == gs://* || ! "$$2" =~ ^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$$ ]]; then
+          fail "_ARTIFACT_BUCKET must be a valid GCS bucket name without gs:// prefix, got '$$2'."
+        fi
+        if [[ -n "$${4//[[:space:]]/}" ]]; then
+          check_val "_NEXT_PUBLIC_SOCKET_URL" "$$4"
+        fi
+        if printf '%s\n%s\n' "$$3" "$$4" | grep -Fq 'http://localhost:8000'; then
+          fail "Frontend URLs must not reference http://localhost:8000."
+        fi
+      - '_'
+      - '${_BUILD_SERVICE_ACCOUNT}'
+      - '${_ARTIFACT_BUCKET}'
+      - '${_NEXT_PUBLIC_API_URL}'
+      - '${_NEXT_PUBLIC_SOCKET_URL}'
+  - id: 'build-static-export'
+    name: 'node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb'
     dir: 'frontend'
     entrypoint: 'bash'
     env:
@@ -9,17 +47,35 @@ steps:
       - '-c'
       - |
         set -euo pipefail
-        if [ -z "$${NEXT_PUBLIC_API_URL:-}" ]; then
-          echo "Error: _NEXT_PUBLIC_API_URL substitution must be set for release builds." >&2
-          exit 1
-        fi
-        if printf '%s\n%s\n' "$$NEXT_PUBLIC_API_URL" "$${NEXT_PUBLIC_SOCKET_URL:-}" | grep -Fq 'http://localhost:8000'; then
-          echo "Error: Frontend URLs must not reference http://localhost:8000." >&2
-          exit 1
-        fi
         npm ci --no-audit --no-fund
-        npx tsc --noEmit
+        npm run typecheck
+        npm run lint
+        npm run format:check
+        npm run test:unit
+        node --test __tests__/orderState.test.mjs
+        ./node_modules/.bin/tsc --noEmit
         npm run build
+        expected_pages=(
+          "index.html"
+          "login.html"
+          "dashboard.html"
+          "orders.html"
+          "inventory.html"
+          "reports.html"
+          "users.html"
+          "404.html"
+        )
+        for page in "$${expected_pages[@]}"; do
+          if [ ! -f "out/$$page" ]; then
+            echo "Error: Missing expected static page out/$$page" >&2
+            exit 1
+          fi
+        done
+        html_count="$$(find out -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')"
+        if [ "$$html_count" -ne 8 ]; then
+          echo "Error: Expected 8 HTML files in frontend/out, found $$html_count" >&2
+          exit 1
+        fi
         if grep -rnF 'http://localhost:8000' out/; then
           echo "Error: Found forbidden http://localhost:8000 reference in frontend/out" >&2
           exit 1
@@ -31,8 +87,31 @@ steps:
             | xargs -0 sha256sum > manifest.sha256
           sha256sum -c manifest.sha256
         )
-        npx --yes firebase-tools deploy --only hosting --project "$PROJECT_ID"
+  - id: 'deploy-firebase-hosting'
+    name: 'node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb'
+    dir: 'frontend'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -euo pipefail
+        (
+          cd out
+          sha256sum -c manifest.sha256
+        )
+        exec ./node_modules/.bin/firebase deploy --only hosting --project "$PROJECT_ID"
+artifacts:
+  objects:
+    location: 'gs://${_ARTIFACT_BUCKET}/frontend/$BUILD_ID/'
+    paths:
+      - 'frontend/out/manifest.sha256'
+serviceAccount: projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}
+options:
+  logging: CLOUD_LOGGING_ONLY
+  requestedVerifyOption: VERIFIED
 substitutions:
   _REGION: 'us-central1'
+  _BUILD_SERVICE_ACCOUNT: 'coffee-build@YOUR_PROJECT_ID.iam.gserviceaccount.com'
+  _ARTIFACT_BUCKET: 'YOUR_PROJECT_ID-frontend-artifacts'
   _NEXT_PUBLIC_API_URL: ''
   _NEXT_PUBLIC_SOCKET_URL: ''
