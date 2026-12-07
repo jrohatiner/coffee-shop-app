@@ -240,8 +240,8 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
     const inventoryReq = deferred<{ data: ProductOut[] }>()
 
     api.get = ((url: string) => {
-      if (url === '/orders') return ordersReq.promise
-      if (url === '/inventory') return inventoryReq.promise
+      if (url === '/orders/') return ordersReq.promise
+      if (url === '/inventory/') return inventoryReq.promise
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
 
@@ -291,7 +291,7 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
     const secondLoad = deferred<{ data: ProductOut[] }>()
 
     api.get = ((url: string) => {
-      assert.equal(url, '/inventory')
+      assert.equal(url, '/inventory/')
       callCount += 1
       if (callCount === 1) {
         return Promise.resolve({

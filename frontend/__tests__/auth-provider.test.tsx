@@ -187,19 +187,19 @@ describe('AuthProvider and cached token store', () => {
           data: { totalSales: 42, recentOrders: [] } satisfies DashboardSummary,
         }
       }
-      if (url === '/orders') {
+      if (url === '/orders/') {
         return {
           data: [] satisfies OrderOut[],
           headers: { 'x-has-more': 'false' },
         }
       }
-      if (url === '/inventory') {
+      if (url === '/inventory/') {
         return { data: [] satisfies ProductOut[] }
       }
       if (url.startsWith('/reports/')) {
         return { data: [] satisfies SalesReportOut[] }
       }
-      if (url === '/users') {
+      if (url === '/users/') {
         return { data: [] satisfies UserOut[] }
       }
       return { data: [] }
@@ -264,7 +264,7 @@ describe('AuthProvider and cached token store', () => {
       renderSnapshots[renderSnapshots.length - 1]?.sub,
       'barista@coffee.test'
     )
-    assert.deepEqual(apiGetCalls, ['/orders', '/inventory'])
+    assert.deepEqual(apiGetCalls, ['/orders/', '/inventory/'])
     assert.equal(socketConnections, 1)
 
     await act(async () => {

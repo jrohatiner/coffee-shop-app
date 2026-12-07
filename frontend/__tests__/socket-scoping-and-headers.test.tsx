@@ -176,7 +176,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
         auth: readHeader(config.headers, 'Authorization'),
       })
 
-      if (cleanPath.endsWith('/orders') && config.method === 'get') {
+      if (cleanPath.endsWith('/orders/') && config.method === 'get') {
         return {
           data: [],
           status: 200,
@@ -185,7 +185,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
           config,
         }
       }
-      if (cleanPath.endsWith('/inventory') && config.method === 'get') {
+      if (cleanPath.endsWith('/inventory/') && config.method === 'get') {
         return {
           data: [{ id: 1, name: 'Espresso', price: 3.5, stock: 10 }],
           status: 200,
@@ -194,7 +194,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
           config,
         }
       }
-      if (cleanPath.endsWith('/orders') && config.method === 'post') {
+      if (cleanPath.endsWith('/orders/') && config.method === 'post') {
         return {
           data: {
             id: 201,
@@ -260,7 +260,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
     })
 
     const postCall = capturedHeaders.find(
-      (c) => c.url?.endsWith('/orders') && c.method === 'post'
+      (c) => c.url?.endsWith('/orders/') && c.method === 'post'
     )
     assert.ok(postCall)
     assert.equal(postCall.socketId, 'sid-orders-live-1')
@@ -285,7 +285,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
 
     capturedHeaders.length = 0
     await act(async () => {
-      await api.get('/inventory')
+      await api.get('/inventory/')
     })
     assert.equal(capturedHeaders[0].socketId, undefined)
 

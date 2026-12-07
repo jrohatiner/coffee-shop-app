@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -6,7 +7,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect
 from sqlalchemy.engine import Connection, Engine
 
-from .auth import get_jwt_secret
+from .auth import (
+    get_jwt_secret,
+    shutdown_password_executor,
+    start_password_executor,
+)
 from .database import Base, engine
 from .routers import auth as auth_router
 from .routers import dashboard, inventory, orders, reports, users
@@ -61,11 +66,13 @@ with engine.begin() as conn:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     get_jwt_secret()
+    start_password_executor()
     await start_broadcast_worker()
     try:
         yield
     finally:
         await stop_broadcast_worker()
+        await asyncio.to_thread(shutdown_password_executor)
 
 
 app = FastAPI(

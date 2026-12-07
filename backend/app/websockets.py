@@ -6,7 +6,7 @@ from typing import Any
 from urllib.parse import parse_qs
 from weakref import WeakKeyDictionary
 
-from engineio import packet as eio_packet  # type: ignore[import-untyped]
+from engineio import packet as eio_packet
 from fastapi import FastAPI, Request
 from socketio import AsyncManager, AsyncServer
 from socketio import packet as sio_packet
@@ -164,15 +164,13 @@ async def _broadcast_worker(queue: asyncio.Queue[_BroadcastItem]) -> None:
     while True:
         item = await queue.get()
         try:
-            await asyncio.wait_for(
-                sio.emit(
+            async with asyncio.timeout(BROADCAST_TIMEOUT_SECONDS):
+                await sio.emit(
                     item.event,
                     item.data,
                     room=item.room,
                     skip_sid=item.skip_sid,
-                ),
-                timeout=BROADCAST_TIMEOUT_SECONDS,
-            )
+                )
         except TimeoutError:
             logger.warning(
                 "Timed out broadcasting event '%s' after %.2fs",

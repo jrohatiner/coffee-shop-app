@@ -161,8 +161,8 @@ describe('Orders page', () => {
 
     let currentProducts: ProductOut[] = sampleProducts
     api.get = (async (url: string) => {
-      if (url === '/orders') return { data: sampleOrders }
-      if (url === '/inventory') return { data: currentProducts }
+      if (url === '/orders/') return { data: sampleOrders }
+      if (url === '/inventory/') return { data: currentProducts }
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
 
