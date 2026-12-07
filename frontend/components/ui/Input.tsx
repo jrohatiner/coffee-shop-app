@@ -69,7 +69,9 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
     }
 
     return (
-      <div className={wrapperClassName || (hideLabel ? '' : 'space-y-1')}>
+      <div
+        className={wrapperClassName || (hideLabel ? '' : 'flex flex-col gap-1')}
+      >
         {label && (
           <label
             id={computedLabelId}
@@ -94,7 +96,10 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         {error && (
           <p
             id={resolvedErrorId}
-            className="mt-1 flex items-start gap-1.5 text-sm font-medium text-red-800"
+            className={twMerge(
+              'flex items-start gap-1.5 text-sm font-medium text-red-800',
+              hideLabel && 'mt-1'
+            )}
           >
             <svg
               aria-hidden="true"

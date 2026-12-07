@@ -92,7 +92,7 @@ export default function Dashboard() {
   if (!user || isNonManager) return null
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Dashboard</h1>
       {isLoading && (
         <div role="status" aria-live="polite" className="text-sm text-gray-700">

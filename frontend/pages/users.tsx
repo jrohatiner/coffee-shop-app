@@ -124,7 +124,7 @@ export const CreateUserForm = memo(function CreateUserForm({
   }
 
   return (
-    <div className="border rounded p-4 space-y-3 max-w-lg">
+    <div className="border rounded p-4 flex flex-col gap-3 max-w-lg">
       <h2 className="font-semibold">Create</h2>
       <Input
         label="Username"
@@ -181,6 +181,7 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
+      <Button className="self-start" onClick={create}>
       <Button variant="primary" onClick={create}>
         Create User
       </Button>
@@ -643,8 +644,10 @@ export default function Users() {
   if (!user || isNonManager) return null
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">User Management</h1>
+      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
+      <div className="border rounded p-4 flex flex-col gap-2">
       {user.is_manager !== false && (
         <CreateUserForm onCreated={load} onUnauthorized={handleUnauthorized} />
         <CreateUserForm onCreated={handleCreated} />
@@ -680,6 +683,18 @@ export default function Users() {
           </div>
         )}
         {!loadError && (
+          <ul
+            aria-labelledby="existing-users-heading"
+            className="flex flex-col gap-2"
+          >
+            {users.map((u) => (
+              <UserRow
+                key={u.id}
+                user={u}
+                onDelete={del}
+                onRegisterDeleteButton={registerDeleteButton}
+              />
+            ))}
           <ul aria-labelledby="existing-users-heading" className="space-y-2">
             {users.map((u) => {
               const isSelf =
