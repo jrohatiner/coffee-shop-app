@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app import auth, models, schemas
@@ -58,6 +58,8 @@ def daily(
     limit: LimitQuery = DEFAULT_PAGE_SIZE,
     offset: OffsetQuery = 0,
 ) -> list[models.SalesReport]:
+    if not current_user.is_manager:
+        raise HTTPException(403, "Only managers can view sales reports")
     return _list_reports_by_type(
         db=db,
         response=response,
@@ -75,6 +77,8 @@ def weekly(
     limit: LimitQuery = DEFAULT_PAGE_SIZE,
     offset: OffsetQuery = 0,
 ) -> list[models.SalesReport]:
+    if not current_user.is_manager:
+        raise HTTPException(403, "Only managers can view sales reports")
     return _list_reports_by_type(
         db=db,
         response=response,
@@ -92,6 +96,8 @@ def monthly(
     limit: LimitQuery = DEFAULT_PAGE_SIZE,
     offset: OffsetQuery = 0,
 ) -> list[models.SalesReport]:
+    if not current_user.is_manager:
+        raise HTTPException(403, "Only managers can view sales reports")
     return _list_reports_by_type(
         db=db,
         response=response,

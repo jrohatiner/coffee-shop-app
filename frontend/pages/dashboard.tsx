@@ -1,6 +1,7 @@
 'use client'
+import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -8,7 +9,12 @@ import { type DashboardSummary, getApiErrorDetail } from '../types/api'
 
 export default function Dashboard() {
   const user = useAuth()
-  const username = user?.sub ?? null
+  const router = useRouter()
+  const routerRef = useRef(router)
+  routerRef.current = router
+  const hasRedirectedRef = useRef(false)
+  const isNonManager = user?.is_manager === false
+  const username = user && !isNonManager ? (user.sub ?? null) : null
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
@@ -21,6 +27,18 @@ export default function Dashboard() {
       })),
     [summary?.recentOrders]
   )
+
+  useEffect(() => {
+    if (!isNonManager) {
+      hasRedirectedRef.current = false
+      return
+    }
+    if (!hasRedirectedRef.current) {
+      hasRedirectedRef.current = true
+      routerRef.current?.push('/orders')
+    }
+  }, [isNonManager])
+
   useEffect(() => {
     if (!username) return
     let active = true
@@ -49,7 +67,7 @@ export default function Dashboard() {
     }
   }, [username])
 
-  if (!user) return null
+  if (!user || isNonManager) return null
 
   return (
     <div className="p-6 space-y-6">

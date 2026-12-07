@@ -1,3 +1,4 @@
+import axios from 'axios'
 import { useRouter } from 'next/router'
 import React, {
   createContext,
@@ -9,14 +10,22 @@ import React, {
   useSyncExternalStore,
 } from 'react'
 import { jwtDecode } from 'jwt-decode'
+import api from '../lib/api'
+import type { UserOut } from '../types/api'
 
-export type Decoded = { exp: number; sub: string }
+export type Decoded = {
+  exp: number
+  sub: string
+  user_id?: number
+  is_manager?: boolean
+}
 
 const TOKEN_STORAGE_KEY = 'token'
 
 let storeToken: string | null = null
 const listeners = new Set<() => void>()
 const decodedCache = new Map<string, Decoded>()
+const legacyRoleRequests = new Map<string, Promise<Decoded | null>>()
 
 const emitChange = () => {
   listeners.forEach((listener) => listener())
@@ -81,15 +90,25 @@ const decodeValidCachedToken = (rawToken: string | null): Decoded | null => {
   }
 
   try {
-    const decoded = jwtDecode<Decoded>(rawToken)
+    const raw = jwtDecode<Record<string, unknown>>(rawToken)
     if (
-      !decoded ||
-      typeof decoded !== 'object' ||
-      typeof decoded.exp !== 'number' ||
-      typeof decoded.sub !== 'string' ||
-      decoded.exp * 1000 <= Date.now()
+      !raw ||
+      typeof raw !== 'object' ||
+      typeof raw.exp !== 'number' ||
+      typeof raw.sub !== 'string' ||
+      raw.exp * 1000 <= Date.now()
     ) {
       return null
+    }
+    const decoded: Decoded = {
+      exp: raw.exp,
+      sub: raw.sub,
+      ...(typeof raw.user_id === 'number' && Number.isFinite(raw.user_id)
+        ? { user_id: raw.user_id }
+        : {}),
+      ...(typeof raw.is_manager === 'boolean'
+        ? { is_manager: raw.is_manager }
+        : {}),
     }
     decodedCache.set(rawToken, decoded)
     return decoded
@@ -110,20 +129,87 @@ export const clearAuthToken = (): void => {
   updateStoreToken(null)
 }
 
-export const setAuthToken = (token: string | null): void => {
+export const setAuthToken = (token: string | null): Decoded | null => {
   if (!token) {
     clearAuthToken()
-    return
+    return null
   }
 
   const decoded = decodeValidCachedToken(token)
   if (!decoded) {
     clearAuthToken()
-    return
+    return null
   }
 
   writeStorageToken(token)
   updateStoreToken(token)
+  return decoded
+}
+
+const getErrorStatus = (err: unknown): number | undefined => {
+  if (axios.isAxiosError(err)) {
+    return err.response?.status
+  }
+  if (err && typeof err === 'object' && 'response' in err) {
+    const response = (err as { response?: unknown }).response
+    if (response && typeof response === 'object' && 'status' in response) {
+      const status = (response as { status?: unknown }).status
+      if (typeof status === 'number') return status
+    }
+  }
+  return undefined
+}
+
+export const resolveLegacyTokenClaims = (
+  rawToken: string
+): Promise<Decoded | null> => {
+  const current = decodeValidCachedToken(rawToken)
+  if (!current) return Promise.resolve(null)
+  if (typeof current.is_manager === 'boolean') {
+    return Promise.resolve(current)
+  }
+
+  const existing = legacyRoleRequests.get(rawToken)
+  if (existing) return existing
+
+  const request = Promise.resolve(api.get<UserOut>('/auth/me'))
+    .then((res) => {
+      const latest = decodeValidCachedToken(rawToken)
+      if (!latest) return null
+      const enriched: Decoded = {
+        ...latest,
+        ...(typeof res?.data?.id === 'number' && Number.isFinite(res.data.id)
+          ? { user_id: res.data.id }
+          : {}),
+        is_manager: Boolean(res?.data?.is_manager),
+      }
+      decodedCache.set(rawToken, enriched)
+      emitChange()
+      return enriched
+    })
+    .catch((err: unknown) => {
+      if (getErrorStatus(err) === 401) {
+        if (storeToken === rawToken || readStorageToken() === rawToken) {
+          clearAuthToken()
+        }
+        return null
+      }
+      const latest = decodeValidCachedToken(rawToken)
+      if (!latest) return null
+      const fallback: Decoded = {
+        ...latest,
+        is_manager: false,
+      }
+      decodedCache.set(rawToken, fallback)
+      emitChange()
+      return fallback
+    })
+    .finally(() => {
+      legacyRoleRequests.delete(rawToken)
+    })
+
+  legacyRoleRequests.set(rawToken, request)
+  return request
 }
 
 const syncAuthStoreFromStorage = (
@@ -162,6 +248,7 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [hydrated, setHydrated] = useState(false)
+  const [, setLegacyVersion] = useState(0)
   const rawToken = useSyncExternalStore(
     subscribeAuthStore,
     getAuthStoreSnapshot,
@@ -207,11 +294,32 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }
   }, [])
 
-  const user = hydrated ? decodeValidCachedToken(rawToken) : null
+  const decodedToken = hydrated ? decodeValidCachedToken(rawToken) : null
+  const needsLegacyLookup =
+    hydrated &&
+    rawToken !== null &&
+    decodedToken !== null &&
+    typeof decodedToken.is_manager !== 'boolean'
+
+  useEffect(() => {
+    if (!needsLegacyLookup || !rawToken) return
+    let active = true
+    resolveLegacyTokenClaims(rawToken).then(() => {
+      if (active) {
+        setLegacyVersion((v) => v + 1)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [needsLegacyLookup, rawToken])
+
+  const isRoleReady = hydrated && !needsLegacyLookup
+  const user = isRoleReady ? decodedToken : null
 
   const contextValue = useMemo<AuthContextValue>(
-    () => ({ user, hydrated }),
-    [user, hydrated]
+    () => ({ user, hydrated: isRoleReady }),
+    [user, isRoleReady]
   )
 
   return React.createElement(
@@ -219,6 +327,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     { value: contextValue },
     children
   )
+}
+
+export const useAuthUser = (): Decoded | null => {
+  const context = useContext(AuthContext)
+  const hasProvider = context !== null
+  const standaloneRawToken = useSyncExternalStore(
+    hasProvider ? subscribeNoop : subscribeAuthStore,
+    hasProvider ? getNoopSnapshot : getStandaloneSnapshot,
+    getServerAuthStoreSnapshot
+  )
+
+  return hasProvider ? context.user : decodeValidCachedToken(standaloneRawToken)
 }
 
 export const useAuth = (): Decoded | null => {

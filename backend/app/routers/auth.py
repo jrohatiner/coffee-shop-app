@@ -21,7 +21,13 @@ def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
         )
-    token = auth.create_access_token({"sub": user.username})
+    token = auth.create_access_token(
+        {
+            "sub": user.username,
+            "user_id": user.id,
+            "is_manager": bool(user.is_manager),
+        }
+    )
     return {"access_token": token, "token_type": "bearer"}
 
 

@@ -114,9 +114,8 @@ async def create_inventory_item(
     request: Request,
     current_user: CurrentUser,
 ) -> schemas.ProductOut:
-    # Optional: restrict creation to managers
-    # if not current_user.is_manager:
-    #     raise HTTPException(403, "Only managers can add products")
+    if not current_user.is_manager:
+        raise HTTPException(403, "Only managers can add products")
 
     product_out, stock_delta = await run_in_threadpool(
         _create_inventory_item_sync,
@@ -134,6 +133,9 @@ async def update_inventory(
     request: Request,
     current_user: CurrentUser,
 ) -> schemas.ProductOut:
+    if not current_user.is_manager:
+        raise HTTPException(403, "Only managers can update products")
+
     product_out, stock_delta = await run_in_threadpool(
         _update_inventory_sync,
         product_id,
@@ -150,9 +152,8 @@ async def delete_inventory_item(
     request: Request,
     current_user: CurrentUser,
 ) -> dict[str, str]:
-    # Optional: restrict deletion to managers
-    # if not current_user.is_manager:
-    #     raise HTTPException(403, "Only managers can delete products")
+    if not current_user.is_manager:
+        raise HTTPException(403, "Only managers can delete products")
 
     result, stock_delta = await run_in_threadpool(
         _delete_inventory_item_sync,

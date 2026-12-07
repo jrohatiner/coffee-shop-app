@@ -25,10 +25,30 @@ jest.mock('../components/ui/use-toast', () => ({
   toast: (...args: any[]) => mockToast(...args),
 }))
 
-const mockUser = { exp: 4102444800, sub: 'manager' }
-let currentAuthUser: { exp: number; sub: string } | null = mockUser
+const mockRouterPush = jest.fn(() => Promise.resolve(true))
+jest.mock('next/router', () => ({
+  useRouter: () => ({
+    pathname: '/inventory',
+    query: {},
+    push: mockRouterPush,
+  }),
+}))
+
+const mockUser = {
+  exp: 4102444800,
+  sub: 'manager',
+  user_id: 1,
+  is_manager: true,
+}
+let currentAuthUser: {
+  exp: number
+  sub: string
+  user_id?: number
+  is_manager?: boolean
+} | null = mockUser
 jest.mock('../hooks/useAuth', () => ({
   useAuth: () => currentAuthUser,
+  useAuthUser: () => currentAuthUser,
 }))
 
 type Listener = (...args: any[]) => void
@@ -109,7 +129,12 @@ jest.mock('../components/OrderDetailModal', () => {
   }
 })
 
-import Inventory, { CreateProductForm, ProductRow } from '../pages/inventory'
+import Dashboard from '../pages/dashboard'
+import Inventory, {
+  CreateProductForm,
+  ProductRow,
+  ReadOnlyProductRow,
+} from '../pages/inventory'
 import Users, { CreateUserForm, UserRow } from '../pages/users'
 import Orders, {
   OrderCreator,
@@ -1381,6 +1406,99 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.get).not.toHaveBeenCalled()
 
       renderer.unmount()
+    })
+  })
+
+  describe('Staff non-manager persona protections', () => {
+    test('renders read-only Inventory catalog without CreateProductForm or Save/Delete controls and syncs stock_update events', async () => {
+      currentAuthUser = {
+        exp: 4102444800,
+        sub: 'staff',
+        user_id: 2,
+        is_manager: false,
+      }
+      mockApi.get.mockResolvedValue({
+        data: [
+          { id: 1, name: 'Espresso', price: 3.0, stock: 10 },
+          { id: 2, name: 'Latte', price: 4.5, stock: 20 },
+        ],
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledWith('/inventory')
+      expect(findAllMemo(renderer.root, CreateProductForm)).toHaveLength(0)
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(0)
+      expect(renderer.root.findAllByType('input')).toHaveLength(0)
+      expect(renderer.root.findAllByType('button')).toHaveLength(0)
+
+      const readOnlyRows = findAllMemo(renderer.root, ReadOnlyProductRow)
+      expect(readOnlyRows).toHaveLength(2)
+
+      const rowTexts = readOnlyRows.map((row) =>
+        row
+          .findAllByType('span')
+          .map((s) => s.children.join(''))
+          .join(' ')
+      )
+      expect(rowTexts).toEqual([
+        'Espresso $3.00 · Stock: 10',
+        'Latte $4.50 · Stock: 20',
+      ])
+
+      // Live stock_update delta updates read-only stock count without re-fetching GET /inventory
+      mockApi.get.mockClear()
+      await act(async () => {
+        socketListeners['stock_update']?.forEach((cb) =>
+          cb({
+            updated: [{ id: 1, name: 'Espresso', price: 3.25, stock: 7 }],
+            deleted_ids: [],
+          })
+        )
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      const updatedRows = findAllMemo(renderer.root, ReadOnlyProductRow)
+      const firstRowText = updatedRows[0]
+        .findAllByType('span')
+        .map((s) => s.children.join(''))
+        .join(' ')
+      expect(firstRowText).toBe('Espresso $3.25 · Stock: 7')
+
+      renderer.unmount()
+    })
+
+    test('redirects staff from Dashboard, Reports, and Users to /orders before firing manager API calls and hides CreateUserForm', async () => {
+      currentAuthUser = {
+        exp: 4102444800,
+        sub: 'staff',
+        user_id: 2,
+        is_manager: false,
+      }
+
+      for (const Comp of [Dashboard, Reports, Users]) {
+        mockApi.get.mockClear()
+        mockRouterPush.mockClear()
+
+        let renderer!: TestRenderer.ReactTestRenderer
+        await act(async () => {
+          renderer = TestRenderer.create(<Comp />)
+          await flushPromises()
+        })
+
+        expect(renderer.toJSON()).toBeNull()
+        expect(findAllMemo(renderer.root, CreateUserForm)).toHaveLength(0)
+        expect(mockApi.get).not.toHaveBeenCalled()
+        expect(mockRouterPush).toHaveBeenCalledTimes(1)
+        expect(mockRouterPush).toHaveBeenCalledWith('/orders')
+
+        renderer.unmount()
+      }
     })
   })
 })

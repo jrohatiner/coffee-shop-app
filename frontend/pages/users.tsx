@@ -1,6 +1,7 @@
 'use client'
+import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
-import { memo, useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
 import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
@@ -102,6 +103,11 @@ export const UserRow = memo(function UserRow({
 
 export default function Users() {
   const user = useAuth()
+  const router = useRouter()
+  const routerRef = useRef(router)
+  routerRef.current = router
+  const hasRedirectedRef = useRef(false)
+  const isNonManager = user?.is_manager === false
   const [users, setUsers] = useState<UserItem[]>([])
 
   const load = useCallback(() => {
@@ -118,8 +124,19 @@ export default function Users() {
   }, [])
 
   useEffect(() => {
-    if (user) load()
-  }, [user, load])
+    if (!isNonManager) {
+      hasRedirectedRef.current = false
+      return
+    }
+    if (!hasRedirectedRef.current) {
+      hasRedirectedRef.current = true
+      routerRef.current?.push('/orders')
+    }
+  }, [isNonManager])
+
+  useEffect(() => {
+    if (user && !isNonManager) load()
+  }, [user, isNonManager, load])
 
   const del = useCallback(
     async (id: number) => {
@@ -138,12 +155,12 @@ export default function Users() {
     [load]
   )
 
-  if (!user) return null
+  if (!user || isNonManager) return null
 
   return (
     <div className="p-6 space-y-6">
       <h1 className="text-2xl font-bold">User Management</h1>
-      <CreateUserForm onCreated={load} />
+      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
       <div className="border rounded p-4 space-y-2">
         <h2 id="existing-users-heading" className="font-semibold">
           Existing

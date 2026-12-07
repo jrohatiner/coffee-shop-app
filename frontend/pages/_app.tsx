@@ -5,7 +5,7 @@ import type { AppProps } from 'next/app'
 import Head from 'next/head'
 import { Toaster } from '../components/ui/toaster'
 import Navbar from '../components/Navbar'
-import { AuthProvider } from '../hooks/useAuth'
+import { AuthProvider, useAuthUser } from '../hooks/useAuth'
 import { useRouter } from 'next/router'
 
 export type PageWithTitle<P = object, IP = P> = NextPage<P, IP> & {
@@ -17,23 +17,24 @@ type AppPropsWithTitle = AppProps & {
 }
 
 export const ROUTE_TITLES: Record<string, string> = {
-  '/': 'Coffee Shop Admin',
-  '/login': 'Login - Coffee Shop Admin',
-  '/dashboard': 'Dashboard - Coffee Shop Admin',
-  '/orders': 'Orders - Coffee Shop Admin',
-  '/inventory': 'Inventory - Coffee Shop Admin',
-  '/reports': 'Sales Reports - Coffee Shop Admin',
-  '/users': 'User Management - Coffee Shop Admin',
+  '/': 'Coffee Shop POS',
+  '/login': 'Login - Coffee Shop POS',
+  '/dashboard': 'Dashboard - Coffee Shop POS',
+  '/orders': 'Orders - Coffee Shop POS',
+  '/inventory': 'Inventory - Coffee Shop POS',
+  '/reports': 'Sales Reports - Coffee Shop POS',
+  '/users': 'User Management - Coffee Shop POS',
 }
 
-export default function App({ Component, pageProps }: AppPropsWithTitle) {
+function AppShell({ Component, pageProps }: AppPropsWithTitle) {
   const router = useRouter()
-  const hideNav = router.pathname === '/login'
+  const user = useAuthUser()
+  const hideNav = router.pathname === '/login' || !user
   const pageTitle =
-    Component.pageTitle || ROUTE_TITLES[router.pathname] || 'Coffee Shop Admin'
+    Component.pageTitle || ROUTE_TITLES[router.pathname] || 'Coffee Shop POS'
 
   return (
-    <AuthProvider>
+    <>
       <Head>
         <title>{pageTitle}</title>
       </Head>
@@ -51,6 +52,14 @@ export default function App({ Component, pageProps }: AppPropsWithTitle) {
         <Component {...pageProps} />
       </main>
       <Toaster />
+    </>
+  )
+}
+
+export default function App(props: AppPropsWithTitle) {
+  return (
+    <AuthProvider>
+      <AppShell {...props} />
     </AuthProvider>
   )
 }

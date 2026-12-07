@@ -1,12 +1,19 @@
 import { expect, Page, test } from '@playwright/test'
 
-function createJwt(sub: string, expOffsetSeconds = 3600): string {
+function createJwt(
+  sub: string,
+  expOffsetSeconds = 3600,
+  is_manager = true,
+  user_id = 1
+): string {
   const header = Buffer.from(
     JSON.stringify({ alg: 'HS256', typ: 'JWT' })
   ).toString('base64url')
   const payload = Buffer.from(
     JSON.stringify({
       sub,
+      user_id,
+      is_manager,
       exp: Math.floor(Date.now() / 1000) + expOffsetSeconds,
     })
   ).toString('base64url')
@@ -118,11 +125,13 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
 
     // Sign in on /login -> Dashboard
     await page.goto('/login')
+    await expect(page).toHaveTitle('Login - Coffee Shop POS')
     await page.getByLabel('Username').fill('manager@coffeeshop.example')
     await page.getByLabel('Password').fill('secret123')
     await page.getByRole('button', { name: 'Sign in' }).click()
 
     await expect(page).toHaveURL(/\/dashboard$/, { timeout: 15000 })
+    await expect(page).toHaveTitle('Dashboard - Coffee Shop POS')
     await expect(
       page.getByRole('heading', { name: 'Dashboard', level: 1 })
     ).toBeVisible({
@@ -195,6 +204,118 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
     expect(
       await page.evaluate(() => window.localStorage.getItem('token'))
     ).toBeNull()
+    expect(hydrationWarnings).toEqual([])
+  })
+
+  test('hides Navbar on logged-out /, routes staff logins to /orders, renders read-only /inventory, and redirects manager URLs to /orders', async ({
+    page,
+  }) => {
+    const staffJwt = createJwt('staff@coffeeshop.example', 3600, false, 2)
+    const managerEndpointHits: string[] = []
+
+    await mockBackendApi(page, staffJwt)
+    await page.route(
+      (url) =>
+        url.origin === 'http://localhost:8000' &&
+        (url.pathname === '/dashboard/summary' ||
+          url.pathname.startsWith('/reports/') ||
+          url.pathname.startsWith('/users')),
+      async (route) => {
+        managerEndpointHits.push(new URL(route.request().url()).pathname)
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Manager only' }),
+        })
+      }
+    )
+
+    const hydrationWarnings: string[] = []
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' || msg.type() === 'warning') {
+        const text = msg.text()
+        if (/hydrat|did not match|server HTML/i.test(text)) {
+          hydrationWarnings.push(text)
+        }
+      }
+    })
+    page.on('pageerror', (err) => {
+      if (/hydrat|did not match|server HTML/i.test(err.message)) {
+        hydrationWarnings.push(err.message)
+      }
+    })
+
+    // 1. Logged-out visitor opens / -> hides Navbar and Logout and redirects cleanly to /login
+    let sawNavOrLogoutBeforeLogin = false
+    page.on('framenavigated', async () => {
+      if (page.url().endsWith('/')) {
+        const navCount = await page
+          .locator('nav')
+          .count()
+          .catch(() => 0)
+        const logoutCount = await page
+          .getByRole('button', { name: 'Logout' })
+          .count()
+          .catch(() => 0)
+        if (navCount > 0 || logoutCount > 0) {
+          sawNavOrLogoutBeforeLogin = true
+        }
+      }
+    })
+
+    await page.goto('/')
+    await expect(page).toHaveURL(/\/login$/, { timeout: 15000 })
+    await expect(page).toHaveTitle('Login - Coffee Shop POS')
+    await expect(page.locator('nav')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Logout' })).toHaveCount(0)
+    expect(sawNavOrLogoutBeforeLogin).toBe(false)
+
+    // 2. Barista signs in as staff -> routes directly to /orders with 2-link Navbar
+    await page.getByLabel('Username').fill('staff')
+    await page.getByLabel('Password').fill('staff123')
+    await page.getByRole('button', { name: 'Sign in' }).click()
+
+    await expect(page).toHaveURL(/\/orders$/, { timeout: 15000 })
+    await expect(page).toHaveTitle('Orders - Coffee Shop POS')
+    await expect(
+      page.getByRole('heading', { name: 'Orders', level: 1 })
+    ).toBeVisible()
+
+    const nav = page.getByRole('navigation', { name: 'Primary' })
+    await expect(nav).toBeVisible()
+    await expect(nav.getByRole('link')).toHaveText(['Orders', 'Inventory'])
+    await expect(nav.getByRole('link', { name: 'Dashboard' })).toHaveCount(0)
+    await expect(nav.getByRole('link', { name: 'Reports' })).toHaveCount(0)
+    await expect(nav.getByRole('link', { name: 'Users' })).toHaveCount(0)
+
+    // 3. /inventory renders read-only stock without CreateProductForm or Save/Delete controls
+    await nav.getByRole('link', { name: 'Inventory' }).click()
+    await expect(page).toHaveURL(/\/inventory$/, { timeout: 15000 })
+    await expect(page).toHaveTitle('Inventory - Coffee Shop POS')
+    await expect(
+      page.getByRole('heading', { name: 'Inventory', level: 1 })
+    ).toBeVisible()
+    await expect(page.locator('main')).toContainText('Espresso')
+    await expect(page.locator('main')).toContainText('$3.50')
+    await expect(page.locator('main')).toContainText('Stock: 25')
+    await expect(
+      page.getByRole('heading', { name: 'Create New Product' })
+    ).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Add Product' })).toHaveCount(
+      0
+    )
+    await expect(page.getByRole('button', { name: /^Save/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /^Delete/ })).toHaveCount(0)
+
+    // 4. Direct navigation to manager routes skips manager API calls and redirects to /orders
+    for (const managerRoute of ['/dashboard', '/reports', '/users']) {
+      await page.goto(managerRoute)
+      await expect(page).toHaveURL(/\/orders$/, { timeout: 15000 })
+      await expect(
+        page.getByRole('button', { name: 'Create User' })
+      ).toHaveCount(0)
+    }
+    expect(managerEndpointHits).toEqual([])
     expect(hydrationWarnings).toEqual([])
   })
 })

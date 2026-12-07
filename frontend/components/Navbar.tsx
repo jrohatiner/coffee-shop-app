@@ -1,24 +1,32 @@
 'use client'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
-import { clearAuthToken } from '../hooks/useAuth'
+import { clearAuthToken, useAuthUser } from '../hooks/useAuth'
 import { Button } from './ui/Button'
 
 export default function Navbar() {
   const router = useRouter()
+  const user = useAuthUser()
+
+  if (!user) return null
 
   const logout = () => {
     clearAuthToken()
     router.push('/login')
   }
 
-  const navItems = [
-    { href: '/dashboard', label: 'Dashboard' },
-    { href: '/orders', label: 'Orders' },
-    { href: '/inventory', label: 'Inventory' },
-    { href: '/reports', label: 'Reports' },
-    { href: '/users', label: 'Users' },
-  ]
+  const navItems = user.is_manager
+    ? [
+        { href: '/dashboard', label: 'Dashboard' },
+        { href: '/orders', label: 'Orders' },
+        { href: '/inventory', label: 'Inventory' },
+        { href: '/reports', label: 'Reports' },
+        { href: '/users', label: 'Users' },
+      ]
+    : [
+        { href: '/orders', label: 'Orders' },
+        { href: '/inventory', label: 'Inventory' },
+      ]
 
   return (
     <nav

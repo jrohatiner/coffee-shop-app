@@ -656,6 +656,51 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
     with pytest.raises(IntegrityError):
         client.delete(f"/users/{staff_with_orders_id}", headers=headers)
 
+    # Non-manager staff can GET /inventory/ but gets 403 on manager routes/mutations
+    staff_headers = _auth_headers("busy_staff")
+    inv_get = client.get("/inventory/", headers=staff_headers)
+    assert inv_get.status_code == 200
+    assert any(p["id"] == used_prod_id for p in inv_get.json())
+
+    assert client.get("/dashboard/summary", headers=staff_headers).status_code == 403
+    for rtype in ("daily", "weekly", "monthly"):
+        assert client.get(f"/reports/{rtype}", headers=staff_headers).status_code == 403
+
+    assert (
+        client.post(
+            "/inventory/",
+            json={"name": "Staff Forbidden Item", "price": 2.5, "stock": 5},
+            headers=staff_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.put(
+            f"/inventory/{used_prod_id}",
+            json={"name": "Tampered Espresso", "price": 0.01, "stock": 999},
+            headers=staff_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(f"/inventory/{used_prod_id}", headers=staff_headers).status_code
+        == 403
+    )
+    assert client.get("/users/", headers=staff_headers).status_code == 403
+    assert (
+        client.post(
+            "/users/",
+            json={"username": "rogue", "password": "pw", "is_manager": True},
+            headers=staff_headers,
+        ).status_code
+        == 403
+    )
+    del_user_resp = client.delete(
+        f"/users/{staff_with_orders_id}",
+        headers=staff_headers,
+    )
+    assert del_user_resp.status_code == 403
+
 
 def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
     engine, SessionLocal, client = db_env
