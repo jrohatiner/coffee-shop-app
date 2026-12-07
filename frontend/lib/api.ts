@@ -1,10 +1,13 @@
 import axios from 'axios'
-const resolveApiBaseUrl = (): string => {
+export const resolveApiBaseUrl = (): string => {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim()
   if (configured) {
-    return configured === '/' ? '' : configured.replace(/\/+$/, '')
+    const normalized = configured.replace(/\/+$/, '')
+    return normalized || '/api'
   }
-  return process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8000'
+  return process.env.NODE_ENV === 'production'
+    ? '/api'
+    : 'http://localhost:8000'
 }
 
 const api = axios.create({ baseURL: resolveApiBaseUrl() })

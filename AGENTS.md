@@ -5,12 +5,12 @@ This file defines repository conventions, deterministic dependency management, p
 ## Repository Structure & Architecture
 
 - `backend/` — FastAPI, SQLAlchemy 2.0.x, JWT (`python-jose` + `passlib`/bcrypt), and `python-socketio` ASGI backend running on Python 3.11 (`app/main.py`, `seed.py`, `tests/`, `pyproject.toml`, `requirements.in`, `requirements.txt`, `Dockerfile`, `.dockerignore`, `cloudbuild.yaml`) deployed to Cloud Run as `coffee-backend` in `us-central1`.
-This file defines repository conventions, pre-commit guardrails, secret management and Cloud Run deployment guardrails, container release/SLSA provenance guardrails, architecture details, and exact local verification commands that mirror `.github/workflows/ci.yml`, `.github/workflows/deploy-frontend.yml`, `backend/cloudbuild.yaml`, and `frontend/cloudbuild.yaml`.
+  This file defines repository conventions, pre-commit guardrails, secret management and Cloud Run deployment guardrails, container release/SLSA provenance guardrails, architecture details, and exact local verification commands that mirror `.github/workflows/ci.yml`, `.github/workflows/deploy-frontend.yml`, `backend/cloudbuild.yaml`, and `frontend/cloudbuild.yaml`.
 
 ## Repository Structure & Architecture
 
 - `backend/` — FastAPI, SQLAlchemy, JWT (`python-jose` + `passlib`), and `python-socketio` ASGI backend (`app/main.py`, `seed.py`, `tests/`, `Dockerfile`, `.dockerignore`, `cloudbuild.yaml`, `.env.example`, `pyproject.toml`) deployed to Cloud Run as `coffee-backend` in `us-central1`.
-  - REST routers in `backend/app/main.py`: `/auth`, `/dashboard`, `/orders`, `/inventory`, `/reports`, `/users`.
+  - REST routers in `backend/app/main.py`: `/api/auth`, `/api/dashboard`, `/api/orders`, `/api/inventory`, `/api/reports`, `/api/users` (with legacy root prefixes `/auth`, `/dashboard`, `/orders`, `/inventory`, `/reports`, `/users` retained for compatibility).
   - Socket.IO ASGI endpoint in `backend/app/websockets.py`: mounted at `/ws` with `socketio_path='/ws/socket.io'`.
 - `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, Radix UI Toast, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
 - `.github/workflows/ci.yml` — Parallel `backend-checks` and `frontend-build` GitHub Actions jobs triggered on pushes and pull requests to `main`.
@@ -75,6 +75,7 @@ NEXT_PUBLIC_API_URL=/ npm run build
 ```
 
 ## Pre-commit and Local Guardrails
+
 ## Secret Management, Release & Provenance Guardrails
 
 - **No Plaintext Secrets in Build Configs**: `backend/cloudbuild.yaml` and `bootstrap_coffee_shop.sh` must never define plaintext password or signing-key substitutions (such as `_DB_PASS` or `_JWT_SECRET`) or `'replace-me'` defaults.
@@ -246,6 +247,7 @@ JWT_SECRET="local-dev-jwt-secret-key-12345" PYTHONPATH=. python -m pytest -v
        fi
      '
    ```
+
 ```bash
 docker build -t coffee-backend:local backend
 docker run --rm --entrypoint find coffee-backend:local /app -mindepth 1 -maxdepth 3 | sort
@@ -325,16 +327,13 @@ node -e '
   assert.equal(firebaseConfig.hosting?.cleanUrls, true);
 
   const rewrites = firebaseConfig.hosting?.rewrites ?? [];
-  for (const source of [
-    "/api/**",
-    "/auth/**",
-    "/dashboard/**",
-    "/orders/**",
-    "/inventory/**",
-    "/reports/**",
-    "/users/**",
-    "/ws/**",
-  ]) {
+  const expectedSources = ["/api/**", "/ws/**"];
+  assert.deepEqual(
+    rewrites.map((entry) => entry.source),
+    expectedSources,
+    "hosting.rewrites must only include /api/** and /ws/**"
+  );
+  for (const source of expectedSources) {
     const rule = rewrites.find((entry) => entry.source === source);
     assert.ok(rule, `Missing rewrite for ${source}`);
     assert.equal(rule.run?.serviceId, "coffee-backend");

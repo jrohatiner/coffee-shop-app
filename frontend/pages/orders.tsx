@@ -518,6 +518,13 @@ export default function Orders() {
       .get('/orders', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return
+        if (!Array.isArray(r?.data)) {
+          setOrders([])
+          setHasMore(false)
+          setOrdersError('Invalid orders response from server')
+          setIsOrdersLoading(false)
+          return
+        }
         const data: OrderSummary[] = r.data
         setOrders(data)
         setOrdersError(null)
@@ -553,6 +560,12 @@ export default function Orders() {
       .get('/inventory')
       .then((r) => {
         if (seq !== productsSeqRef.current) return
+        if (!Array.isArray(r?.data)) {
+          setProducts([])
+          setProductsError('Invalid products response from server')
+          setIsProductsLoading(false)
+          return
+        }
         setProducts(r.data)
         setProductsError(null)
         setIsProductsLoading(false)

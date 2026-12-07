@@ -67,6 +67,13 @@ app.add_middleware(
     expose_headers=["X-Has-More"],
 )
 
+app.include_router(auth_router.router, prefix="/api/auth", tags=["Auth"])
+app.include_router(dashboard.router, prefix="/api/dashboard", tags=["Dashboard"])
+app.include_router(orders.router, prefix="/api/orders", tags=["Orders"])
+app.include_router(inventory.router, prefix="/api/inventory", tags=["Inventory"])
+app.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
+app.include_router(users.router, prefix="/api/users", tags=["Users"])
+
 app.include_router(auth_router.router, prefix="/auth", tags=["Auth"])
 app.include_router(dashboard.router, prefix="/dashboard", tags=["Dashboard"])
 app.include_router(orders.router, prefix="/orders", tags=["Orders"])

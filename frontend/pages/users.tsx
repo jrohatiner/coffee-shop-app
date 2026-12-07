@@ -1,11 +1,12 @@
 'use client'
 import { useAuth } from '../hooks/useAuth'
-import { memo, useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
 import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
+import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
-import type { UserOut } from '../types/api'
+import { getApiErrorDetail, type UserOut } from '../types/api'
 
 export type UserItem = UserOut
 
@@ -102,24 +103,48 @@ export const UserRow = memo(function UserRow({
 
 export default function Users() {
   const user = useAuth()
+  const userKey = user ? (user.sub ?? true) : null
   const [users, setUsers] = useState<UserItem[]>([])
+  const [isLoading, setIsLoading] = useState<boolean>(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const requestSeqRef = useRef(0)
 
   const load = useCallback(() => {
-    api
+    const seq = ++requestSeqRef.current
+    setIsLoading(true)
+    setLoadError(null)
+    return api
       .get('/users')
-      .then((r) => setUsers(r.data))
-      .catch(() =>
+      .then((r) => {
+        if (seq !== requestSeqRef.current) return
+        if (!Array.isArray(r?.data)) {
+          setUsers([])
+          setLoadError('Invalid users response from server')
+          setIsLoading(false)
+          return
+        }
+        setUsers(r.data)
+        setLoadError(null)
+        setIsLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (seq !== requestSeqRef.current) return
+        const fallback = 'Manager only'
+        const detail = getApiErrorDetail(err, fallback)
+        setUsers([])
+        setLoadError(detail.trim() || fallback)
+        setIsLoading(false)
         toast({
           title: 'Error',
           description: 'Manager only',
           variant: 'destructive',
         })
-      )
+      })
   }, [])
 
   useEffect(() => {
-    if (user) load()
-  }, [user, load])
+    if (userKey) load()
+  }, [userKey, load])
 
   const del = useCallback(
     async (id: number) => {
@@ -148,11 +173,32 @@ export default function Users() {
         <h2 id="existing-users-heading" className="font-semibold">
           Existing
         </h2>
-        <ul aria-labelledby="existing-users-heading" className="space-y-2">
-          {users.map((u) => (
-            <UserRow key={u.id} user={u} onDelete={del} />
-          ))}
-        </ul>
+        {isLoading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="text-sm text-gray-700"
+          >
+            Loading users...
+          </div>
+        )}
+        {!isLoading && loadError && <FormErrorBanner message={loadError} />}
+        {!isLoading && !loadError && users.length === 0 && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="text-sm text-gray-700"
+          >
+            No users found.
+          </div>
+        )}
+        {!loadError && (
+          <ul aria-labelledby="existing-users-heading" className="space-y-2">
+            {users.map((u) => (
+              <UserRow key={u.id} user={u} onDelete={del} />
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   )
