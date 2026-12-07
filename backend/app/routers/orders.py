@@ -12,6 +12,12 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app import auth, database, models, schemas
 from app.database import get_db
+from app.websockets import (
+    ORDERS_ROOM,
+    STOCK_ROOMS,
+    enqueue_broadcast,
+    get_request_socket_id,
+)
 from app.websockets import sio as sio
 
 router = APIRouter()
@@ -354,8 +360,19 @@ async def create_order(
     )
 
     # Notify listeners with lightweight summary and stock delta data
-    await sio.emit("new_order", order_summary)
-    await sio.emit("stock_update", stock_delta)
+    skip_sid = get_request_socket_id(request)
+    enqueue_broadcast(
+        "new_order",
+        order_summary,
+        room=ORDERS_ROOM,
+        skip_sid=skip_sid,
+    )
+    enqueue_broadcast(
+        "stock_update",
+        stock_delta,
+        room=STOCK_ROOMS,
+        skip_sid=skip_sid,
+    )
 
     return order_out
 
@@ -374,8 +391,19 @@ async def cancel_order(
         request,
     )
     if did_cancel:
-        await sio.emit("stock_update", stock_delta)
-        await sio.emit("order_cancelled", cancelled_payload)
+        skip_sid = get_request_socket_id(request)
+        enqueue_broadcast(
+            "stock_update",
+            stock_delta,
+            room=STOCK_ROOMS,
+            skip_sid=skip_sid,
+        )
+        enqueue_broadcast(
+            "order_cancelled",
+            cancelled_payload,
+            room=ORDERS_ROOM,
+            skip_sid=skip_sid,
+        )
 
     return order_out
 

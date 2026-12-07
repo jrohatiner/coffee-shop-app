@@ -10,7 +10,11 @@ from .auth import get_jwt_secret
 from .database import Base, engine
 from .routers import auth as auth_router
 from .routers import dashboard, inventory, orders, reports, users
-from .websockets import init_websockets
+from .websockets import (
+    init_websockets,
+    start_broadcast_worker,
+    stop_broadcast_worker,
+)
 
 
 def _ensure_indexes_on_connection(conn: Connection) -> None:
@@ -57,7 +61,11 @@ with engine.begin() as conn:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     get_jwt_secret()
-    yield
+    await start_broadcast_worker()
+    try:
+        yield
+    finally:
+        await stop_broadcast_worker()
 
 
 app = FastAPI(

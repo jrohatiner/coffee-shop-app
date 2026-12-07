@@ -1,6 +1,22 @@
 import { MutableRefObject, useEffect, useRef } from 'react'
 import { io, Socket } from 'socket.io-client'
 
+export type SocketView = 'orders' | 'inventory'
+
+let activeSocket: Socket | null = null
+
+export const getActiveSocketId = (): string | null => {
+  if (
+    activeSocket &&
+    activeSocket.connected &&
+    typeof activeSocket.id === 'string' &&
+    activeSocket.id.trim().length > 0
+  ) {
+    return activeSocket.id.trim()
+  }
+  return null
+}
+
 export const getSocketOrigin = (): string | undefined => {
   const configured =
     process.env.NEXT_PUBLIC_SOCKET_URL?.trim() ||
@@ -22,7 +38,8 @@ export const getSocketOrigin = (): string | undefined => {
 
 export const useSocket = (
   onReady?: (socket: Socket) => void,
-  enabled = true
+  enabled = true,
+  view?: SocketView
 ): MutableRefObject<Socket | null> => {
   const ref = useRef<Socket | null>(null)
   const onReadyRef = useRef(onReady)
@@ -36,15 +53,31 @@ export const useSocket = (
       ref.current = null
       return
     }
-    const s = io(getSocketOrigin(), { path: '/ws/socket.io' })
+    let disposed = false
+    const s = io(
+      getSocketOrigin(),
+      view
+        ? { path: '/ws/socket.io', auth: { view }, query: { view } }
+        : { path: '/ws/socket.io' }
+    )
     ref.current = s
+    activeSocket = s
+    s.on('connect', () => {
+      if (!disposed) {
+        activeSocket = s
+      }
+    })
     onReadyRef.current?.(s)
     return () => {
+      disposed = true
       s.disconnect()
       if (ref.current === s) {
         ref.current = null
       }
+      if (activeSocket === s) {
+        activeSocket = null
+      }
     }
-  }, [enabled])
+  }, [enabled, view])
   return ref
 }

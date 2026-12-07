@@ -18,7 +18,7 @@ os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-concurrency-tests
 
 from app import auth, database, models  # noqa: E402
 from app.main import app  # noqa: E402
-from app.websockets import sio  # noqa: E402
+from app.websockets import flush_broadcast_queue, sio  # noqa: E402
 
 
 def _iter_api_routes(routes):
@@ -153,6 +153,8 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                 headers=headers,
             )
             assert resp.status_code == 201
+            assert emit_pool_snapshots == []
+            await flush_broadcast_queue()
             created_product = resp.json()
             assert created_product["name"] == "Cold Brew"
             assert created_product["price"] == 4.75
@@ -178,6 +180,8 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                 headers=headers,
             )
             assert resp.status_code == 200
+            assert emit_pool_snapshots == []
+            await flush_broadcast_queue()
             updated_product = resp.json()
             assert updated_product == {
                 "id": created_product["id"],
@@ -212,6 +216,8 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                 headers=headers,
             )
             assert resp.status_code == 200
+            assert emit_pool_snapshots == []
+            await flush_broadcast_queue()
             created_order = resp.json()
             assert created_order["status"] == "pending"
             assert len(created_order["items"]) == 2
@@ -254,6 +260,8 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                 headers=headers,
             )
             assert resp.status_code == 200
+            assert emit_pool_snapshots == []
+            await flush_broadcast_queue()
             cancelled_order = resp.json()
             assert cancelled_order["status"] == "cancelled"
             assert cancelled_order["items"][0]["product"]["stock"] == 100
@@ -294,6 +302,8 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                 headers=headers,
             )
             assert resp.status_code == 200
+            assert emit_pool_snapshots == []
+            await flush_broadcast_queue()
             assert resp.json() == {"detail": "Product deleted"}
             assert len(sql_threads) > 0
             assert [
@@ -318,27 +328,24 @@ def test_15_concurrent_inventory_updates_paused_in_emit_do_not_block_16th_get_in
 ):
     """
     Acceptance criterion:
-    Under 15 concurrent PUT /inventory/{product_id} calls paused in await sio.emit,
-    QueuePool checked-out count is 0 and a 16th GET /inventory/ request succeeds
-    immediately without waiting on broadcasts.
+    Under 15 concurrent PUT /inventory/{product_id} calls when sio.emit is paused,
+    all 15 HTTP responses complete without waiting on sio.emit, QueuePool checked-out
+    count is 0 during emit, and a 16th GET /inventory/ request succeeds immediately.
     """
     test_engine, _ = pooled_db
     headers = _auth_headers("manager")
 
     async def _run():
         in_emit = 0
-        all_15_paused = asyncio.Event()
+        first_emit_paused = asyncio.Event()
         release_broadcasts = asyncio.Event()
         checked_out_during_emit: list[tuple[int, int]] = []
 
         async def _paused_emit(event_name: str, data: Any = None, *args, **kwargs):
             nonlocal in_emit
             in_emit += 1
-            # Completed transactions reaching sio.emit hold 0 connections; only
-            # remaining (15 - in_emit) running worker transactions may hold one.
             checked_out_during_emit.append((in_emit, test_engine.pool.checkedout()))
-            if in_emit == 15:
-                all_15_paused.set()
+            first_emit_paused.set()
             await release_broadcasts.wait()
 
         monkeypatch.setattr(sio, "emit", _paused_emit)
@@ -362,16 +369,13 @@ def test_15_concurrent_inventory_updates_paused_in_emit_do_not_block_16th_get_in
                 for product_id in range(1, 16)
             ]
 
-            await asyncio.wait_for(all_15_paused.wait(), timeout=5.0)
-
-            # All 15 PUT calls are currently suspended inside await sio.emit
-            assert all(not task.done() for task in put_tasks)
-            assert test_engine.pool.checkedout() == 0
-            assert all(
-                checked_out <= 15 - completed_count
-                for completed_count, checked_out in checked_out_during_emit
+            # All 15 PUT calls return 200 before paused broadcasts are released
+            put_responses = await asyncio.wait_for(
+                asyncio.gather(*put_tasks), timeout=5.0
             )
-            assert checked_out_during_emit[-1] == (15, 0)
+            assert all(r.status_code == 200 for r in put_responses)
+            await asyncio.wait_for(first_emit_paused.wait(), timeout=5.0)
+            assert test_engine.pool.checkedout() == 0
 
             # 16th concurrent GET /inventory/ succeeds without waiting on broadcasts
             start = time.perf_counter()
@@ -387,12 +391,17 @@ def test_15_concurrent_inventory_updates_paused_in_emit_do_not_block_16th_get_in
                 f"Updated Coffee {pid}" for pid in range(1, 16)
             }
             assert elapsed_ms < 250.0
-            # Confirm broadcasts are still paused when GET succeeded
-            assert all(not task.done() for task in put_tasks)
+            # Broadcast worker is still paused on the 1st queued emit
+            assert in_emit == 1
 
             release_broadcasts.set()
-            put_responses = await asyncio.gather(*put_tasks)
-            assert all(r.status_code == 200 for r in put_responses)
+            await flush_broadcast_queue()
+            assert len(checked_out_during_emit) == 15
+            assert checked_out_during_emit[0][1] <= 14
+            assert all(
+                checked_out == 0 for _idx, checked_out in checked_out_during_emit[1:]
+            )
+            assert checked_out_during_emit[-1] == (15, 0)
 
     _run_async(_run())
 
@@ -568,6 +577,7 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
                 headers=headers,
             )
             assert order_resp.status_code == 200
+            await flush_broadcast_queue()
             order_id = order_resp.json()["id"]
             emitted.clear()
 
@@ -577,11 +587,14 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
                 del_in_use.json()["detail"]
                 == "Cannot delete a product used in existing orders"
             )
+            await flush_broadcast_queue()
             assert emitted == []
 
             # Cancel once -> emits stock_update & order_cancelled; second -> 0 events
             cancel_1 = await client.post(f"/orders/{order_id}/cancel", headers=headers)
             assert cancel_1.status_code == 200
+            assert emitted == []
+            await flush_broadcast_queue()
             cancel_1_json = cancel_1.json()
             assert cancel_1_json["items"][0]["product"]["stock"] == 100
             assert emitted == [
@@ -606,6 +619,7 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
             emitted.clear()
             cancel_2 = await client.post(f"/orders/{order_id}/cancel", headers=headers)
             assert cancel_2.status_code == 200
+            await flush_broadcast_queue()
             assert cancel_2.json()["status"] == "cancelled"
             assert cancel_2.json()["items"][0]["product"]["stock"] == 100
             assert emitted == []
