@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -17,7 +18,7 @@ import pytest  # noqa: E402
 import uvicorn  # noqa: E402
 import websockets  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.pool import QueuePool  # noqa: E402
 
 from tests.conftest import (  # noqa: E402
     build_test_engine,
@@ -25,16 +26,26 @@ from tests.conftest import (  # noqa: E402
     reset_test_database,
 )
 
+_WS_MEMORY_URI = "file:coffee_ws_test?mode=memory&cache=shared"
+_WS_ANCHOR_CONN: sqlite3.Connection | None = None
 if get_configured_database_url() is None:
-    os.environ.setdefault("DATABASE_URL", "sqlite://")
+    _WS_ANCHOR_CONN = sqlite3.connect(_WS_MEMORY_URI, uri=True, check_same_thread=False)
+    os.environ.setdefault("DATABASE_URL", f"sqlite:///{_WS_MEMORY_URI}&uri=true")
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
 from app.main import app  # noqa: E402
 
-test_engine = build_test_engine(
-    "sqlite://",
-    poolclass=StaticPool,
+test_engine = (
+    build_test_engine(
+        f"sqlite:///{_WS_MEMORY_URI}&uri=true",
+        sqlite_connect_args={"uri": True},
+        poolclass=QueuePool,
+        pool_size=20,
+        max_overflow=20,
+    )
+    if get_configured_database_url() is None
+    else build_test_engine("sqlite://")
 )
 _MANAGER_HASH = auth.get_password_hash("manager123")
 
@@ -43,16 +54,11 @@ _MANAGER_HASH = auth.get_password_hash("manager123")
 def _dispose_ws_test_engine():
     yield
     test_engine.dispose()
+    if _WS_ANCHOR_CONN is not None:
+        _WS_ANCHOR_CONN.close()
 
 
 @pytest.fixture(autouse=True)
-def reset_db():
-    prev_engine = database.engine
-    prev_bind = database.SessionLocal.kw.get("bind")
-    database.engine = test_engine
-    database.SessionLocal.configure(bind=test_engine)
-    models.Base.metadata.drop_all(bind=test_engine)
-    models.Base.metadata.create_all(bind=test_engine)
 def reset_db(monkeypatch):
     monkeypatch.setattr(database, "engine", test_engine)
     database.SessionLocal.configure(bind=test_engine)
@@ -68,14 +74,7 @@ def reset_db(monkeypatch):
         db.commit()
     finally:
         db.close()
-    try:
-        yield
-    finally:
-        database.engine = prev_engine
-        if prev_bind is not None:
-            database.SessionLocal.configure(bind=prev_bind)
     yield
-    test_engine.dispose()
 
 
 @pytest.fixture
