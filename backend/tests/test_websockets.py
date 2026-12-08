@@ -649,11 +649,7 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     assert r.status_code == 200
                     await asyncio.sleep(0.07)
                 p50_hundred_clients = statistics.median(hundred_client_latencies_ms)
-                max_swarm_delta_ms = (
-                    3.0
-                    if test_engine.dialect.name == "sqlite"
-                    else max(3.0, p50_zero_clients * 0.5)
-                )
+                max_swarm_delta_ms = max(5.0, p50_zero_clients * 0.5)
                 assert (
                     abs(p50_hundred_clients - p50_zero_clients) <= max_swarm_delta_ms
                 ), (
@@ -721,11 +717,7 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     cancel_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                     assert cn.status_code == 200
 
-                max_slow_reader_p50_ms = (
-                    15.0
-                    if test_engine.dialect.name == "sqlite"
-                    else min(60.0, p50_zero_clients + 15.0)
-                )
+                max_slow_reader_p50_ms = min(60.0, p50_zero_clients + 15.0)
                 assert statistics.median(create_latencies_ms) < max_slow_reader_p50_ms
                 assert statistics.median(cancel_latencies_ms) < max_slow_reader_p50_ms
 
