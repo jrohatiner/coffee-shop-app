@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
-import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import TestRenderer, { act } from 'react-test-renderer'
 import type { Router } from 'next/router'
 import api, { SOCKET_ID_HEADER } from '../lib/api'
 import { clearAuthToken, setAuthToken } from '../hooks/useAuth'
@@ -46,66 +46,13 @@ import Dashboard from '../pages/dashboard'
 import Inventory from '../pages/inventory'
 import Login from '../pages/login'
 import Orders from '../pages/orders'
-
-function makeJwt(
-  sub = 'manager@coffee.test',
-  expOffsetSeconds = 3600,
-  isManager = true,
-  userId = 1
-): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub,
-      user_id: userId,
-      is_manager: isManager,
-      exp: Math.floor(Date.now() / 1000) + expOffsetSeconds,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-function getText(node: ReactTestInstance): string {
-  return node.children
-    .map((child) => (typeof child === 'string' ? child : getText(child)))
-    .join('')
-}
-
-function readHeader(headers: unknown, name: string): string | undefined {
-  if (!headers || typeof headers !== 'object') return undefined
-  const withGetter = headers as { get?: (key: string) => unknown }
-  if (typeof withGetter.get === 'function') {
-    const val = withGetter.get(name)
-    if (typeof val === 'string') return val
-  }
-  const record = headers as Record<string, unknown>
-  const direct = record[name] ?? record[name.toLowerCase()]
-  return typeof direct === 'string' ? direct : undefined
-}
-
-async function flushPromises() {
-  for (let i = 0; i < 6; i += 1) {
-    await Promise.resolve()
-  }
-}
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  getText,
+  readHeader,
+} from './test-helpers'
 
 describe('Shared authenticated SocketProvider across route transitions', () => {
   let prevUseRouter: typeof routerModule.useRouter
@@ -275,7 +222,12 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
       if (cleanPath.endsWith('/auth/token')) {
         return {
           data: {
-            access_token: makeJwt('relogin@coffee.test', 3600, false, 9),
+            access_token: createTestJwt({
+              sub: 'relogin@coffee.test',
+              expOffsetSeconds: 3600,
+              is_manager: false,
+              user_id: 9,
+            }),
             token_type: 'bearer',
           },
           status: 200,
@@ -323,7 +275,15 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
   })
 
   it('keeps 1 WebSocket-first session across 6 route steps, cleans up page listeners, and fires each toast once', async () => {
-    storage.setItem('token', makeJwt('manager@coffee.test', 3600, true, 1))
+    storage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'manager@coffee.test',
+        expOffsetSeconds: 3600,
+        is_manager: true,
+        user_id: 1,
+      })
+    )
 
     const routeSteps: Array<{ path: string; Comp: PageWithTitle }> = [
       { path: '/orders', Comp: Orders },
@@ -491,7 +451,15 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     globals.localStorage = savedStorage
 
     // 2. Initial client hydration pass before passive effects opens 0 connections
-    storage.setItem('token', makeJwt('staff@coffee.test', 3600, false, 2))
+    storage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'staff@coffee.test',
+        expOffsetSeconds: 3600,
+        is_manager: false,
+        user_id: 2,
+      })
+    )
     currentRouter = {
       ...currentRouter,
       pathname: '/orders',
@@ -631,7 +599,15 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
 
   it('guards listener cleanup when socket test doubles omit an off method', async () => {
     includeOffMethod = false
-    storage.setItem('token', makeJwt('barista@coffee.test', 3600, false, 5))
+    storage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'barista@coffee.test',
+        expOffsetSeconds: 3600,
+        is_manager: false,
+        user_id: 5,
+      })
+    )
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
