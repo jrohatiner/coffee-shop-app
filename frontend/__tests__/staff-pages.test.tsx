@@ -77,10 +77,14 @@ const mockUseSocket = jest.fn(
     return { current: enabled ? mockSocket : null }
   }
 )
-jest.mock('../hooks/useSocket', () => ({
-  useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
-    mockUseSocket(onReady, enabled),
-}))
+jest.mock('../hooks/useSocket', () => {
+  const actual = jest.requireActual('../hooks/useSocket')
+  return {
+    ...actual,
+    useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
+      mockUseSocket(onReady, enabled),
+  }
+})
 
 const inputRenderSpy = jest.fn()
 jest.mock('../components/ui/Input', () => {

@@ -16,7 +16,11 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
-import { useSocket } from '../hooks/useSocket'
+import { detachSocketListener, useSocket } from '../hooks/useSocket'
+import {
+  shouldTrackLocalEcho,
+  useLocalEchoSuppression,
+} from '../hooks/useLocalEchoSuppression'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import type { Socket } from 'socket.io-client'
 import {
@@ -26,7 +30,7 @@ import {
   reconcileProductsDelta,
   toProductItem,
 } from '../lib/orderState'
-import { getApiErrorDetail, unrefTimer } from '../types/api'
+import { getApiErrorDetail } from '../types/api'
 
 export type Product = ProductItem
 
@@ -38,7 +42,6 @@ export type ProductDraft = {
 
 const DEFAULT_INVENTORY_PAGE_SIZE = 20
 const EMPTY_DIRTY_DRAFT: Partial<ProductDraft> = {}
-const LOCAL_SOCKET_ECHO_TTL_MS = 1500
 
 export const CreateProductForm = memo(function CreateProductForm({
   onCreated,
@@ -102,8 +105,7 @@ export const CreateProductForm = memo(function CreateProductForm({
   }
 
   return (
-    <section className="border rounded p-3 sm:p-4 space-y-3">
-    <section className="border rounded p-4 flex flex-col gap-3">
+    <section className="border rounded p-3 sm:p-4 flex flex-col gap-3">
       <h2 className="font-semibold text-lg">Create New Product</h2>
       <div className="grid gap-3 max-w-lg">
         <Input
@@ -258,10 +260,8 @@ export const ProductRow = memo(function ProductRow({
   const productLabel = product.name.trim() || `Product #${product.id}`
 
   return (
-    <fieldset className="min-w-0 border rounded p-3 sm:p-4 space-y-2 max-w-lg">
+    <fieldset className="min-w-0 border rounded p-3 sm:p-4 grid gap-2 max-w-lg">
       <legend id={legendId} className="px-1 font-medium break-words">
-    <fieldset className="min-w-0 border rounded p-4 grid gap-2 max-w-lg">
-      <legend id={legendId} className="px-1 font-medium">
         {productLabel}
       </legend>
       <div className="grid gap-2">
@@ -331,8 +331,6 @@ export const ProductRow = memo(function ProductRow({
         />
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" contextLabel={productLabel} onClick={handleSave}>
-      <div className="flex gap-2">
         <Button
           type="button"
           variant="primary"
@@ -450,7 +448,8 @@ export default function Inventory() {
   const confirmDeleteButtonRef = useRef<HTMLButtonElement>(null)
   const isDeletingRef = useRef(false)
   const activeDeleteHandoffIdsRef = useRef<Set<number>>(new Set())
-  const pendingLocalStockRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const echoSuppression = useLocalEchoSuppression()
+  const stockEcho = echoSuppression.queue('stock_update')
   const { prepareFocusHandoff, handoffFocus } = useFocusHandoff()
 
   const getInitialDraft = useCallback(
@@ -562,36 +561,8 @@ export default function Inventory() {
     return () => {
       activeDeletes.clear()
       draftsMap.clear()
-      pendingLocalStockRef.current.forEach((t) => clearTimeout(t))
-      pendingLocalStockRef.current = []
     }
   }, [])
-
-  const armLocalEchoToken = useCallback(
-    (token: ReturnType<typeof setTimeout>) => {
-      const idx = pendingLocalStockRef.current.indexOf(token)
-      if (idx !== -1) {
-        const expiry = setTimeout(() => {
-          const expIdx = pendingLocalStockRef.current.indexOf(expiry)
-          if (expIdx !== -1) pendingLocalStockRef.current.splice(expIdx, 1)
-        }, LOCAL_SOCKET_ECHO_TTL_MS)
-        unrefTimer(expiry)
-        pendingLocalStockRef.current[idx] = expiry
-      }
-    },
-    []
-  )
-
-  const disarmLocalEchoToken = useCallback(
-    (token: ReturnType<typeof setTimeout>) => {
-      const idx = pendingLocalStockRef.current.indexOf(token)
-      if (idx !== -1) {
-        clearTimeout(pendingLocalStockRef.current[idx])
-        pendingLocalStockRef.current.splice(idx, 1)
-      }
-    },
-    []
-  )
 
   const applyProductsDeltaWithHandoff = useCallback(
     (delta: { updated: ProductItem[]; deleted_ids: number[] }) => {
@@ -621,68 +592,49 @@ export default function Inventory() {
   const applyProductsDeltaWithHandoffRef = useRef(applyProductsDeltaWithHandoff)
   applyProductsDeltaWithHandoffRef.current = applyProductsDeltaWithHandoff
 
-  const handleSocket = useCallback((s: Socket) => {
-    socketInstanceRef.current = s
-    const handleStockUpdate = (payload?: unknown) => {
-      const delta = parseStockDelta(payload)
-      if (pendingLocalStockRef.current.length > 0) {
-        const timer = pendingLocalStockRef.current.shift()
-        if (timer) clearTimeout(timer)
+  const handleSocket = useCallback(
+    (s: Socket) => {
+      socketInstanceRef.current = s
+      const handleStockUpdate = (payload?: unknown) => {
+        const delta = parseStockDelta(payload)
+        if (stockEcho.consume()) {
+          if (delta) {
+            applyProductsDeltaWithHandoffRef.current(delta)
+          }
+          return
+        }
+        toast({ title: 'Inventory Changed' })
         if (delta) {
           applyProductsDeltaWithHandoffRef.current(delta)
+          return
         }
-        return
+        loadRef.current()
       }
-      toast({ title: 'Inventory Changed' })
-      if (delta) {
-        applyProductsDeltaWithHandoffRef.current(delta)
-        return
-      }
-      loadRef.current()
-    }
 
-    s.on('stock_update', handleStockUpdate)
+      s.on('stock_update', handleStockUpdate)
 
-    return () => {
-      if (typeof s.off === 'function') {
-        s.off('stock_update', handleStockUpdate)
-      } else if (
-        typeof (s as unknown as { removeListener?: unknown }).removeListener ===
-        'function'
-      ) {
-        ;(
-          s as unknown as {
-            removeListener: (
-              ev: string,
-              fn: (...args: unknown[]) => void
-            ) => void
-          }
-        ).removeListener('stock_update', handleStockUpdate)
+      return () => {
+        detachSocketListener(s, 'stock_update', handleStockUpdate)
+        if (socketInstanceRef.current === s) {
+          socketInstanceRef.current = null
+        }
       }
-      if (socketInstanceRef.current === s) {
-        socketInstanceRef.current = null
-      }
-    }
-  }, [])
+    },
+    [stockEcho]
+  )
   useSocket(handleSocket, Boolean(user), 'inventory')
 
   const createProduct = useCallback(
     async (payload: { name: string; price: number; stock: number }) => {
-      const trackLocalEcho = !(
-        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-      )
-      let stockEchoToken: ReturnType<typeof setTimeout> | null = null
-      if (trackLocalEcho) {
-        stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(stockEchoToken)
-        pendingLocalStockRef.current.push(stockEchoToken)
-      }
+      const stockEchoToken = shouldTrackLocalEcho(socketInstanceRef.current)
+        ? stockEcho.reserve()
+        : null
 
       try {
         const res = await api.post('/inventory/', payload)
         const created = toProductItem(res?.data)
         if (created) {
-          if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)
+          stockEcho.arm(stockEchoToken)
           setLoadError(null)
           setProducts((prev) => {
             const next = reconcileProductsDelta(prev, {
@@ -693,30 +645,23 @@ export default function Inventory() {
             return next
           })
         } else {
-          if (stockEchoToken !== null) disarmLocalEchoToken(stockEchoToken)
+          stockEcho.disarm(stockEchoToken)
           load()
         }
       } catch (e) {
-        if (stockEchoToken !== null) disarmLocalEchoToken(stockEchoToken)
+        stockEcho.disarm(stockEchoToken)
         throw e
       }
     },
-    [armLocalEchoToken, disarmLocalEchoToken, load]
+    [load, stockEcho]
   )
 
   const handleCreated = useCallback(
     (created?: unknown) => {
       const parsed = toProductItem(created)
       if (parsed) {
-        if (!(
-          socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-        )) {
-          const expiry = setTimeout(() => {
-            const idx = pendingLocalStockRef.current.indexOf(expiry)
-            if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
-          }, LOCAL_SOCKET_ECHO_TTL_MS)
-          unrefTimer(expiry)
-          pendingLocalStockRef.current.push(expiry)
+        if (shouldTrackLocalEcho(socketInstanceRef.current)) {
+          stockEcho.armImmediate()
         }
         setLoadError(null)
         setProducts((prev) => {
@@ -731,27 +676,21 @@ export default function Inventory() {
       }
       load()
     },
-    [load]
+    [load, stockEcho]
   )
 
   const save = useCallback(
     async (p: Product): Promise<boolean> => {
-      const trackLocalEcho = !(
-        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-      )
-      let stockEchoToken: ReturnType<typeof setTimeout> | null = null
-      if (trackLocalEcho) {
-        stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(stockEchoToken)
-        pendingLocalStockRef.current.push(stockEchoToken)
-      }
+      const stockEchoToken = shouldTrackLocalEcho(socketInstanceRef.current)
+        ? stockEcho.reserve()
+        : null
 
       try {
         const res = await api.put(`/inventory/${p.id}`, p)
         const updated = toProductItem(res?.data)
         draftsRef.current.delete(p.id)
         if (updated) {
-          if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)
+          stockEcho.arm(stockEchoToken)
           setProducts((prev) => {
             const next = reconcileProductsDelta(prev, {
               updated: [updated],
@@ -762,13 +701,13 @@ export default function Inventory() {
           })
           toast({ title: 'Saved', description: updated.name })
         } else {
-          if (stockEchoToken !== null) disarmLocalEchoToken(stockEchoToken)
+          stockEcho.disarm(stockEchoToken)
           toast({ title: 'Saved', description: p.name })
           await load()
         }
         return true
       } catch {
-        if (stockEchoToken !== null) disarmLocalEchoToken(stockEchoToken)
+        stockEcho.disarm(stockEchoToken)
         toast({
           title: 'Error',
           description: 'Failed to save',
@@ -777,7 +716,7 @@ export default function Inventory() {
         return false
       }
     },
-    [armLocalEchoToken, disarmLocalEchoToken, load]
+    [load, stockEcho]
   )
 
   const requestDeleteProduct = useCallback((id: number) => {
@@ -800,21 +739,15 @@ export default function Inventory() {
         buildDeleteFocusTargets(id, productsRef.current)
       )
       activeDeleteHandoffIdsRef.current.add(id)
-      const trackLocalEcho = !(
-        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-      )
-      let stockEchoToken: ReturnType<typeof setTimeout> | null = null
-      if (trackLocalEcho) {
-        stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(stockEchoToken)
-        pendingLocalStockRef.current.push(stockEchoToken)
-      }
+      const stockEchoToken = shouldTrackLocalEcho(socketInstanceRef.current)
+        ? stockEcho.reserve()
+        : null
 
       try {
         const res = await api.delete(`/inventory/${id}`)
         draftsRef.current.delete(id)
         if (hasDeleteDetail(res?.data)) {
-          if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)
+          stockEcho.arm(stockEchoToken)
           setProducts((prev) => {
             const next = reconcileProductsDelta(prev, {
               updated: [],
@@ -828,7 +761,7 @@ export default function Inventory() {
           handoff.commit()
           toast({ title: 'Product deleted' })
         } else {
-          if (stockEchoToken !== null) disarmLocalEchoToken(stockEchoToken)
+          stockEcho.disarm(stockEchoToken)
           toast({ title: 'Product deleted' })
           await load()
           activeDeleteHandoffIdsRef.current.delete(id)
@@ -839,7 +772,7 @@ export default function Inventory() {
         activeDeleteHandoffIdsRef.current.delete(id)
         handoff.cancel()
         setPendingDeleteProduct(null)
-        if (stockEchoToken !== null) disarmLocalEchoToken(stockEchoToken)
+        stockEcho.disarm(stockEchoToken)
         toast({
           title: 'Error',
           description: getApiErrorDetail(e, 'Failed to delete'),
@@ -847,13 +780,7 @@ export default function Inventory() {
         })
       }
     },
-    [
-      armLocalEchoToken,
-      buildDeleteFocusTargets,
-      disarmLocalEchoToken,
-      load,
-      prepareFocusHandoff,
-    ]
+    [buildDeleteFocusTargets, load, prepareFocusHandoff, stockEcho]
   )
 
   const handleConfirmDeleteProduct = useCallback(async () => {
@@ -920,7 +847,6 @@ export default function Inventory() {
   const endItem = pageOffset + visibleProducts.length
 
   return (
-    <div className="space-y-6">
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Inventory</h1>
 
