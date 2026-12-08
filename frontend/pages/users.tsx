@@ -3,17 +3,11 @@ import { useRouter } from 'next/router'
 import { clearAuthToken, useAuth } from '../hooks/useAuth'
 import {
   memo,
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-import { useAuth } from '../hooks/useAuth'
-import {
-  memo,
   RefObject,
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -23,14 +17,12 @@ import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
-import { useFocusHandoff } from '../hooks/useFocusHandoff'
+import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import {
   getApiErrorDetail,
   getApiErrorStatus,
   type UserOut,
 } from '../types/api'
-import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
-import { getApiErrorDetail, type UserOut } from '../types/api'
 
 export type UserItem = UserOut
 
@@ -65,9 +57,8 @@ export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
   onUnauthorized,
 }: {
-  onCreated: () => void
-  onUnauthorized?: (err: unknown) => void
   onCreated: (created?: unknown) => void
+  onUnauthorized?: (err: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -100,8 +91,7 @@ export const CreateUserForm = memo(function CreateUserForm({
 
     setErrors({})
     try {
-      await api.post('/users/', form)
-      const res = await api.post('/users', form)
+      const res = await api.post('/users/', form)
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
       setForm({ username: '', password: '', is_manager: false })
@@ -124,8 +114,7 @@ export const CreateUserForm = memo(function CreateUserForm({
   }
 
   return (
-    <div className="border rounded p-3 sm:p-4 space-y-3 max-w-lg">
-    <div className="border rounded p-4 flex flex-col gap-3 max-w-lg">
+    <div className="border rounded p-3 sm:p-4 flex flex-col gap-3 max-w-lg">
       <h2 className="font-semibold">Create</h2>
       <Input
         label="Username"
@@ -182,8 +171,7 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
-      <Button className="self-start" onClick={create}>
-      <Button variant="primary" onClick={create}>
+      <Button variant="primary" className="self-start" onClick={create}>
         Create User
       </Button>
     </div>
@@ -344,8 +332,7 @@ export default function Users() {
       offset: (page - 1) * pageSize,
     }
     return api
-      .get('/users/')
-      .get('/users', { params })
+      .get('/users/', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -412,8 +399,7 @@ export default function Users() {
           variant: 'destructive',
         })
       })
-  }, [handleUnauthorized])
-  }, [page, pageSize])
+  }, [handleUnauthorized, page, pageSize])
 
   const loadRef = useRef(load)
   loadRef.current = load
@@ -443,6 +429,8 @@ export default function Users() {
   const handleDismissDeleteModal = useCallback(() => {
     if (!isDeletingRef.current) {
       setPendingDeleteUser(null)
+    }
+  }, [])
   useEffect(() => {
     return () => {
       paginationHandoffRef.current?.cancel()
@@ -544,7 +532,6 @@ export default function Users() {
       try {
         await api.delete(`/users/${id}`)
         toast({ title: 'User deleted' })
-        await load()
         setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
         if (remaining.length === 0 && viewStateRef.current.page > 1) {
@@ -585,7 +572,7 @@ export default function Users() {
         })
       }
     },
-    [handleUnauthorized, load, prepareFocusHandoff]
+    [handleUnauthorized, prepareFocusHandoff]
   )
 
   const handleConfirmDeleteUser = useCallback(async () => {
@@ -603,7 +590,6 @@ export default function Users() {
   const managerCount = useMemo(
     () => users.filter((u) => Boolean(u.is_manager)).length,
     [users]
-    [prepareFocusHandoff]
   )
 
   const handlePrevPage = useCallback(() => {
@@ -645,19 +631,15 @@ export default function Users() {
   if (!user || isNonManager) return null
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold">User Management</h1>
-      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
-      <div className="border rounded p-3 sm:p-4 space-y-2">
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">User Management</h1>
-      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
-      <div className="border rounded p-4 flex flex-col gap-2">
       {user.is_manager !== false && (
-        <CreateUserForm onCreated={load} onUnauthorized={handleUnauthorized} />
-        <CreateUserForm onCreated={handleCreated} />
+        <CreateUserForm
+          onCreated={handleCreated}
+          onUnauthorized={handleUnauthorized}
+        />
       )}
-      <div className="border rounded p-4 space-y-2">
+      <div className="border rounded p-3 sm:p-4 flex flex-col gap-2">
         <h2
           id="existing-users-heading"
           ref={existingUsersHeadingRef}
@@ -692,15 +674,6 @@ export default function Users() {
             aria-labelledby="existing-users-heading"
             className="flex flex-col gap-2"
           >
-            {users.map((u) => (
-              <UserRow
-                key={u.id}
-                user={u}
-                onDelete={del}
-                onRegisterDeleteButton={registerDeleteButton}
-              />
-            ))}
-          <ul aria-labelledby="existing-users-heading" className="space-y-2">
             {users.map((u) => {
               const isSelf =
                 (typeof user.user_id === 'number' && u.id === user.user_id) ||

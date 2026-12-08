@@ -44,9 +44,19 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   })
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+    (url) => {
+      const apiPath = url.pathname.replace(/^\/api(?=\/)/, '')
+      return (
+        (url.origin === 'http://localhost:8000' ||
+          url.origin === 'http://127.0.0.1:3000') &&
+        (apiPath === '/inventory/' || apiPath === '/inventory')
+      )
+    },
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.continue()
+        return
+      }
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return
@@ -61,9 +71,19 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   )
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+    (url) => {
+      const apiPath = url.pathname.replace(/^\/api(?=\/)/, '')
+      return (
+        (url.origin === 'http://localhost:8000' ||
+          url.origin === 'http://127.0.0.1:3000') &&
+        (apiPath === '/orders/' || apiPath === '/orders')
+      )
+    },
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.continue()
+        return
+      }
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return
