@@ -64,7 +64,12 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/inventory',
+    (url) => {
+      const p = url.pathname.startsWith('/api/')
+        ? url.pathname.slice(4)
+        : url.pathname
+      return p === '/inventory' || p === '/inventory/'
+    },
     fulfillJson([
       {
         id: 1,
@@ -99,7 +104,12 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/orders?*',
+    (url) => {
+      const p = url.pathname.startsWith('/api/')
+        ? url.pathname.slice(4)
+        : url.pathname
+      return (p === '/orders' || p === '/orders/') && url.search.length > 0
+    },
     fulfillJson(
       [
         {

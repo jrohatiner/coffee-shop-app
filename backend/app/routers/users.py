@@ -20,8 +20,18 @@ DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
 
 
-def _ensure_username_available(request: Request, username: str) -> None:
+AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context)]
+
+
+def _ensure_manager_and_username_available(
+    request: Request,
+    auth_ctx: auth.AsyncAuthContext,
+    username: str,
+) -> None:
     with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        if not current_user.is_manager:
+            raise HTTPException(403, "Only managers can create users")
         if db.scalars(
             select(models.User).where(models.User.username == username)
         ).first():
@@ -33,7 +43,7 @@ def _insert_created_user(
     username: str,
     hashed_password: str,
     is_manager: bool,
-) -> models.User:
+) -> schemas.UserOut:
     u = models.User(
         username=username,
         hashed_password=hashed_password,
@@ -42,14 +52,13 @@ def _insert_created_user(
     with database.session_scope(request) as db:
         try:
             db.add(u)
+            db.flush()
+            user_out = schemas.UserOut.model_validate(u)
             db.commit()
-            db.refresh(u)
-            _ = (u.id, u.username, u.is_manager)
-            db.expunge(u)
         except IntegrityError as err:
             db.rollback()
             raise HTTPException(400, "Username already exists") from err
-    return u
+    return user_out
 
 
 @router.post("/", response_model=schemas.UserOut)
@@ -57,12 +66,14 @@ def _insert_created_user(
 async def create_user(
     user: schemas.UserCreate,
     request: Request,
-    current_user: CurrentUser,
-) -> models.User:
-    if not current_user.is_manager:
-        raise HTTPException(403, "Only managers can create users")
-
-    await run_in_threadpool(_ensure_username_available, request, user.username)
+    auth_ctx: AsyncAuth,
+) -> schemas.UserOut:
+    await run_in_threadpool(
+        _ensure_manager_and_username_available,
+        request,
+        auth_ctx,
+        user.username,
+    )
 
     custom_hash_fn = (
         get_password_hash

@@ -580,18 +580,12 @@ export default function Inventory() {
           remoteHandoff = candidateHandoff
         }
       }
-      let becameEmptyNonFirstPage = false
-      setProducts((prev) => {
-        const next = reconcileProductsDelta(prev, delta, {
-          appendUnseen: false,
-        })
-        productsRef.current = next
-        if (next.length === 0 && viewStateRef.current.page > 1) {
-          becameEmptyNonFirstPage = true
-        }
-        return next
+      const next = reconcileProductsDelta(productsRef.current, delta, {
+        appendUnseen: false,
       })
-      if (becameEmptyNonFirstPage) {
+      productsRef.current = next
+      setProducts(next)
+      if (next.length === 0 && viewStateRef.current.page > 1) {
         setPage((p) => Math.max(1, p - 1))
       }
       remoteHandoff?.commit()
@@ -785,25 +779,19 @@ export default function Inventory() {
         draftsRef.current.delete(id)
         if (hasDeleteDetail(res?.data)) {
           if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)
-          let becameEmptyNonFirstPage = false
-          setProducts((prev) => {
-            const next = reconcileProductsDelta(
-              prev,
-              {
-                updated: [],
-                deleted_ids: [id],
-              },
-              { appendUnseen: false }
-            )
-            productsRef.current = next
-            if (next.length === 0 && viewStateRef.current.page > 1) {
-              becameEmptyNonFirstPage = true
-            }
-            return next
-          })
+          const next = reconcileProductsDelta(
+            productsRef.current,
+            {
+              updated: [],
+              deleted_ids: [id],
+            },
+            { appendUnseen: false }
+          )
+          productsRef.current = next
+          setProducts(next)
           activeDeleteHandoffIdsRef.current.delete(id)
           setPendingDeleteProduct(null)
-          if (becameEmptyNonFirstPage) {
+          if (next.length === 0 && viewStateRef.current.page > 1) {
             setPage((p) => Math.max(1, p - 1))
           }
           handoff.commit()

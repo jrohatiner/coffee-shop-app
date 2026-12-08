@@ -770,6 +770,37 @@ def test_20_request_put_inventory_burst_executes_20_checkouts(pool_env, monkeypa
     }
 
     async def _run_burst():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            responses = await asyncio.gather(
+                *[
+                    client.put(
+                        f"/inventory/{pid}",
+                        json={
+                            "name": f"Updated Burst Product {pid}",
+                            "price": 4.25,
+                            "stock": 60 + pid,
+                        },
+                        headers=headers,
+                    )
+                    for pid in product_ids
+                ]
+            )
+            await flush_broadcast_queue()
+            return responses
+
+    with _PoolAndCommitTracker(pool_env) as tracker:
+        responses = asyncio.run(_run_burst())
+        assert all(r.status_code == 200 for r in responses)
+        assert tracker.checkouts == 20
+        assert tracker.commits == 20
+        assert tracker.post_commit_selects == []
+
+    assert pool_env.pool.checkedout() == 0
+
+
 def test_auth_and_create_user_execute_on_dedicated_pool_with_zero_anyio_tokens(
     pool_env, monkeypatch
 ):
@@ -978,64 +1009,6 @@ def test_orders_and_inventory_p95_latency_under_60_concurrent_logins(
     assert pool_env.pool.checkedout() == 0
 
 
-def test_authentication_backlog_cap_returns_503_on_overflow(pool_env, monkeypatch):
-    auth.shutdown_password_executor()
-    monkeypatch.setattr(auth, "BCRYPT_MAX_WORKERS", 2)
-    monkeypatch.setattr(auth, "BCRYPT_MAX_QUEUE_SIZE", 2)
-
-    workers_occupied = threading.Barrier(2)
-    both_workers_pinned = threading.Event()
-    release_workers = threading.Event()
-    original_verify = auth.verify_password
-
-    def blocking_verify(plain_password: str, hashed_password: str) -> bool:
-        if not both_workers_pinned.is_set():
-            try:
-                if workers_occupied.wait(timeout=5.0) == 0:
-                    both_workers_pinned.set()
-                else:
-                    both_workers_pinned.wait(timeout=5.0)
-            except threading.BrokenBarrierError:
-                pass
-            release_workers.wait(timeout=5.0)
-        return original_verify(plain_password, hashed_password)
-
-    monkeypatch.setattr(auth, "verify_password", blocking_verify)
-    manager_token = auth.create_access_token({"sub": "manager"})
-    headers = {"Authorization": f"Bearer {manager_token}"}
-
-    async def exercise_cap():
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            responses = await asyncio.gather(
-                *[
-                    client.put(
-                        f"/inventory/{pid}",
-                        json={
-                            "name": f"Updated Burst Product {pid}",
-                            "price": 4.25,
-                            "stock": 60 + pid,
-                        },
-                        headers=headers,
-                    )
-                    for pid in product_ids
-                ]
-            )
-            await flush_broadcast_queue()
-            return responses
-
-    with _PoolAndCommitTracker(pool_env) as tracker:
-        responses = asyncio.run(_run_burst())
-        assert all(r.status_code == 200 for r in responses)
-        assert tracker.checkouts == 20
-        assert tracker.commits == 20
-        assert tracker.post_commit_selects == []
-
-    assert pool_env.pool.checkedout() == 0
-
-
 def test_delete_user_revokes_bearer_token_on_very_next_request(pool_env, monkeypatch):
     from app.websockets import sio
 
@@ -1097,6 +1070,39 @@ def test_delete_user_revokes_bearer_token_on_very_next_request(pool_env, monkeyp
         assert next_async.json()["detail"] == "Could not validate credentials"
 
     assert pool_env.pool.checkedout() == 0
+
+
+def test_authentication_backlog_cap_returns_503_on_overflow(pool_env, monkeypatch):
+    auth.shutdown_password_executor()
+    monkeypatch.setattr(auth, "BCRYPT_MAX_WORKERS", 2)
+    monkeypatch.setattr(auth, "BCRYPT_MAX_QUEUE_SIZE", 2)
+
+    workers_occupied = threading.Barrier(2)
+    both_workers_pinned = threading.Event()
+    release_workers = threading.Event()
+    original_verify = auth.verify_password
+
+    def blocking_verify(plain_password: str, hashed_password: str) -> bool:
+        if not both_workers_pinned.is_set():
+            try:
+                if workers_occupied.wait(timeout=5.0) == 0:
+                    both_workers_pinned.set()
+                else:
+                    both_workers_pinned.wait(timeout=5.0)
+            except threading.BrokenBarrierError:
+                pass
+            release_workers.wait(timeout=5.0)
+        return original_verify(plain_password, hashed_password)
+
+    monkeypatch.setattr(auth, "verify_password", blocking_verify)
+    manager_token = auth.create_access_token({"sub": "manager"})
+    headers = {"Authorization": f"Bearer {manager_token}"}
+
+    async def exercise_cap():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
             # Fill 2 active worker slots + 2 queued backlog slots (total capacity = 4)
             admitted_tasks = [
                 asyncio.create_task(
