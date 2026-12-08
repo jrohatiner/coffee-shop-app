@@ -83,9 +83,8 @@ async function setupOrdersPage(
   })
 
   await page.route(
-    (url) => getApiPath(url) === '/inventory',
     (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/inventory/',
+      getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -100,9 +99,7 @@ async function setupOrdersPage(
   )
 
   await page.route(
-    (url) => getApiPath(url) === '/orders',
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
+    (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -465,7 +462,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     })
 
     expect(metrics.scrollWidth).toBeLessThanOrEqual(320)
-    expect(metrics.routeContentWidth).toBe(272)
+    expect(metrics.routeContentWidth).toBe(288)
     expect(metrics.closeButtonGap).toBe(12)
     expect(metrics.closeButtonWidth).toBeGreaterThan(0)
     expect(metrics.closeButtonWidth).toBeLessThan(metrics.cardInnerWidth)

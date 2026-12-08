@@ -509,6 +509,10 @@ export class TestElement extends TestNode {
     return this.querySelectorAll(selector)[0] ?? null
   }
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
   querySelectorAll(selector: string): TestElement[] {
     const results: TestElement[] = []
     const visit = (node: TestNode) => {
