@@ -64,16 +64,27 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/inventory',
-    fulfillJson([
-      {
-        id: 1,
-        name: 'Single Origin Ethiopian Espresso',
-        price: 4.5,
-        stock: 24,
-      },
-      { id: 2, name: 'Caramelized Oat Milk Cortado', price: 5.75, stock: 12 },
-    ])
+    (url) => {
+      const p = url.pathname.startsWith('/api/')
+        ? url.pathname.slice(4)
+        : url.pathname
+      return p === '/inventory' || p === '/inventory/'
+    },
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.continue()
+        return
+      }
+      await fulfillJson([
+        {
+          id: 1,
+          name: 'Single Origin Ethiopian Espresso',
+          price: 4.5,
+          stock: 24,
+        },
+        { id: 2, name: 'Caramelized Oat Milk Cortado', price: 5.75, stock: 12 },
+      ])(route, route.request())
+    }
   )
 
   await page.route(
@@ -99,7 +110,12 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/orders?*',
+    (url) => {
+      const p = url.pathname.startsWith('/api/')
+        ? url.pathname.slice(4)
+        : url.pathname
+      return (p === '/orders' || p === '/orders/') && url.search.length > 0
+    },
     fulfillJson(
       [
         {
@@ -129,19 +145,30 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/users',
-    fulfillJson([
-      {
-        id: 1,
-        username: 'manager_alice_coffee_shop_operations',
-        is_manager: true,
-      },
-      {
-        id: 2,
-        username: 'barista_supercalifragilistic_username',
-        is_manager: false,
-      },
-    ])
+    (url) => {
+      const p = url.pathname.startsWith('/api/')
+        ? url.pathname.slice(4)
+        : url.pathname
+      return p === '/users' || p === '/users/'
+    },
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.continue()
+        return
+      }
+      await fulfillJson([
+        {
+          id: 1,
+          username: 'manager_alice_coffee_shop_operations',
+          is_manager: true,
+        },
+        {
+          id: 2,
+          username: 'barista_supercalifragilistic_username',
+          is_manager: false,
+        },
+      ])(route, route.request())
+    }
   )
 }
 

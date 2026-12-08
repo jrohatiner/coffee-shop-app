@@ -119,6 +119,9 @@ def test_context(monkeypatch):
         local_app = FastAPI()
         local_app.include_router(orders_router.router, prefix="/orders")
         local_app.include_router(inventory_router.router, prefix="/inventory")
+        from app import websockets as websockets_module
+
+        prev_fastapi_app = websockets_module._fastapi_app
         init_websockets(local_app)
         local_app.dependency_overrides[get_db] = local_override_get_db
         local_app.dependency_overrides[auth.get_current_user] = lambda: staff
@@ -127,13 +130,16 @@ def test_context(monkeypatch):
         monkeypatch.setattr(sio, "emit", emit_mock)
 
         test_client = TestClient(local_app)
-        yield {
-            "client": test_client,
-            "SessionLocal": LocalSession,
-            "user": staff,
-            "products": {"espresso": espresso, "latte": latte},
-            "emit_mock": emit_mock,
-        }
+        try:
+            yield {
+                "client": test_client,
+                "SessionLocal": LocalSession,
+                "user": staff,
+                "products": {"espresso": espresso, "latte": latte},
+                "emit_mock": emit_mock,
+            }
+        finally:
+            websockets_module._fastapi_app = prev_fastapi_app
     finally:
         db.close()
         if engine.dialect.name != "postgresql":

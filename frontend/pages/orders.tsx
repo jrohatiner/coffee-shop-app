@@ -316,8 +316,7 @@ export const OrderCreator = memo(function OrderCreator({
         reconciledInPlace =
           (await onSubmitOrder({ status: currentStatus, items })) === true
       } else {
-        await api.post('/orders/', { status, items })
-        await api.post('/orders', { status: currentStatus, items })
+        await api.post('/orders/', { status: currentStatus, items })
       }
       setOrderError(null)
       toast({ title: 'Order created' })
@@ -442,6 +441,7 @@ export const OrderRow = memo(function OrderRow({
           {order.status !== 'cancelled' && order.status !== 'completed' && (
             <Button
               ref={setCancelButtonRef}
+              variant="destructive"
               contextLabel={contextLabel}
               onClick={() => onCancel(order.id)}
             >
