@@ -44,6 +44,7 @@ test_engine = build_test_engine(
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 from app import auth, models, schemas  # noqa: E402
+from app import websockets as websockets_mod  # noqa: E402
 from app.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import inventory as inventory_router  # noqa: E402
@@ -119,6 +120,7 @@ def test_context(monkeypatch):
         local_app = FastAPI()
         local_app.include_router(orders_router.router, prefix="/orders")
         local_app.include_router(inventory_router.router, prefix="/inventory")
+        prev_ws_app = websockets_mod._fastapi_app
         init_websockets(local_app)
         local_app.dependency_overrides[get_db] = local_override_get_db
         local_app.dependency_overrides[auth.get_current_user] = lambda: staff
@@ -127,13 +129,16 @@ def test_context(monkeypatch):
         monkeypatch.setattr(sio, "emit", emit_mock)
 
         test_client = TestClient(local_app)
-        yield {
-            "client": test_client,
-            "SessionLocal": LocalSession,
-            "user": staff,
-            "products": {"espresso": espresso, "latte": latte},
-            "emit_mock": emit_mock,
-        }
+        try:
+            yield {
+                "client": test_client,
+                "SessionLocal": LocalSession,
+                "user": staff,
+                "products": {"espresso": espresso, "latte": latte},
+                "emit_mock": emit_mock,
+            }
+        finally:
+            websockets_mod._fastapi_app = prev_ws_app
     finally:
         db.close()
         if engine.dialect.name != "postgresql":

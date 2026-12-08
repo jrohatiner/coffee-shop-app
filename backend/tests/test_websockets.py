@@ -46,14 +46,8 @@ def _dispose_ws_test_engine():
 
 
 @pytest.fixture(autouse=True)
-def reset_db():
-    prev_engine = database.engine
-    prev_bind = database.SessionLocal.kw.get("bind")
-    database.engine = test_engine
-    database.SessionLocal.configure(bind=test_engine)
-    models.Base.metadata.drop_all(bind=test_engine)
-    models.Base.metadata.create_all(bind=test_engine)
 def reset_db(monkeypatch):
+    prev_bind = database.SessionLocal.kw.get("bind")
     monkeypatch.setattr(database, "engine", test_engine)
     database.SessionLocal.configure(bind=test_engine)
     reset_test_database(test_engine)
@@ -71,11 +65,8 @@ def reset_db(monkeypatch):
     try:
         yield
     finally:
-        database.engine = prev_engine
         if prev_bind is not None:
             database.SessionLocal.configure(bind=prev_bind)
-    yield
-    test_engine.dispose()
 
 
 @pytest.fixture
