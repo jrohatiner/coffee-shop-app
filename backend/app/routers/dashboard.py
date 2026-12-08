@@ -1,10 +1,10 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import auth, models, schemas
+from app import auth, models, sales_rollups
 from app.database import get_db
 
 router = APIRouter()
@@ -18,17 +18,18 @@ def summary(
     if not current_user.is_manager:
         raise HTTPException(403, "Only managers can view dashboard summary")
     raw_total = db.scalar(
-        select(
-            func.coalesce(
-                func.sum(models.OrderItem.quantity * models.Product.price),
-                0.0,
+        select(models.SalesReport.total_sales).where(
+            models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
+            models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
+        )
+    )
+    if raw_total is None and sales_rollups.ensure_rollups_initialized_for_read(db):
+        raw_total = db.scalar(
+            select(models.SalesReport.total_sales).where(
+                models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
+                models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
             )
         )
-        .select_from(models.Order)
-        .join(models.OrderItem, models.OrderItem.order_id == models.Order.id)
-        .join(models.Product, models.Product.id == models.OrderItem.product_id)
-        .where(models.Order.status != schemas.OrderStatus.CANCELLED.value)
-    )
     total_sales = round(float(raw_total or 0.0), 2)
     recent = list(
         db.scalars(

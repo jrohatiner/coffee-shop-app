@@ -15,6 +15,7 @@ from .auth import (
 from .database import Base, engine
 from .routers import auth as auth_router
 from .routers import dashboard, inventory, orders, reports, users
+from .sales_rollups import ensure_sales_rollups
 from .websockets import (
     init_websockets,
     start_broadcast_worker,
@@ -61,6 +62,7 @@ def ensure_indexes(bind_engine: Engine | Connection = engine) -> None:
 with engine.begin() as conn:
     Base.metadata.create_all(bind=conn)
     ensure_indexes(bind_engine=conn)
+    ensure_sales_rollups(bind_engine=conn)
 
 
 @asynccontextmanager

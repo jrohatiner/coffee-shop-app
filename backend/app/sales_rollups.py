@@ -1,0 +1,434 @@
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import bindparam, delete, func, inspect, select, text
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
+
+from app import models, schemas
+
+LIFETIME_REPORT_TYPE = "lifetime"
+PERIOD_REPORT_TYPES: tuple[str, ...] = ("daily", "weekly", "monthly")
+ROLLUP_TYPE_RANK: dict[str, int] = {
+    "daily": 0,
+    "weekly": 1,
+    "monthly": 2,
+    LIFETIME_REPORT_TYPE: 3,
+}
+LIFETIME_BUCKET_START = datetime(1970, 1, 1, tzinfo=UTC)
+
+_POSTGRES_TRUNC_UNIT: dict[str, str] = {
+    "daily": "day",
+    "weekly": "week",
+    "monthly": "month",
+}
+
+_UPSERT_ROLLUP_SQL = text(
+    """
+    INSERT INTO sales_reports (
+        report_type, created_at, total_sales, active_order_count
+    )
+    VALUES (:report_type, :created_at, :initial_sales, :initial_count)
+    ON CONFLICT (report_type, created_at) DO UPDATE SET
+        total_sales = CASE
+            WHEN sales_reports.active_order_count + :count_delta > 0
+            THEN sales_reports.total_sales + :sales_delta
+            ELSE 0.0
+        END,
+        active_order_count = CASE
+            WHEN sales_reports.active_order_count + :count_delta > 0
+            THEN sales_reports.active_order_count + :count_delta
+            ELSE 0
+        END
+    """
+).bindparams(bindparam("created_at", type_=models._UTCDateTime()))
+
+
+def bucket_expression(dialect_name: str, report_type: str) -> ColumnElement[Any]:
+    if dialect_name == "sqlite":
+        if report_type == "daily":
+            return func.date(models.Order.created_at)
+        if report_type == "weekly":
+            return func.date(models.Order.created_at, "-6 days", "weekday 1")
+        if report_type == "monthly":
+            return func.date(models.Order.created_at, "start of month")
+        raise ValueError(f"Unsupported report_type: {report_type}")
+
+    trunc_unit = _POSTGRES_TRUNC_UNIT.get(report_type)
+    if trunc_unit is None:
+        raise ValueError(f"Unsupported report_type: {report_type}")
+    return func.date_trunc(trunc_unit, models.Order.created_at)
+
+
+def normalize_bucket_start(bucket: Any) -> datetime:
+    if isinstance(bucket, datetime):
+        if bucket.tzinfo is None:
+            return bucket.replace(tzinfo=UTC)
+        return bucket.astimezone(UTC)
+    if isinstance(bucket, date):
+        return datetime(bucket.year, bucket.month, bucket.day, tzinfo=UTC)
+    parsed = date.fromisoformat(str(bucket)[:10])
+    return datetime(parsed.year, parsed.month, parsed.day, tzinfo=UTC)
+
+
+def compute_bucket_starts(created_at: datetime) -> list[tuple[str, datetime]]:
+    """Return all affected rollup buckets in deterministic lock order."""
+    utc_dt = (
+        created_at.replace(tzinfo=UTC)
+        if created_at.tzinfo is None
+        else created_at.astimezone(UTC)
+    )
+    day_start = datetime(utc_dt.year, utc_dt.month, utc_dt.day, tzinfo=UTC)
+    week_start = day_start - timedelta(days=day_start.weekday())
+    month_start = datetime(utc_dt.year, utc_dt.month, 1, tzinfo=UTC)
+    return [
+        ("daily", day_start),
+        ("weekly", week_start),
+        ("monthly", month_start),
+        (LIFETIME_REPORT_TYPE, LIFETIME_BUCKET_START),
+    ]
+
+
+def has_lifetime_rollup(db: Session) -> bool:
+    return (
+        db.scalar(
+            select(models.SalesReport.id).where(
+                models.SalesReport.report_type == LIFETIME_REPORT_TYPE,
+                models.SalesReport.created_at == LIFETIME_BUCKET_START,
+            )
+        )
+        is not None
+    )
+
+
+def has_active_orders(db: Session, *, exclude_order_id: int | None = None) -> bool:
+    stmt = (
+        select(models.Order.id)
+        .join(models.OrderItem, models.OrderItem.order_id == models.Order.id)
+        .where(
+            models.Order.status != schemas.OrderStatus.CANCELLED.value,
+            models.OrderItem.product_id.is_not(None),
+        )
+        .limit(1)
+    )
+    if exclude_order_id is not None:
+        stmt = stmt.where(models.Order.id != exclude_order_id)
+    return db.scalar(stmt) is not None
+
+
+def _upsert_rollup_bucket(
+    db: Session,
+    report_type: str,
+    bucket_start: datetime,
+    sales_delta: float,
+    order_count_delta: int,
+) -> None:
+    if sales_delta == 0.0 and order_count_delta == 0:
+        return
+
+    initial_count = max(0, order_count_delta)
+    initial_sales = float(sales_delta) if initial_count > 0 else 0.0
+
+    dialect_name = db.get_bind().dialect.name
+    if dialect_name in ("sqlite", "postgresql"):
+        db.execute(
+            _UPSERT_ROLLUP_SQL,
+            {
+                "report_type": report_type,
+                "created_at": bucket_start,
+                "initial_sales": initial_sales,
+                "initial_count": initial_count,
+                "sales_delta": float(sales_delta),
+                "count_delta": int(order_count_delta),
+            },
+        )
+        return
+
+    existing = db.scalars(
+        select(models.SalesReport)
+        .where(
+            models.SalesReport.report_type == report_type,
+            models.SalesReport.created_at == bucket_start,
+        )
+        .with_for_update()
+    ).first()
+    if existing is None:
+        db.add(
+            models.SalesReport(
+                report_type=report_type,
+                created_at=bucket_start,
+                total_sales=initial_sales,
+                active_order_count=initial_count,
+            )
+        )
+    else:
+        next_count = existing.active_order_count + order_count_delta
+        if next_count <= 0:
+            existing.active_order_count = 0
+            existing.total_sales = 0.0
+        else:
+            existing.active_order_count = next_count
+            existing.total_sales = float(existing.total_sales) + sales_delta
+
+
+def apply_order_sales_delta(
+    db: Session,
+    created_at: datetime,
+    sales_delta: float,
+    order_count_delta: int,
+) -> None:
+    """Atomically apply a sales and order-count delta in deterministic lock order."""
+    if sales_delta == 0.0 and order_count_delta == 0:
+        return
+    for report_type, bucket_start in compute_bucket_starts(created_at):
+        _upsert_rollup_bucket(
+            db,
+            report_type=report_type,
+            bucket_start=bucket_start,
+            sales_delta=sales_delta,
+            order_count_delta=order_count_delta,
+        )
+
+
+def apply_multi_bucket_sales_deltas(
+    db: Session,
+    bucket_deltas: dict[tuple[str, datetime], float],
+) -> None:
+    """Apply revenue-only deltas across multiple buckets in deterministic lock order."""
+    ordered_keys = sorted(
+        bucket_deltas.keys(),
+        key=lambda key: (ROLLUP_TYPE_RANK[key[0]], key[1]),
+    )
+    for report_type, bucket_start in ordered_keys:
+        delta = bucket_deltas[(report_type, bucket_start)]
+        if delta == 0.0:
+            continue
+        _upsert_rollup_bucket(
+            db,
+            report_type=report_type,
+            bucket_start=bucket_start,
+            sales_delta=delta,
+            order_count_delta=0,
+        )
+
+
+def record_order_created(
+    db: Session,
+    order: models.Order,
+    order_total: float,
+    *,
+    has_active_items: bool,
+) -> None:
+    if order.status == schemas.OrderStatus.CANCELLED.value or not has_active_items:
+        return
+    if has_lifetime_rollup(db) or not has_active_orders(db, exclude_order_id=order.id):
+        apply_order_sales_delta(db, order.created_at, order_total, 1)
+    else:
+        backfill_sales_reports(db)
+
+
+def record_order_status_transition(
+    db: Session,
+    order: models.Order,
+    *,
+    was_active: bool,
+    is_active: bool,
+    order_total: float,
+    has_active_items: bool,
+) -> None:
+    if was_active == is_active or not has_active_items:
+        return
+    if not has_lifetime_rollup(db):
+        backfill_sales_reports(db)
+        return
+    if was_active and not is_active:
+        apply_order_sales_delta(db, order.created_at, -order_total, -1)
+    else:
+        apply_order_sales_delta(db, order.created_at, order_total, 1)
+
+
+def reconcile_product_price_change(
+    db: Session,
+    product_id: int,
+    old_price: float,
+    new_price: float,
+) -> None:
+    price_delta = float(new_price) - float(old_price)
+    if price_delta == 0.0:
+        return
+
+    if not has_lifetime_rollup(db):
+        if has_active_orders(db):
+            backfill_sales_reports(db)
+        return
+
+    affected_rows = db.execute(
+        select(models.Order.created_at, models.OrderItem.quantity)
+        .select_from(models.OrderItem)
+        .join(models.Order, models.Order.id == models.OrderItem.order_id)
+        .where(
+            models.OrderItem.product_id == product_id,
+            models.Order.status != schemas.OrderStatus.CANCELLED.value,
+        )
+    ).all()
+    if not affected_rows:
+        return
+
+    bucket_deltas: dict[tuple[str, datetime], float] = {}
+    for order_created_at, quantity in affected_rows:
+        item_delta = float(quantity) * price_delta
+        for key in compute_bucket_starts(order_created_at):
+            bucket_deltas[key] = bucket_deltas.get(key, 0.0) + item_delta
+
+    apply_multi_bucket_sales_deltas(db, bucket_deltas)
+
+
+def ensure_sales_rollup_schema(conn: Connection) -> None:
+    """Ensure legacy sales_reports tables have active_order_count and a unique index."""
+    inspector = inspect(conn)
+    if "sales_reports" not in inspector.get_table_names():
+        return
+
+    existing_columns = {col["name"] for col in inspector.get_columns("sales_reports")}
+    if "active_order_count" not in existing_columns:
+        conn.execute(
+            text(
+                "ALTER TABLE sales_reports "
+                "ADD COLUMN active_order_count INTEGER NOT NULL DEFAULT 0"
+            )
+        )
+
+    existing_indexes = {
+        idx["name"]: idx
+        for idx in inspector.get_indexes("sales_reports")
+        if idx.get("name") is not None
+    }
+    target_idx = existing_indexes.get("ix_sales_reports_report_type_created_at")
+    if target_idx is not None and not target_idx.get("unique"):
+        conn.execute(text("DELETE FROM sales_reports"))
+        conn.execute(text("DROP INDEX ix_sales_reports_report_type_created_at"))
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX ix_sales_reports_report_type_created_at "
+                "ON sales_reports (report_type, created_at)"
+            )
+        )
+
+
+def backfill_sales_reports(db: Session, *, force: bool = False) -> bool:
+    """Idempotently populate sales_reports from existing non-cancelled orders."""
+    live_row = db.execute(
+        select(
+            func.count(func.distinct(models.Order.id)),
+            func.coalesce(
+                func.sum(models.OrderItem.quantity * models.Product.price), 0.0
+            ),
+        )
+        .select_from(models.Order)
+        .join(models.OrderItem, models.OrderItem.order_id == models.Order.id)
+        .join(models.Product, models.Product.id == models.OrderItem.product_id)
+        .where(models.Order.status != schemas.OrderStatus.CANCELLED.value)
+    ).one()
+    live_order_count = int(live_row[0] or 0)
+    live_total = float(live_row[1] or 0.0)
+
+    if not force:
+        lifetime_row = db.scalars(
+            select(models.SalesReport).where(
+                models.SalesReport.report_type == LIFETIME_REPORT_TYPE,
+                models.SalesReport.created_at == LIFETIME_BUCKET_START,
+            )
+        ).first()
+        if live_order_count == 0 and lifetime_row is None:
+            has_any_rollup = (
+                db.scalar(select(models.SalesReport.id).limit(1)) is not None
+            )
+            if not has_any_rollup:
+                return False
+        elif (
+            lifetime_row is not None
+            and lifetime_row.active_order_count == live_order_count
+            and abs(round(float(lifetime_row.total_sales), 2) - round(live_total, 2))
+            < 0.005
+        ):
+            return False
+
+    db.execute(delete(models.SalesReport))
+
+    if live_order_count == 0:
+        return True
+
+    dialect_name = db.get_bind().dialect.name
+    rollup_rows: list[models.SalesReport] = []
+
+    for report_type in PERIOD_REPORT_TYPES:
+        bucket_col = bucket_expression(dialect_name, report_type).label("bucket")
+        rows = db.execute(
+            select(
+                bucket_col,
+                func.coalesce(
+                    func.sum(models.OrderItem.quantity * models.Product.price), 0.0
+                ),
+                func.count(func.distinct(models.Order.id)),
+            )
+            .select_from(models.Order)
+            .join(models.OrderItem, models.OrderItem.order_id == models.Order.id)
+            .join(models.Product, models.Product.id == models.OrderItem.product_id)
+            .where(models.Order.status != schemas.OrderStatus.CANCELLED.value)
+            .group_by(bucket_col)
+        ).all()
+        for bucket_value, total_value, order_count in rows:
+            rollup_rows.append(
+                models.SalesReport(
+                    report_type=report_type,
+                    created_at=normalize_bucket_start(bucket_value),
+                    total_sales=float(total_value or 0.0),
+                    active_order_count=int(order_count or 0),
+                )
+            )
+
+    rollup_rows.append(
+        models.SalesReport(
+            report_type=LIFETIME_REPORT_TYPE,
+            created_at=LIFETIME_BUCKET_START,
+            total_sales=live_total,
+            active_order_count=live_order_count,
+        )
+    )
+    db.add_all(rollup_rows)
+    db.flush()
+    return True
+
+
+def ensure_rollups_initialized_for_read(db: Session) -> bool:
+    """Lazy backfill fallback for tests/environments that seed orders directly."""
+    if has_lifetime_rollup(db):
+        return False
+    if not has_active_orders(db):
+        return False
+    changed = backfill_sales_reports(db)
+    if changed:
+        db.commit()
+    return changed
+
+
+def ensure_sales_rollups(bind_engine: Engine | Connection) -> None:
+    """Run rollup schema checks and idempotent backfill on startup."""
+
+    def _run_on_conn(conn: Connection) -> None:
+        ensure_sales_rollup_schema(conn)
+        with Session(bind=conn, autoflush=False, expire_on_commit=False) as db:
+            backfill_sales_reports(db)
+
+    if isinstance(bind_engine, Connection):
+        if bind_engine.in_transaction():
+            _run_on_conn(bind_engine)
+        else:
+            with bind_engine.begin():
+                _run_on_conn(bind_engine)
+    else:
+        with bind_engine.begin() as conn:
+            _run_on_conn(conn)

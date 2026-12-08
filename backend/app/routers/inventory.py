@@ -6,7 +6,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import auth, database, models, schemas
+from app import auth, database, models, sales_rollups, schemas
 from app.database import get_db
 from app.websockets import (
     STOCK_ROOMS,
@@ -73,16 +73,25 @@ def _update_inventory_sync(
             raise HTTPException(403, "Only managers can update products")
 
         product = db.scalars(
-            select(models.Product).where(models.Product.id == product_id)
+            select(models.Product)
+            .where(models.Product.id == product_id)
+            .with_for_update()
         ).first()
         if not product:
             raise HTTPException(404, "Product not found")
 
+        old_price = float(product.price)
         product.name = product_update.name
         product.price = product_update.price
         product.stock = product_update.stock
 
         db.flush()
+        sales_rollups.reconcile_product_price_change(
+            db,
+            product_id=product_id,
+            old_price=old_price,
+            new_price=float(product.price),
+        )
         product_out = _to_product_out(product)
         stock_delta = _serialize_stock_delta(updated=[product_out], deleted_ids=[])
         db.commit()
