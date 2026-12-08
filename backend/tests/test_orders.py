@@ -44,6 +44,7 @@ test_engine = build_test_engine(
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 from app import auth, models, schemas  # noqa: E402
+from app import websockets as websockets_module  # noqa: E402
 from app.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import inventory as inventory_router  # noqa: E402
@@ -94,6 +95,7 @@ def test_context(monkeypatch):
     reset_test_database(engine)
     LocalSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+    prev_ws_app = websockets_module._fastapi_app
     db = LocalSession()
     try:
         staff = models.User(
@@ -135,6 +137,7 @@ def test_context(monkeypatch):
             "emit_mock": emit_mock,
         }
     finally:
+        websockets_module._fastapi_app = prev_ws_app
         db.close()
         if engine.dialect.name != "postgresql":
             models.Base.metadata.drop_all(bind=engine)
