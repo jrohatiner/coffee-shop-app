@@ -614,10 +614,6 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     let deleteGate: ReturnType<typeof createDeferred<void>> | null = null
     let getCalls = 0
 
-    api.get = (async (url: string) => {
-      assert.equal(url, '/users/')
-      if (reloadGate) {
-        await reloadGate.promise
     api.get = (async (url: string, config?: MockGetConfig) => {
       assert.equal(url, '/users')
       getCalls += 1

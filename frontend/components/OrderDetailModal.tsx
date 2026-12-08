@@ -71,10 +71,8 @@ export default function OrderDetailModal({
       onOpenChange={onClose}
       aria-labelledby={titleId}
     >
-      <div className="space-y-2 min-w-0 break-words">
+      <div className="flex flex-col items-start gap-2 min-w-0 break-words">
         <h2 id={titleId} className="text-lg font-semibold break-words">
-      <div className="flex flex-col items-start gap-2">
-        <h2 id={titleId} className="text-lg font-semibold">
           Order #{order.id}
         </h2>
         <div className="break-words">Status: {displayStatus}</div>
