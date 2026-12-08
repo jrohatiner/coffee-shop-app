@@ -1,9 +1,8 @@
 import os
 import statistics
 import sys
-import tempfile
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -13,21 +12,6 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from tests.conftest import (  # noqa: E402
-    build_test_engine,
-    get_configured_database_url,
-    reset_test_database,
-)
-
-_BOOTSTRAP_DB_PATH: str | None = None
-_TEST_DB_PATH: str | None = None
-if get_configured_database_url() is None:
-    _BOOTSTRAP_DB_FD, _BOOTSTRAP_DB_PATH = tempfile.mkstemp(suffix=".db")
-    os.close(_BOOTSTRAP_DB_FD)
-    _TEST_DB_FD, _TEST_DB_PATH = tempfile.mkstemp(suffix=".db")
-    os.close(_TEST_DB_FD)
-    os.environ.setdefault("DATABASE_URL", f"sqlite:///{_BOOTSTRAP_DB_PATH}")
-
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-order-tests")
 
 import pytest  # noqa: E402
@@ -35,110 +19,71 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import TypeAdapter  # noqa: E402
 from sqlalchemy import event  # noqa: E402
-from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
-test_engine = build_test_engine(
-    f"sqlite:///{_TEST_DB_PATH}" if _TEST_DB_PATH else "sqlite:///:memory:"
-)
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-
 from app import auth, models, schemas  # noqa: E402
-from app.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import inventory as inventory_router  # noqa: E402
 from app.routers import orders as orders_router  # noqa: E402
 from app.routers.orders import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE  # noqa: E402
 from app.websockets import init_websockets, sio  # noqa: E402
+from tests.conftest import TestingSessionLocal, test_engine  # noqa: E402
+from tests.harness import (  # noqa: E402
+    auth_headers as make_auth_headers,
+)
+from tests.harness import (  # noqa: E402
+    create_user,
+    isolated_db_env,
+    naive_utc,
+    override_app_db,
+    reset_test_database,
+)
 
 _TEST_PASSWORD_HASH = auth.get_password_hash("testpass123")
 
 
-def _naive_utc(
-    year: int,
-    month: int,
-    day: int,
-    hour: int = 0,
-    minute: int = 0,
-    second: int = 0,
-    microsecond: int = 0,
-) -> datetime:
-    return datetime(
-        year, month, day, hour, minute, second, microsecond, tzinfo=UTC
-    ).replace(tzinfo=None)
-
-
-@pytest.fixture(scope="session", autouse=True)
-def cleanup_bootstrap_db():
-    yield
-    test_engine.dispose()
-    for path in (_BOOTSTRAP_DB_PATH, _TEST_DB_PATH):
-        if path and os.path.exists(path):
-            os.remove(path)
-
-
-def override_get_db():
-    db = TestingSessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 @pytest.fixture()
 def test_context(monkeypatch):
-    engine = build_test_engine(
+    with isolated_db_env(
         "sqlite:///:memory:",
         poolclass=StaticPool,
-    )
-    reset_test_database(engine)
-    LocalSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        drop_on_exit=True,
+    ) as (_, LocalSession):
+        db = LocalSession()
+        try:
+            staff = models.User(
+                username="staff",
+                hashed_password=auth.get_password_hash("staff123"),
+                is_manager=False,
+            )
+            espresso = models.Product(name="Espresso", price=3.0, stock=100)
+            latte = models.Product(name="Latte", price=4.5, stock=80)
+            db.add_all([staff, espresso, latte])
+            db.commit()
+            db.refresh(staff)
+            db.refresh(espresso)
+            db.refresh(latte)
 
-    db = LocalSession()
-    try:
-        staff = models.User(
-            username="staff",
-            hashed_password=auth.get_password_hash("staff123"),
-            is_manager=False,
-        )
-        espresso = models.Product(name="Espresso", price=3.0, stock=100)
-        latte = models.Product(name="Latte", price=4.5, stock=80)
-        db.add_all([staff, espresso, latte])
-        db.commit()
-        db.refresh(staff)
-        db.refresh(espresso)
-        db.refresh(latte)
+            local_app = FastAPI()
+            local_app.include_router(orders_router.router, prefix="/orders")
+            local_app.include_router(inventory_router.router, prefix="/inventory")
+            init_websockets(local_app)
+            local_app.dependency_overrides[auth.get_current_user] = lambda: staff
 
-        def local_override_get_db():
-            s = LocalSession()
-            try:
-                yield s
-            finally:
-                s.close()
+            emit_mock = AsyncMock()
+            monkeypatch.setattr(sio, "emit", emit_mock)
 
-        local_app = FastAPI()
-        local_app.include_router(orders_router.router, prefix="/orders")
-        local_app.include_router(inventory_router.router, prefix="/inventory")
-        init_websockets(local_app)
-        local_app.dependency_overrides[get_db] = local_override_get_db
-        local_app.dependency_overrides[auth.get_current_user] = lambda: staff
-
-        emit_mock = AsyncMock()
-        monkeypatch.setattr(sio, "emit", emit_mock)
-
-        test_client = TestClient(local_app)
-        yield {
-            "client": test_client,
-            "SessionLocal": LocalSession,
-            "user": staff,
-            "products": {"espresso": espresso, "latte": latte},
-            "emit_mock": emit_mock,
-        }
-    finally:
-        db.close()
-        if engine.dialect.name != "postgresql":
-            models.Base.metadata.drop_all(bind=engine)
-        engine.dispose()
+            with override_app_db(local_app, LocalSession):
+                test_client = TestClient(local_app)
+                yield {
+                    "client": test_client,
+                    "SessionLocal": LocalSession,
+                    "user": staff,
+                    "products": {"espresso": espresso, "latte": latte},
+                    "emit_mock": emit_mock,
+                }
+        finally:
+            db.close()
 
 
 def test_list_orders_returns_lightweight_summaries_only(test_context):
@@ -180,17 +125,17 @@ def test_list_orders_supports_status_and_date_filters(test_context):
         o1 = models.Order(
             user_id=user.id,
             status="pending",
-            created_at=_naive_utc(2026, 11, 17, 9, 30, 0),
+            created_at=naive_utc(2026, 11, 17, 9, 30, 0),
         )
         o2 = models.Order(
             user_id=user.id,
             status="completed",
-            created_at=_naive_utc(2026, 11, 18, 14, 15, 0),
+            created_at=naive_utc(2026, 11, 18, 14, 15, 0),
         )
         o3 = models.Order(
             user_id=user.id,
             status="cancelled",
-            created_at=_naive_utc(2026, 11, 18, 18, 45, 0),
+            created_at=naive_utc(2026, 11, 18, 18, 45, 0),
         )
         db.add_all([o1, o2, o3])
         db.commit()
@@ -352,7 +297,7 @@ def test_thousand_orders_payload_size_and_serialization_speed(test_context):
 
     db = SessionLocal()
     try:
-        ts = _naive_utc(2026, 11, 18, 12, 0, 0, 123456)
+        ts = naive_utc(2026, 11, 18, 12, 0, 0, 123456)
         orders = [
             models.Order(user_id=user.id, status="pending", created_at=ts)
             for _ in range(1000)
@@ -413,20 +358,9 @@ def test_socketio_mount_handshake_succeeds(test_context):
 
 @pytest.fixture()
 def setup_db():
-    had_prev = get_db in app.dependency_overrides
-    prev_override = app.dependency_overrides.get(get_db)
-    app.dependency_overrides[get_db] = override_get_db
     reset_test_database(test_engine)
-    try:
+    with override_app_db(app, TestingSessionLocal):
         yield
-    finally:
-        if test_engine.dialect.name != "postgresql":
-            models.Base.metadata.drop_all(bind=test_engine)
-        test_engine.dispose()
-        if had_prev and prev_override is not None:
-            app.dependency_overrides[get_db] = prev_override
-        else:
-            app.dependency_overrides.pop(get_db, None)
 
 
 @pytest.fixture()
@@ -449,17 +383,10 @@ def client(setup_db):
 def auth_headers(setup_db):
     db = TestingSessionLocal()
     try:
-        user = models.User(
-            username="staff",
-            hashed_password=auth.get_password_hash("staff123"),
-            is_manager=False,
-        )
-        db.add(user)
-        db.commit()
+        create_user(db, "staff", password="staff123", is_manager=False)
     finally:
         db.close()
-    token = auth.create_access_token({"sub": "staff"})
-    return {"Authorization": f"Bearer {token}"}
+    return make_auth_headers("staff")
 
 
 def _seed_orders(n_orders: int, n_products: int = 25, items_per_order: int = 3):
@@ -476,7 +403,7 @@ def _seed_orders(n_orders: int, n_products: int = 25, items_per_order: int = 3):
         for p in products:
             db.refresh(p)
 
-        base_time = _naive_utc(2026, 11, 18, 8, 0, 0)
+        base_time = naive_utc(2026, 11, 18, 8, 0, 0)
         for i in range(n_orders):
             order = models.Order(
                 user_id=user.id,
@@ -720,8 +647,8 @@ def test_status_and_date_filters_with_pagination(client, auth_headers):
         db.commit()
         db.refresh(prod)
 
-        day_one = _naive_utc(2026, 11, 17, 14, 30, 0)
-        day_two = _naive_utc(2026, 11, 18, 9, 15, 0)
+        day_one = naive_utc(2026, 11, 17, 14, 30, 0)
+        day_two = naive_utc(2026, 11, 18, 9, 15, 0)
 
         for idx, (dt, st) in enumerate(
             [
@@ -840,23 +767,6 @@ def test_create_cancel_update_get_preserve_schema_and_auth(client, auth_headers)
     assert stocks == {"Espresso": 10, "Mocha": 5}
 
 
-def _create_user(db_session, username: str, is_manager: bool = False) -> models.User:
-    user = models.User(
-        username=username,
-        hashed_password=_TEST_PASSWORD_HASH,
-        is_manager=is_manager,
-    )
-    db_session.add(user)
-    db_session.commit()
-    db_session.refresh(user)
-    return user
-
-
-def _auth_headers(user: models.User) -> dict[str, str]:
-    token = auth.create_access_token({"sub": user.username})
-    return {"Authorization": f"Bearer {token}"}
-
-
 def _create_product(
     db_session, name: str = "Espresso", price: float = 3.0, stock: int = 10
 ) -> models.Product:
@@ -943,15 +853,15 @@ def seeded_data(db_session):
 
 
 def test_cancel_order_non_owner_forbidden(client, db_session):
-    owner = _create_user(db_session, "customer_one", is_manager=False)
-    other_user = _create_user(db_session, "staff_two", is_manager=False)
+    owner = create_user(db_session, "customer_one", is_manager=False)
+    other_user = create_user(db_session, "staff_two", is_manager=False)
     product = _create_product(db_session, stock=10)
     order = _create_order(db_session, owner, product, quantity=3, status="pending")
     assert product.stock == 7
 
     res = client.post(
         f"/orders/{order.id}/cancel",
-        headers=_auth_headers(other_user),
+        headers=make_auth_headers(other_user),
     )
 
     assert res.status_code == 403
@@ -964,14 +874,14 @@ def test_cancel_order_non_owner_forbidden(client, db_session):
 
 
 def test_cancel_order_owner_succeeds_and_restocks(client, db_session):
-    owner = _create_user(db_session, "customer_owner", is_manager=False)
+    owner = create_user(db_session, "customer_owner", is_manager=False)
     product = _create_product(db_session, stock=10)
     order = _create_order(db_session, owner, product, quantity=4, status="pending")
     assert product.stock == 6
 
     res = client.post(
         f"/orders/{order.id}/cancel",
-        headers=_auth_headers(owner),
+        headers=make_auth_headers(owner),
     )
 
     assert res.status_code == 200
@@ -984,15 +894,15 @@ def test_cancel_order_owner_succeeds_and_restocks(client, db_session):
 
 
 def test_cancel_order_manager_can_cancel_other_user_order(client, db_session):
-    owner = _create_user(db_session, "customer_a", is_manager=False)
-    manager = _create_user(db_session, "manager_user", is_manager=True)
+    owner = create_user(db_session, "customer_a", is_manager=False)
+    manager = create_user(db_session, "manager_user", is_manager=True)
     product = _create_product(db_session, stock=15)
     order = _create_order(db_session, owner, product, quantity=5, status="pending")
     assert product.stock == 10
 
     res = client.post(
         f"/orders/{order.id}/cancel",
-        headers=_auth_headers(manager),
+        headers=make_auth_headers(manager),
     )
 
     assert res.status_code == 200
@@ -1006,8 +916,8 @@ def test_cancel_order_manager_can_cancel_other_user_order(client, db_session):
 
 @pytest.mark.parametrize("terminal_status", ["completed", "shipped"])
 def test_cancel_order_rejects_completed_or_shipped(client, db_session, terminal_status):
-    owner = _create_user(db_session, f"owner_{terminal_status}", is_manager=False)
-    manager = _create_user(db_session, f"manager_{terminal_status}", is_manager=True)
+    owner = create_user(db_session, f"owner_{terminal_status}", is_manager=False)
+    manager = create_user(db_session, f"manager_{terminal_status}", is_manager=True)
     product = _create_product(db_session, name=f"Latte_{terminal_status}", stock=10)
     order = _create_order(
         db_session, owner, product, quantity=2, status=terminal_status
@@ -1017,7 +927,7 @@ def test_cancel_order_rejects_completed_or_shipped(client, db_session, terminal_
     for caller in (owner, manager):
         res = client.post(
             f"/orders/{order.id}/cancel",
-            headers=_auth_headers(caller),
+            headers=make_auth_headers(caller),
         )
         assert res.status_code == 400
         assert res.json()["detail"] == "Cannot cancel order in current status"
@@ -1031,8 +941,8 @@ def test_cancel_order_rejects_completed_or_shipped(client, db_session, terminal_
 def test_cancel_order_non_owner_on_completed_or_cancelled_still_returns_403(
     client, db_session
 ):
-    owner = _create_user(db_session, "owner_u", is_manager=False)
-    non_owner = _create_user(db_session, "other_u", is_manager=False)
+    owner = create_user(db_session, "owner_u", is_manager=False)
+    non_owner = create_user(db_session, "other_u", is_manager=False)
     product = _create_product(db_session, stock=10)
     completed_order = _create_order(
         db_session, owner, product, quantity=1, status="completed"
@@ -1044,18 +954,18 @@ def test_cancel_order_non_owner_on_completed_or_cancelled_still_returns_403(
     for target in (completed_order, cancelled_order):
         res = client.post(
             f"/orders/{target.id}/cancel",
-            headers=_auth_headers(non_owner),
+            headers=make_auth_headers(non_owner),
         )
         assert res.status_code == 403
         assert res.json()["detail"] == "Not authorized to cancel this order"
 
 
 def test_cancel_order_non_existent_returns_404_before_auth_check(client, db_session):
-    non_manager = _create_user(db_session, "regular_staff", is_manager=False)
+    non_manager = create_user(db_session, "regular_staff", is_manager=False)
 
     res = client.post(
         "/orders/99999/cancel",
-        headers=_auth_headers(non_manager),
+        headers=make_auth_headers(non_manager),
     )
 
     assert res.status_code == 404
@@ -1065,14 +975,14 @@ def test_cancel_order_non_existent_returns_404_before_auth_check(client, db_sess
 def test_cancel_order_already_cancelled_is_idempotent_without_double_restock(
     client, db_session
 ):
-    owner = _create_user(db_session, "idempotent_owner", is_manager=False)
+    owner = create_user(db_session, "idempotent_owner", is_manager=False)
     product = _create_product(db_session, stock=10)
     order = _create_order(db_session, owner, product, quantity=3, status="pending")
     assert product.stock == 7
 
     first = client.post(
         f"/orders/{order.id}/cancel",
-        headers=_auth_headers(owner),
+        headers=make_auth_headers(owner),
     )
     assert first.status_code == 200
     db_session.refresh(product)
@@ -1080,7 +990,7 @@ def test_cancel_order_already_cancelled_is_idempotent_without_double_restock(
 
     second = client.post(
         f"/orders/{order.id}/cancel",
-        headers=_auth_headers(owner),
+        headers=make_auth_headers(owner),
     )
     assert second.status_code == 200
     assert second.json()["status"] == "cancelled"
@@ -1248,9 +1158,9 @@ def test_unauthenticated_order_update_returns_401(client, seeded_data):
 
 
 def test_list_orders_non_manager_receives_only_own_orders(client, db_session):
-    staff_a = _create_user(db_session, "staff_alice", is_manager=False)
-    staff_b = _create_user(db_session, "staff_bob", is_manager=False)
-    manager = _create_user(db_session, "manager_carol", is_manager=True)
+    staff_a = create_user(db_session, "staff_alice", is_manager=False)
+    staff_b = create_user(db_session, "staff_bob", is_manager=False)
+    manager = create_user(db_session, "manager_carol", is_manager=True)
     product = _create_product(db_session, stock=100)
 
     order_a1 = _create_order(db_session, staff_a, product, quantity=1, status="pending")
@@ -1271,7 +1181,7 @@ def test_list_orders_non_manager_receives_only_own_orders(client, db_session):
 
     # Non-manager staff_a sees only their own orders (both /orders/ and /orders)
     for path in ("/orders/", "/orders"):
-        resp_a = client.get(path, headers=_auth_headers(staff_a))
+        resp_a = client.get(path, headers=make_auth_headers(staff_a))
         assert resp_a.status_code == 200
         ids_a = [o["id"] for o in resp_a.json()]
         assert set(ids_a) == {order_a1.id, order_a2.id}
@@ -1280,12 +1190,12 @@ def test_list_orders_non_manager_receives_only_own_orders(client, db_session):
         assert orphan_order.id not in ids_a
 
     # Non-manager staff_b sees only their own order
-    resp_b = client.get("/orders/", headers=_auth_headers(staff_b))
+    resp_b = client.get("/orders/", headers=make_auth_headers(staff_b))
     assert resp_b.status_code == 200
     assert [o["id"] for o in resp_b.json()] == [order_b1.id]
 
     # Manager retains visibility across all orders, including orphaned ones
-    resp_mgr = client.get("/orders/", headers=_auth_headers(manager))
+    resp_mgr = client.get("/orders/", headers=make_auth_headers(manager))
     assert resp_mgr.status_code == 200
     ids_mgr = {o["id"] for o in resp_mgr.json()}
     assert ids_mgr == {
@@ -1298,15 +1208,15 @@ def test_list_orders_non_manager_receives_only_own_orders(client, db_session):
 
 
 def test_list_orders_zero_orders_account_returns_empty_array(client, db_session):
-    empty_user = _create_user(db_session, "new_customer", is_manager=False)
-    other_user = _create_user(db_session, "active_customer", is_manager=False)
-    manager = _create_user(db_session, "active_manager", is_manager=True)
+    empty_user = create_user(db_session, "new_customer", is_manager=False)
+    other_user = create_user(db_session, "active_customer", is_manager=False)
+    manager = create_user(db_session, "active_manager", is_manager=True)
     product = _create_product(db_session, stock=50)
 
     _create_order(db_session, other_user, product, quantity=1, status="pending")
     _create_order(db_session, manager, product, quantity=2, status="completed")
 
-    resp = client.get("/orders/", headers=_auth_headers(empty_user))
+    resp = client.get("/orders/", headers=make_auth_headers(empty_user))
     assert resp.status_code == 200
     assert resp.json() == []
     assert resp.headers.get("x-has-more") == "false"
@@ -1315,12 +1225,12 @@ def test_list_orders_zero_orders_account_returns_empty_array(client, db_session)
 def test_list_orders_preserves_status_date_and_pagination_for_non_managers_and_managers(
     client, db_session
 ):
-    staff_a = _create_user(db_session, "filter_staff_a", is_manager=False)
-    staff_b = _create_user(db_session, "filter_staff_b", is_manager=False)
-    manager = _create_user(db_session, "filter_manager", is_manager=True)
+    staff_a = create_user(db_session, "filter_staff_a", is_manager=False)
+    staff_b = create_user(db_session, "filter_staff_b", is_manager=False)
+    manager = create_user(db_session, "filter_manager", is_manager=True)
 
-    day_1 = _naive_utc(2026, 11, 17, 10, 0, 0)
-    day_2 = _naive_utc(2026, 11, 18, 15, 0, 0)
+    day_1 = naive_utc(2026, 11, 17, 10, 0, 0)
+    day_2 = naive_utc(2026, 11, 18, 15, 0, 0)
 
     records = [
         ("a_d1_pending", staff_a.id, "pending", day_1),
@@ -1341,7 +1251,7 @@ def test_list_orders_preserves_status_date_and_pagination_for_non_managers_and_m
     resp_a_pending = client.get(
         "/orders/",
         params={"status": "pending"},
-        headers=_auth_headers(staff_a),
+        headers=make_auth_headers(staff_a),
     )
     assert resp_a_pending.status_code == 200
     assert [o["id"] for o in resp_a_pending.json()] == [
@@ -1354,7 +1264,7 @@ def test_list_orders_preserves_status_date_and_pagination_for_non_managers_and_m
     resp_a_day2 = client.get(
         "/orders/",
         params={"date_filter": "2026-11-18"},
-        headers=_auth_headers(staff_a),
+        headers=make_auth_headers(staff_a),
     )
     assert resp_a_day2.status_code == 200
     assert [o["id"] for o in resp_a_day2.json()] == [
@@ -1366,7 +1276,7 @@ def test_list_orders_preserves_status_date_and_pagination_for_non_managers_and_m
     resp_a_combo = client.get(
         "/orders/",
         params={"status": "pending", "date_filter": "2026-11-18", "limit": 1},
-        headers=_auth_headers(staff_a),
+        headers=make_auth_headers(staff_a),
     )
     assert resp_a_combo.status_code == 200
     assert [o["id"] for o in resp_a_combo.json()] == [by_label["a_d2_pending"]]
@@ -1376,7 +1286,7 @@ def test_list_orders_preserves_status_date_and_pagination_for_non_managers_and_m
     resp_mgr_combo = client.get(
         "/orders/",
         params={"status": "pending", "date_filter": "2026-11-18", "limit": 2},
-        headers=_auth_headers(manager),
+        headers=make_auth_headers(manager),
     )
     assert resp_mgr_combo.status_code == 200
     assert [o["id"] for o in resp_mgr_combo.json()] == [

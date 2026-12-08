@@ -1,7 +1,7 @@
 import os
 import sys
 import tempfile
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,10 +9,12 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from tests.conftest import (  # noqa: E402
-    build_test_engine,
+from tests.harness import (  # noqa: E402
+    auth_headers,
     get_configured_database_url,
-    reset_test_database,
+    isolated_db_env,
+    naive_utc,
+    override_app_db,
 )
 
 # Point app.database at an isolated temp SQLite database during standalone import
@@ -46,7 +48,7 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.schema import CreateIndex  # noqa: E402
 
 from app import auth, models  # noqa: E402
-from app.database import Base, enable_sqlite_foreign_keys, get_db  # noqa: E402
+from app.database import Base, enable_sqlite_foreign_keys  # noqa: E402
 from app.main import app, ensure_indexes  # noqa: E402
 
 
@@ -90,45 +92,10 @@ def sqlite_db_env(sqlite_engine_factory):
 @pytest.fixture()
 def db_env(tmp_path):
     db_file = tmp_path / "test_coffee_shop.db"
-    engine = build_test_engine(f"sqlite:///{db_file}")
-    reset_test_database(engine)
-    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-    def override_get_db():
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    previous_overrides = dict(app.dependency_overrides)
-    app.dependency_overrides[get_db] = override_get_db
-    client = TestClient(app)
-    try:
-        yield engine, TestingSessionLocal, client
-    finally:
-        app.dependency_overrides.clear()
-        app.dependency_overrides.update(previous_overrides)
-        engine.dispose()
-
-
-def _naive_utc(
-    year: int,
-    month: int,
-    day: int,
-    hour: int = 0,
-    minute: int = 0,
-    second: int = 0,
-    microsecond: int = 0,
-) -> datetime:
-    return datetime(
-        year, month, day, hour, minute, second, microsecond, tzinfo=UTC
-    ).replace(tzinfo=None)
-
-
-def _auth_headers(username: str) -> dict[str, str]:
-    token = auth.create_access_token({"sub": username})
-    return {"Authorization": f"Bearer {token}"}
+    with isolated_db_env(f"sqlite:///{db_file}") as (engine, TestingSessionLocal):
+        with override_app_db(app, TestingSessionLocal):
+            client = TestClient(app)
+            yield engine, TestingSessionLocal, client
 
 
 def test_fresh_database_has_all_secondary_btree_indexes(db_env):
@@ -445,13 +412,13 @@ def test_orders_date_filter_utc_boundaries_and_combined_status(db_env):
         db.refresh(latte)
 
         timestamps_and_statuses = [
-            ("prev_day_end", _naive_utc(2026, 11, 17, 23, 59, 59, 999999), "pending"),
-            ("day_start", _naive_utc(2026, 11, 18, 0, 0, 0, 0), "pending"),
-            ("day_mid_completed", _naive_utc(2026, 11, 18, 12, 30, 0, 0), "completed"),
-            ("day_end", _naive_utc(2026, 11, 18, 23, 59, 59, 999999), "pending"),
-            ("next_day_start", _naive_utc(2026, 11, 19, 0, 0, 0, 0), "pending"),
-            ("leap_day", _naive_utc(2024, 2, 29, 23, 59, 59, 0), "completed"),
-            ("after_leap_day", _naive_utc(2024, 3, 1, 0, 0, 0, 0), "completed"),
+            ("prev_day_end", naive_utc(2026, 11, 17, 23, 59, 59, 999999), "pending"),
+            ("day_start", naive_utc(2026, 11, 18, 0, 0, 0, 0), "pending"),
+            ("day_mid_completed", naive_utc(2026, 11, 18, 12, 30, 0, 0), "completed"),
+            ("day_end", naive_utc(2026, 11, 18, 23, 59, 59, 999999), "pending"),
+            ("next_day_start", naive_utc(2026, 11, 19, 0, 0, 0, 0), "pending"),
+            ("leap_day", naive_utc(2024, 2, 29, 23, 59, 59, 0), "completed"),
+            ("after_leap_day", naive_utc(2024, 3, 1, 0, 0, 0, 0), "completed"),
         ]
         label_to_id = {}
         for label, ts, st in timestamps_and_statuses:
@@ -464,7 +431,7 @@ def test_orders_date_filter_utc_boundaries_and_combined_status(db_env):
     finally:
         db.close()
 
-    headers = _auth_headers("manager")
+    headers = auth_headers("manager")
 
     # 1. Date filter alone includes full 24h UTC window and excludes adjacent dates
     resp_date = client.get("/orders/?date_filter=2026-11-18", headers=headers)
@@ -698,7 +665,7 @@ def test_staff_orders_tie_break_ordering_and_partial_index_upgrade(db_env, tmp_p
         for u in (staff, other, mgr):
             db.refresh(u)
 
-        shared_ts = _naive_utc(2026, 11, 18, 14, 0, 0)
+        shared_ts = naive_utc(2026, 11, 18, 14, 0, 0)
         o1 = models.Order(user_id=staff.id, status="pending", created_at=shared_ts)
         o2 = models.Order(user_id=staff.id, status="pending", created_at=shared_ts)
         o3 = models.Order(user_id=staff.id, status="completed", created_at=shared_ts)
@@ -718,8 +685,8 @@ def test_staff_orders_tie_break_ordering_and_partial_index_upgrade(db_env, tmp_p
     finally:
         db.close()
 
-    staff_headers = _auth_headers("tie_staff")
-    mgr_headers = _auth_headers("tie_mgr")
+    staff_headers = auth_headers("tie_staff")
+    mgr_headers = auth_headers("tie_mgr")
 
     # Unfiltered staff list orders identical timestamps by id DESC and sets X-Has-More
     resp_unfiltered = client.get("/orders/?limit=2&offset=0", headers=staff_headers)
@@ -808,7 +775,7 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
             o = models.Order(
                 user_id=staff_with_orders.id,
                 status="completed",
-                created_at=_naive_utc(2026, 11, 1, 8, 0, 0) + timedelta(hours=i),
+                created_at=naive_utc(2026, 11, 1, 8, 0, 0) + timedelta(hours=i),
             )
             db.add(o)
             db.flush()
@@ -822,7 +789,7 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
     finally:
         db.close()
 
-    headers = _auth_headers("mgr")
+    headers = auth_headers("mgr")
 
     # Dashboard returns live revenue (12 * $3.00 = $36.00) and 10 most recent orders
     dash = client.get("/dashboard/summary", headers=headers)
@@ -876,7 +843,7 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
     assert "existing orders" in del_staff_with_orders.json()["detail"]
 
     # Non-manager staff can GET /inventory/ but gets 403 on manager routes/mutations
-    staff_headers = _auth_headers("busy_staff")
+    staff_headers = auth_headers("busy_staff")
     inv_get = client.get("/inventory/", headers=staff_headers)
     assert inv_get.status_code == 200
     assert any(p["id"] == used_prod_id for p in inv_get.json())
@@ -938,7 +905,7 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(
     finally:
         db.close()
 
-    headers = _auth_headers("reports_mgr")
+    headers = auth_headers("reports_mgr")
 
     # Empty tables return [] with X-Has-More: false
     for rtype in ("daily", "weekly", "monthly"):
@@ -951,7 +918,7 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(
     # 20 distinct ISO weeks (Mondays 2026-01-05 .. 2026-05-18) and 5 distinct
     # UTC months (Jan..May 2026), plus a cancelled order in June that must be
     # excluded from all buckets.
-    base_monday = _naive_utc(2026, 1, 5, 12, 0, 0)
+    base_monday = naive_utc(2026, 1, 5, 12, 0, 0)
     db = SessionLocal()
     try:
         prod = models.Product(name="Drip Coffee", price=4.0, stock=500)
@@ -983,7 +950,7 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(
 
         cancelled_order = models.Order(
             status="cancelled",
-            created_at=_naive_utc(2026, 6, 15, 12, 0, 0),
+            created_at=naive_utc(2026, 6, 15, 12, 0, 0),
         )
         db.add(cancelled_order)
         db.flush()
@@ -1099,7 +1066,7 @@ def test_reports_pagination_bounds_return_422(db_env):
     finally:
         db.close()
 
-    headers = _auth_headers("bounds_mgr")
+    headers = auth_headers("bounds_mgr")
 
     for rtype in ("daily", "weekly", "monthly"):
         for invalid_query in (
@@ -1187,7 +1154,7 @@ def test_sqlite_foreign_keys_enabled_on_every_checkout_and_order_item_fk_enforce
         db.close()
 
     # REST DELETE /inventory/{id} still guards referenced products with HTTP 400
-    headers = _auth_headers("fk_mgr")
+    headers = auth_headers("fk_mgr")
     del_resp = client.delete(f"/inventory/{prod_id}", headers=headers)
     assert del_resp.status_code == 400
     assert "existing orders" in del_resp.json()["detail"]

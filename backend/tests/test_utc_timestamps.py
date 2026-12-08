@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 from jose import jwt
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.schema import CreateTable
 
@@ -17,10 +16,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from tests.conftest import (  # noqa: E402
-    build_test_engine,
+from tests.harness import (  # noqa: E402
     get_configured_database_url,
-    reset_test_database,
+    isolated_db_env,
 )
 
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-utc-tests")
@@ -169,20 +167,17 @@ def test_jwt_access_token_epoch_conversion_without_offset_drift():
 
 @pytest.fixture()
 def utc_db_session():
-    engine = build_test_engine("sqlite:///:memory:", poolclass=StaticPool)
-    reset_test_database(engine)
-    Session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = Session()
-    try:
-        yield db
-    finally:
-        db.rollback()
-        db.query(models.OrderItem).delete()
-        db.query(models.Order).delete()
-        db.query(models.SalesReport).delete()
-        db.commit()
-        db.close()
-        engine.dispose()
+    with isolated_db_env("sqlite:///:memory:", poolclass=StaticPool) as (_, Session):
+        db = Session()
+        try:
+            yield db
+        finally:
+            db.rollback()
+            db.query(models.OrderItem).delete()
+            db.query(models.Order).delete()
+            db.query(models.SalesReport).delete()
+            db.commit()
+            db.close()
 
 
 def test_order_and_sales_report_persist_timezone_aware_utc_accurately(utc_db_session):

@@ -11,17 +11,17 @@ import httpx
 import pytest
 from fastapi.routing import APIRoute
 from sqlalchemy import event
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from tests.conftest import (  # noqa: E402
-    build_test_engine,
+from tests.harness import (  # noqa: E402
+    auth_headers,
+    bind_app_database,
     get_configured_database_url,
-    reset_test_database,
+    isolated_db_env,
 )
 
 # Ensure module-level create_engine() and JWT config have valid defaults on import
@@ -29,7 +29,7 @@ if get_configured_database_url() is None:
     os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-concurrency-tests")
 
-from app import auth, database, models  # noqa: E402
+from app import auth, models  # noqa: E402
 from app.main import app  # noqa: E402
 from app.websockets import flush_broadcast_queue, sio  # noqa: E402
 
@@ -49,68 +49,47 @@ def _run_async(coro):
 
 
 @pytest.fixture()
-def pooled_db(tmp_path, monkeypatch):
+def pooled_db(tmp_path):
     """Bind app.database to a QueuePool(5, 10) DB honoring DATABASE_URL."""
     db_file = tmp_path / "coffee_test.db"
-    test_engine = build_test_engine(
+    with isolated_db_env(
         f"sqlite:///{db_file}",
         sqlite_connect_args={"timeout": 30.0},
+        sqlite_wal=True,
+        sqlite_synchronous_normal=True,
         poolclass=QueuePool,
         pool_size=5,
         max_overflow=10,
         pool_timeout=1.5,
-    )
-
-    if test_engine.dialect.name == "sqlite":
-
-        @event.listens_for(test_engine, "connect")
-        def _set_sqlite_pragma(dbapi_conn, _connection_record):
-            cursor = dbapi_conn.cursor()
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.close()
-
-    TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-    monkeypatch.setattr(database, "engine", test_engine)
-    monkeypatch.setattr(database, "SessionLocal", TestSessionLocal)
-
-    reset_test_database(test_engine)
-
-    # Seed manager, staff, and sample products
-    db = TestSessionLocal()
-    try:
-        manager = models.User(
-            username="manager",
-            hashed_password=auth.get_password_hash("manager123"),
-            is_manager=True,
-        )
-        staff = models.User(
-            username="staff",
-            hashed_password=auth.get_password_hash("staff123"),
-            is_manager=False,
-        )
-        db.add_all([manager, staff])
-        for idx in range(1, 16):
-            db.add(
-                models.Product(
-                    name=f"Coffee {idx}",
-                    price=3.0 + idx * 0.25,
-                    stock=100,
+    ) as (test_engine, TestSessionLocal):
+        with bind_app_database(test_engine, TestSessionLocal):
+            # Seed manager, staff, and sample products
+            db = TestSessionLocal()
+            try:
+                manager = models.User(
+                    username="manager",
+                    hashed_password=auth.get_password_hash("manager123"),
+                    is_manager=True,
                 )
-            )
-        db.commit()
-    finally:
-        db.close()
+                staff = models.User(
+                    username="staff",
+                    hashed_password=auth.get_password_hash("staff123"),
+                    is_manager=False,
+                )
+                db.add_all([manager, staff])
+                for idx in range(1, 16):
+                    db.add(
+                        models.Product(
+                            name=f"Coffee {idx}",
+                            price=3.0 + idx * 0.25,
+                            stock=100,
+                        )
+                    )
+                db.commit()
+            finally:
+                db.close()
 
-    try:
-        yield test_engine, TestSessionLocal
-    finally:
-        test_engine.dispose()
-
-
-def _auth_headers(username: str = "manager") -> dict[str, str]:
-    token = auth.create_access_token({"sub": username})
-    return {"Authorization": f"Bearer {token}"}
+            yield test_engine, TestSessionLocal
 
 
 def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connections_in_emit(  # noqa: E501
@@ -123,7 +102,7 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
     - Every async APIRoute registered on the FastAPI app is covered by this check.
     """
     test_engine, _ = pooled_db
-    headers = _auth_headers("manager")
+    headers = auth_headers("manager")
 
     async_route_names = {
         route.endpoint.__name__
@@ -384,7 +363,7 @@ def test_15_concurrent_inventory_updates_paused_in_emit_do_not_block_16th_get_in
     count is 0 during emit, and a 16th GET /inventory/ request succeeds immediately.
     """
     test_engine, _ = pooled_db
-    headers = _auth_headers("manager")
+    headers = auth_headers("manager")
 
     async def _run():
         in_emit = 0
@@ -466,7 +445,7 @@ def test_event_loop_stays_responsive_during_concurrent_orders_with_query_latency
     concurrent GET /openapi.json responds rapidly without blocking on worker SQL.
     """
     test_engine, _ = pooled_db
-    headers = _auth_headers("staff")
+    headers = auth_headers("staff")
 
     async def _noop_emit(*args, **kwargs):
         return None
@@ -533,7 +512,7 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
     live events or leaking pooled connections, and repeat cancel is idempotent.
     """
     test_engine, _ = pooled_db
-    headers = _auth_headers("manager")
+    headers = auth_headers("manager")
     emitted: list[tuple[str, Any]] = []
 
     async def _record_emit(event_name: str, data: Any = None, *args, **kwargs):
@@ -684,8 +663,8 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
 def test_sync_routes_and_auth_continue_working_unchanged(pooled_db):
     """Verify sync def routes work seamlessly with detached auth User."""
     test_engine, _ = pooled_db
-    manager_headers = _auth_headers("manager")
-    staff_headers = _auth_headers("staff")
+    manager_headers = auth_headers("manager")
+    staff_headers = auth_headers("staff")
 
     async def _run():
         transport = httpx.ASGITransport(app=app)

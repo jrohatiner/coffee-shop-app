@@ -19,8 +19,10 @@ import websockets  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
-from tests.conftest import (  # noqa: E402
+from tests.harness import (  # noqa: E402
+    bind_app_database,
     build_test_engine,
+    create_user,
     get_configured_database_url,
     reset_test_database,
 )
@@ -47,35 +49,19 @@ def _dispose_ws_test_engine():
 
 @pytest.fixture(autouse=True)
 def reset_db():
-    prev_engine = database.engine
-    prev_bind = database.SessionLocal.kw.get("bind")
-    database.engine = test_engine
-    database.SessionLocal.configure(bind=test_engine)
-    models.Base.metadata.drop_all(bind=test_engine)
-    models.Base.metadata.create_all(bind=test_engine)
-def reset_db(monkeypatch):
-    monkeypatch.setattr(database, "engine", test_engine)
-    database.SessionLocal.configure(bind=test_engine)
-    reset_test_database(test_engine)
-    db = database.SessionLocal()
-    try:
-        user = models.User(
-            username="manager",
-            hashed_password=_MANAGER_HASH,
-            is_manager=True,
-        )
-        db.add(user)
-        db.commit()
-    finally:
-        db.close()
-    try:
+    with bind_app_database(test_engine) as session_local:
+        reset_test_database(test_engine)
+        db = session_local()
+        try:
+            create_user(
+                db,
+                "manager",
+                hashed_password=_MANAGER_HASH,
+                is_manager=True,
+            )
+        finally:
+            db.close()
         yield
-    finally:
-        database.engine = prev_engine
-        if prev_bind is not None:
-            database.SessionLocal.configure(bind=prev_bind)
-    yield
-    test_engine.dispose()
 
 
 @pytest.fixture
