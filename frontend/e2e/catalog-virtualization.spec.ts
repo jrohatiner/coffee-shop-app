@@ -31,6 +31,10 @@ function buildCatalog(count: number) {
   }))
 }
 
+function getApiPath(url: URL): string {
+  return url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname
+}
+
 async function setupLargeCatalogRoutes(page: Page, count = 500) {
   const catalog = buildCatalog(count)
   const token = createMockJwt()
@@ -44,9 +48,12 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   })
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+    (url) => getApiPath(url) === '/inventory/',
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.continue()
+        return
+      }
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return
@@ -61,9 +68,12 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   )
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+    (url) => getApiPath(url) === '/orders/',
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.continue()
+        return
+      }
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return

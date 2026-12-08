@@ -251,16 +251,12 @@ test.describe('Unified live-region toasts and async route banners', () => {
     await authenticatePage(page)
 
     await page.route(
-      (url) => getApiPath(url) === '/inventory',
+      (url) => getApiPath(url) === '/inventory/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
           return
         }
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        url.pathname === '/inventory/',
-      async (route) => {
         await route.fulfill({
           status: 500,
           contentType: 'application/json',
@@ -270,15 +266,12 @@ test.describe('Unified live-region toasts and async route banners', () => {
     )
 
     await page.route(
-      (url) => getApiPath(url) === '/orders',
+      (url) => getApiPath(url) === '/orders/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
           return
         }
-      (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
-      async (route) => {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
