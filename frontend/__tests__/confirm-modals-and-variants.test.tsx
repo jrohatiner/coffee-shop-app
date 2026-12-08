@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import { createRequire } from 'node:module'
 import api from '../lib/api'
@@ -144,7 +143,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     let cancelCalls = 0
     const cancelGate = createDeferred<{ data: any }>()
     api.get = (async (url: string) => {
-      if (url === '/orders') {
+      if (url === '/orders' || url === '/orders/') {
         return {
           data: [
             { id: 42, status: 'pending', created_at: '2026-11-18T10:00:00Z' },
@@ -152,7 +151,8 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
           headers: { 'x-has-more': 'false' },
         } as any
       }
-      if (url === '/inventory') return { data: [] } as any
+      if (url === '/inventory' || url === '/inventory/')
+        return { data: [] } as any
       throw new Error(`Unexpected GET ${url}`)
     }) as any
     api.post = (async (url: string) => {

@@ -533,7 +533,6 @@ export default function Users() {
       try {
         await api.delete(`/users/${id}`)
         toast({ title: 'User deleted' })
-        await load()
         setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
         if (remaining.length === 0 && viewStateRef.current.page > 1) {
@@ -574,7 +573,7 @@ export default function Users() {
         })
       }
     },
-    [handleUnauthorized, load, prepareFocusHandoff]
+    [handleUnauthorized, prepareFocusHandoff]
   )
 
   const handleConfirmDeleteUser = useCallback(async () => {

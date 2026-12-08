@@ -1,12 +1,10 @@
-import inspect
-import os
-from collections.abc import Callable, Iterator
 import asyncio
 import atexit
+import inspect
 import math
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -394,11 +392,6 @@ def get_user_from_token(
         return user
 
 
-def get_current_user(
-    request: Request,
-    token: Annotated[str, Depends(oauth2_scheme)],
-) -> models.User:
-    credentials_exception = HTTPException(
 AsyncAuthContext = models.User | schemas.TokenData
 
 

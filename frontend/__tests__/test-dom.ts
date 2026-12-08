@@ -373,6 +373,12 @@ export class TestElement extends TestNode {
     return this.getAttribute('id') ?? ''
   }
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
+  selected?: boolean
+
   set id(value: string) {
     if (value === '') {
       this.removeAttribute('id')
