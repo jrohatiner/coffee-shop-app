@@ -1,7 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -21,16 +20,6 @@ DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
 
 
-@router.post("/", response_model=schemas.UserOut)
-@router.post("", response_model=schemas.UserOut, include_in_schema=False)
-def create_user(
-    user: schemas.UserCreate,
-    db: DbSession,
-    current_user: CurrentUser,
-) -> schemas.UserOut:
-    try:
-        if not current_user.is_manager:
-            raise HTTPException(403, "Only managers can create users")
 def _ensure_username_available(request: Request, username: str) -> None:
     with database.session_scope(request) as db:
         if db.scalars(
@@ -50,17 +39,6 @@ def _insert_created_user(
         hashed_password=hashed_password,
         is_manager=is_manager,
     )
-    try:
-        db.add(u)
-        db.flush()
-        user_out = schemas.UserOut.model_validate(u)
-        db.commit()
-    except IntegrityError as err:
-        db.rollback()
-        raise HTTPException(400, "Username already exists") from err
-    finally:
-        db.close()
-    return user_out
     with database.session_scope(request) as db:
         try:
             db.add(u)
