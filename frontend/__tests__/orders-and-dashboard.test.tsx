@@ -46,6 +46,33 @@ jest.mock('../lib/dateFormat', () => {
   }
 })
 
+const tableRowRenderSpy = jest.fn()
+const tableRowHeaderRenderSpy = jest.fn()
+const tableCellRenderSpy = jest.fn()
+jest.mock('../components/ui/Table', () => {
+  const actual = jest.requireActual<typeof import('../components/ui/Table')>(
+    '../components/ui/Table'
+  )
+  return {
+    __esModule: true,
+    ...actual,
+    TableRow: (props: React.HTMLAttributes<HTMLTableRowElement>) => {
+      tableRowRenderSpy(props)
+      return actual.TableRow(props)
+    },
+    TableRowHeader: (
+      props: React.ComponentProps<typeof actual.TableRowHeader>
+    ) => {
+      tableRowHeaderRenderSpy(props)
+      return actual.TableRowHeader(props)
+    },
+    TableCell: (props: React.ComponentProps<typeof actual.TableCell>) => {
+      tableCellRenderSpy(props)
+      return actual.TableCell(props)
+    },
+  }
+})
+
 import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import OrderDetailModal from '../components/OrderDetailModal'
@@ -293,6 +320,98 @@ describe('Orders page', () => {
       assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
     } finally {
       Array.prototype.find = originalArrayFind
+      renderer?.unmount()
+    }
+  })
+
+  it('re-renders only changed rows and avoids redundant formatOrderDate calls on new_order and order_cancelled events', async () => {
+    const initialOrders = Array.from({ length: 10 }, (_, i) => ({
+      id: 1000 - i,
+      status: 'pending',
+      created_at: `2026-11-18T18:${String(59 - i).padStart(2, '0')}:00Z`,
+    }))
+
+    api.get = (async (url: string) => {
+      if (url === '/orders/') return { data: initialOrders }
+      if (url === '/inventory/') return { data: [] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    formatOrderDateSpy.mockClear()
+    tableRowRenderSpy.mockClear()
+    tableRowHeaderRenderSpy.mockClear()
+    tableCellRenderSpy.mockClear()
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(<Orders />)
+        await flushPromises()
+      })
+
+      assert.equal(formatOrderDateSpy.mock.calls.length, 10)
+      assert.equal(renderer.root.findAllByType('tr').length, 11) // 1 header + 10 rows
+
+      // Clear spies before emitting a single new_order event
+      formatOrderDateSpy.mockClear()
+      tableRowRenderSpy.mockClear()
+      tableRowHeaderRenderSpy.mockClear()
+      tableCellRenderSpy.mockClear()
+
+      const newOrder = {
+        id: 1001,
+        status: 'pending',
+        created_at: '2026-11-18T19:05:00Z',
+      }
+      await act(async () => {
+        for (const fn of socketListeners['new_order'] || []) {
+          fn(newOrder)
+        }
+        await flushPromises()
+      })
+
+      assert.equal(renderer.root.findAllByType('tr').length, 12) // 1 header + 11 rows
+      // formatOrderDate should run only once for the newly added order
+      assert.equal(formatOrderDateSpy.mock.calls.length, 1)
+      assert.equal(formatOrderDateSpy.mock.calls[0][0], newOrder.created_at)
+      // Only header TableRow + 1 new OrderRow should render (unchanged 10 rows skip)
+      assert.equal(tableRowRenderSpy.mock.calls.length, 2)
+      assert.equal(tableRowHeaderRenderSpy.mock.calls.length, 1)
+      assert.equal(tableCellRenderSpy.mock.calls.length, 3)
+
+      // Clear spies before emitting a single order_cancelled event for an existing order
+      formatOrderDateSpy.mockClear()
+      tableRowRenderSpy.mockClear()
+      tableRowHeaderRenderSpy.mockClear()
+      tableCellRenderSpy.mockClear()
+
+      await act(async () => {
+        for (const fn of socketListeners['order_cancelled'] || []) {
+          fn({ order_id: 1000, status: 'cancelled' })
+        }
+        await flushPromises()
+      })
+
+      // Status cell updated to cancelled without reformatting unchanged created_at
+      const rowsAfterCancel = renderer.root.findAllByType('tr')
+      const cancelledRow = rowsAfterCancel.find((row) => {
+        const headers = row.findAllByType('th')
+        return headers.length === 1 && getText(headers[0]) === '1000'
+      })
+      assert.ok(cancelledRow, 'Expected row for order #1000')
+      const cancelledRowCells = cancelledRow.findAllByType('td').map(getText)
+      assert.equal(cancelledRowCells[0], 'cancelled')
+      assert.equal(
+        cancelledRowCells[1],
+        formatOrderDate(initialOrders[0].created_at)
+      )
+      // Above call to formatOrderDate in assertion adds 1; before that, 0 calls occurred during render
+      assert.equal(formatOrderDateSpy.mock.calls.length, 1)
+      // Only header TableRow + 1 updated OrderRow should render (unchanged 10 rows skip)
+      assert.equal(tableRowRenderSpy.mock.calls.length, 2)
+      assert.equal(tableRowHeaderRenderSpy.mock.calls.length, 1)
+      assert.equal(tableCellRenderSpy.mock.calls.length, 3)
+    } finally {
       renderer?.unmount()
     }
   })
