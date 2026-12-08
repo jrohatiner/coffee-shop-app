@@ -78,7 +78,13 @@ class BoundedAsyncManager(AsyncManager):  # type: ignore[misc]
     def _is_eio_sid_connected(self, eio_sid: str) -> bool:
         for ns_rooms in self.rooms.values():
             all_sids = ns_rooms.get(None)
-            if all_sids and eio_sid in all_sids.values():
+            if not all_sids:
+                continue
+            inverse = getattr(all_sids, "inverse", None)
+            if inverse is not None:
+                if eio_sid in inverse:
+                    return True
+            elif eio_sid in all_sids.values():
                 return True
         return False
 
@@ -101,49 +107,33 @@ class BoundedAsyncManager(AsyncManager):  # type: ignore[misc]
             batch = await queue.get()
             try:
                 for raw_pkt in batch.packets:
-                    send_task: asyncio.Task[Any] = asyncio.create_task(
-                        self.server._send_eio_packet(eio_sid, raw_pkt)
-                    )
                     try:
-                        _, pending = await asyncio.wait(
-                            {send_task},
-                            timeout=BROADCAST_TIMEOUT_SECONDS,
+                        async with asyncio.timeout(BROADCAST_TIMEOUT_SECONDS):
+                            await self.server._send_eio_packet(eio_sid, raw_pkt)
+                    except TimeoutError:
+                        logger.warning(
+                            "Timed out delivering '%s' to stalled session '%s' "
+                            "after %.2fs",
+                            batch.event,
+                            eio_sid,
+                            BROADCAST_TIMEOUT_SECONDS,
                         )
-                        if pending:
-                            send_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError, Exception):
-                                await send_task
-                            logger.warning(
-                                "Timed out delivering '%s' to stalled session '%s' "
-                                "after %.2fs",
-                                batch.event,
-                                eio_sid,
-                                BROADCAST_TIMEOUT_SECONDS,
-                            )
-                            break
-                        if not send_task.cancelled():
-                            exc = send_task.exception()
-                            if exc is not None:
-                                if isinstance(exc, KeyError):
-                                    logger.debug(
-                                        "Session '%s' disconnected during delivery "
-                                        "of '%s'",
-                                        eio_sid,
-                                        batch.event,
-                                    )
-                                    break
-                                logger.warning(
-                                    "Failed delivering Socket.IO event '%s' to "
-                                    "session '%s': %s",
-                                    batch.event,
-                                    eio_sid,
-                                    exc,
-                                )
-                    finally:
-                        if not send_task.done():
-                            send_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError, Exception):
-                                await send_task
+                        break
+                    except KeyError:
+                        logger.debug(
+                            "Session '%s' disconnected during delivery of '%s'",
+                            eio_sid,
+                            batch.event,
+                        )
+                        break
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed delivering Socket.IO event '%s' to "
+                            "session '%s': %s",
+                            batch.event,
+                            eio_sid,
+                            exc,
+                        )
             finally:
                 queue.task_done()
 
@@ -265,6 +255,9 @@ class BoundedAsyncManager(AsyncManager):  # type: ignore[misc]
         ]
         if not participants:
             return
+
+        if len(participants) >= BROADCAST_BATCH_SIZE:
+            await asyncio.sleep(0.001)
 
         if isinstance(data, tuple):
             payload = list(data)

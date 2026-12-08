@@ -30,6 +30,7 @@ if get_configured_database_url() is None:
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
+from app import websockets as websockets_module  # noqa: E402
 from app.main import app  # noqa: E402
 
 test_engine = build_test_engine(
@@ -49,6 +50,7 @@ def _dispose_ws_test_engine():
 def reset_db(monkeypatch):
     prev_bind = database.SessionLocal.kw.get("bind")
     monkeypatch.setattr(database, "engine", test_engine)
+    monkeypatch.setattr(websockets_module, "_fastapi_app", app)
     database.SessionLocal.configure(bind=test_engine)
     reset_test_database(test_engine)
     db = database.SessionLocal()
@@ -1229,7 +1231,8 @@ def test_per_session_queues_isolate_stalled_client_and_cancel_leaked_tasks(
 
             assert stalled_started == 4
             assert stalled_cancelled == 4
-            assert all(t.done() and t.cancelled() for t in stalled_tasks)
+            assert len(set(stalled_tasks)) == 1
+            stalled_sender_task = stalled_tasks[0]
 
             # Disconnecting sessions cancels sender tasks and frees per-session state.
             assert manager.has_session("eio-stalled-ord") is True
@@ -1238,6 +1241,7 @@ def test_per_session_queues_isolate_stalled_client_and_cancel_leaked_tasks(
             for sid, eio_sid, _ in sessions:
                 await manager.disconnect(sid, "/")
                 assert manager.has_session(eio_sid) is False
+            assert stalled_sender_task.done() and stalled_sender_task.cancelled()
             assert manager.get_active_session_count() == 0
         finally:
             stall_gate.set()
