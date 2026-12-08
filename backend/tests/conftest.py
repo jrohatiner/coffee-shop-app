@@ -104,7 +104,7 @@ def reset_test_database(
             conn.execute(
                 text(
                     "TRUNCATE TABLE order_items, orders, products, "
-                    "sales_reports, users RESTART IDENTITY CASCADE"
+                    "users RESTART IDENTITY CASCADE"
                 )
             )
     else:
@@ -202,7 +202,6 @@ def db_session():
         yield session
     finally:
         session.rollback()
-        session.query(models.SalesReport).delete()
         session.query(models.OrderItem).delete()
         session.query(models.Order).delete()
         session.query(models.Product).delete()
