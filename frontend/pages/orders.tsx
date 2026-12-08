@@ -382,8 +382,11 @@ export const OrderCreator = memo(function OrderCreator({
           <CartSummary cart={cart} productById={productById} />
 
           <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button className="self-start" onClick={createOrder}>
-          <Button variant="primary" onClick={createOrder}>
+          <Button
+            variant="primary"
+            className="self-start"
+            onClick={createOrder}
+          >
             Create Order
           </Button>
         </div>
@@ -431,8 +434,6 @@ export const OrderRow = memo(function OrderRow({
         <div className="flex flex-wrap gap-2">
           <Button
             ref={setViewButtonRef}
-            ref={setCancelButtonRef}
-            variant="destructive"
             contextLabel={contextLabel}
             onClick={() => onSelect(order)}
           >
@@ -498,40 +499,16 @@ export const OrdersTable = memo(function OrdersTable({
           />
         ))}
         {orders.length === 0 && (
-    <div className="relative overflow-x-auto">
-      <Table caption="Orders" hideCaption>
-        <TableHeader>
           <TableRow>
-            <TableHead>ID</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Created</TableHead>
-            <TableHead>Actions</TableHead>
+            <TableCell colSpan={4} className="p-4 text-center text-gray-700">
+              <div role="status" aria-live="polite">
+                No orders found.
+              </div>
+            </TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {orderRows.map(({ order: o, formattedCreatedAt }) => (
-            <OrderRow
-              key={o.id}
-              order={o}
-              formattedCreatedAt={formattedCreatedAt}
-              onSelect={onSelect}
-              onCancel={onCancel}
-              onRegisterViewButton={onRegisterViewButton}
-              onRegisterCancelButton={onRegisterCancelButton}
-            />
-          ))}
-          {orders.length === 0 && (
-            <TableRow>
-              <TableCell colSpan={4} className="p-4 text-center text-gray-700">
-                <div role="status" aria-live="polite">
-                  No orders found.
-                </div>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
-    </div>
+        )}
+      </TableBody>
+    </Table>
   )
 })
 
@@ -652,11 +629,17 @@ export default function Orders() {
   const [isProductsLoading, setIsProductsLoading] = useState<boolean>(true)
   const [productsError, setProductsError] = useState<string | null>(null)
 
-  const [page, setPage] = useState<number>(1)
+  const [pagination, setPagination] = useState<{
+    page: number
+    cursorStack: (string | null)[]
+  }>({ page: 1, cursorStack: [null] })
+  const page = pagination.page
+  const currentCursor = pagination.cursorStack[page - 1] ?? null
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE)
   const [statusFilter, setStatusFilter] = useState<string>('')
   const [dateFilter, setDateFilter] = useState<string>('')
   const [hasMore, setHasMore] = useState<boolean>(false)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
 
   const { prepareFocusHandoff, handoffFocus } = useFocusHandoff()
   const ordersHeadingRef = useRef<HTMLHeadingElement>(null)
@@ -742,8 +725,16 @@ export default function Orders() {
     statusFilter,
     dateFilter,
     hasMore,
+    nextCursor,
   })
-  viewStateRef.current = { page, pageSize, statusFilter, dateFilter, hasMore }
+  viewStateRef.current = {
+    page,
+    pageSize,
+    statusFilter,
+    dateFilter,
+    hasMore,
+    nextCursor,
+  }
 
   const applyCreatedOrder = useCallback((payload: unknown) => {
     const view = viewStateRef.current
@@ -813,8 +804,8 @@ export default function Orders() {
     setOrdersError(null)
     const params: Record<string, string | number> = {
       limit: pageSize,
-      offset: (page - 1) * pageSize,
     }
+    if (currentCursor) params.cursor = currentCursor
     if (statusFilter) params.status = statusFilter
     if (dateFilter) params.date_filter = dateFilter
 
@@ -826,6 +817,7 @@ export default function Orders() {
           ordersRef.current = []
           setOrders([])
           setHasMore(false)
+          setNextCursor(null)
           setOrdersError('Invalid orders response from server')
           setIsOrdersLoading(false)
           if (paginationHandoffRef.current) {
@@ -838,12 +830,22 @@ export default function Orders() {
         ordersRef.current = data
         setOrders(data)
         setOrdersError(null)
-        const headerHasMore = r.headers?.['x-has-more']
+        const headerHasMore =
+          r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
+        const headerNextCursor =
+          r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
         const more =
           headerHasMore !== undefined
             ? String(headerHasMore).toLowerCase() === 'true'
             : data.length === pageSize
         setHasMore(more)
+        setNextCursor(
+          more &&
+            typeof headerNextCursor === 'string' &&
+            headerNextCursor.length > 0
+            ? headerNextCursor
+            : null
+        )
         setIsOrdersLoading(false)
         if (paginationHandoffRef.current) {
           paginationHandoffRef.current.commit()
@@ -857,6 +859,7 @@ export default function Orders() {
         ordersRef.current = []
         setOrders([])
         setHasMore(false)
+        setNextCursor(null)
         setOrdersError(detail.trim() || fallback)
         setIsOrdersLoading(false)
         if (paginationHandoffRef.current) {
@@ -869,7 +872,7 @@ export default function Orders() {
           variant: 'destructive',
         })
       })
-  }, [page, pageSize, statusFilter, dateFilter])
+  }, [currentCursor, pageSize, statusFilter, dateFilter])
 
   const loadProducts = useCallback(() => {
     const seq = ++productsSeqRef.current
@@ -1220,21 +1223,24 @@ export default function Orders() {
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = null
     setStatusFilter(value)
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [])
 
   const handleDateFilterChange = useCallback((value: string) => {
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = null
     setDateFilter(value)
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [])
 
   const handlePageSizeChange = useCallback((size: number) => {
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = null
     setPageSize(size)
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [])
 
   const handleClearFilters = useCallback(() => {
@@ -1243,7 +1249,8 @@ export default function Orders() {
     handoffFocus(clearFiltersButtonRef, '#orders-status-filter')
     setStatusFilter('')
     setDateFilter('')
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [handoffFocus])
 
   const handlePrevPage = useCallback(() => {
@@ -1253,17 +1260,27 @@ export default function Orders() {
       prevPageButtonRef,
       () => [nextPageButtonRef, ordersHeadingRef, '#orders-heading']
     )
-    setPage((p) => Math.max(1, p - 1))
+    setPagination((prev) => {
+      const nextPage = Math.max(1, prev.page - 1)
+      return {
+        page: nextPage,
+        cursorStack: prev.cursorStack.slice(0, nextPage),
+      }
+    })
   }, [prepareFocusHandoff])
 
   const handleNextPage = useCallback(() => {
-    if (!viewStateRef.current.hasMore) return
+    const cursorToUse = viewStateRef.current.nextCursor
+    if (!viewStateRef.current.hasMore || !cursorToUse) return
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = prepareFocusHandoff(
       nextPageButtonRef,
       () => [prevPageButtonRef, ordersHeadingRef, '#orders-heading']
     )
-    setPage((p) => p + 1)
+    setPagination((prev) => ({
+      page: prev.page + 1,
+      cursorStack: [...prev.cursorStack.slice(0, prev.page), cursorToUse],
+    }))
   }, [prepareFocusHandoff])
 
   const selected = useMemo(
@@ -1277,7 +1294,6 @@ export default function Orders() {
   if (!user) return null
 
   return (
-    <div className="space-y-8">
     <div className="flex flex-col gap-8">
       <h1
         id="orders-heading"

@@ -1,11 +1,14 @@
+import base64
+import binascii
+import json
 from collections.abc import Sequence
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import Select, case, false, insert, select, update
+from sqlalchemy import Select, case, false, insert, select, tuple_, update
 from sqlalchemy.engine import CursorResult, Row
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -24,8 +27,56 @@ router = APIRouter()
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+MAX_LEGACY_OFFSET = 1000
 WRITE_BATCH_SIZE = 500
 ALLOWED_ORDER_STATUSES = {s.value for s in schemas.OrderStatus}
+
+
+def _encode_order_cursor(created_at: datetime, order_id: int) -> str:
+    utc_dt = (
+        created_at.replace(tzinfo=UTC)
+        if created_at.tzinfo is None
+        else created_at.astimezone(UTC)
+    )
+    payload = json.dumps(
+        {"created_at": utc_dt.isoformat(), "id": order_id},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_order_cursor(cursor: str) -> tuple[datetime, int]:
+    if not cursor or cursor.strip() != cursor:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid cursor") from None
+
+    if not isinstance(data, dict) or set(data.keys()) != {"created_at", "id"}:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+
+    raw_created_at = data.get("created_at")
+    raw_id = data.get("id")
+    if (
+        not isinstance(raw_created_at, str)
+        or isinstance(raw_id, bool)
+        or not isinstance(raw_id, int)
+        or raw_id <= 0
+    ):
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+
+    try:
+        parsed_dt = datetime.fromisoformat(raw_created_at)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid cursor") from None
+
+    if parsed_dt.tzinfo is not None:
+        parsed_dt = parsed_dt.astimezone(UTC).replace(tzinfo=None)
+    return parsed_dt, raw_id
+
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
@@ -487,10 +538,25 @@ def list_orders(
         int,
         Query(
             ge=0,
-            description="Number of orders to skip (must be >= 0)",
+            le=MAX_LEGACY_OFFSET,
+            description=(
+                f"Legacy offset (0..{MAX_LEGACY_OFFSET}); prefer cursor pagination"
+            ),
         ),
     ] = 0,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
+        ),
+    ] = None,
 ) -> Sequence[Row[tuple[int, str, datetime]]]:
+    if cursor is not None and offset > 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot combine 'cursor' with non-zero 'offset'",
+        )
+
     stmt = select(models.Order.id, models.Order.status, models.Order.created_at)
     if not current_user.is_manager:
         if current_user.id is None:
@@ -506,11 +572,23 @@ def list_orders(
             models.Order.created_at >= start_dt,
             models.Order.created_at < next_day_dt,
         )
-    rows = db.execute(
-        stmt.order_by(models.Order.created_at.desc(), models.Order.id.desc())
-        .offset(offset)
-        .limit(limit + 1)
-    ).all()
+    if cursor is not None:
+        cursor_created_at, cursor_id = _decode_order_cursor(cursor)
+        stmt = stmt.where(
+            tuple_(models.Order.created_at, models.Order.id)
+            < (cursor_created_at, cursor_id)
+        )
+
+    ordered_stmt = stmt.order_by(models.Order.created_at.desc(), models.Order.id.desc())
+    if cursor is None and offset > 0:
+        ordered_stmt = ordered_stmt.offset(offset)
+    rows = db.execute(ordered_stmt.limit(limit + 1)).all()
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
     response.headers["X-Has-More"] = "true" if has_more else "false"
-    return rows[:limit]
+    if has_more and page_rows:
+        last_row = page_rows[-1]
+        response.headers["X-Next-Cursor"] = _encode_order_cursor(
+            last_row[2], last_row[0]
+        )
+    return page_rows

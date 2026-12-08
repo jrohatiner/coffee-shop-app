@@ -64,7 +64,9 @@ class Product(Base):
 class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
+        Index("ix_orders_created_at_id", "created_at", "id"),
         Index("ix_orders_status_created_at", "status", "created_at"),
+        Index("ix_orders_status_created_at_id", "status", "created_at", "id"),
         Index("ix_orders_user_id_created_at_id", "user_id", "created_at", "id"),
         Index(
             "ix_orders_user_id_status_created_at_id",

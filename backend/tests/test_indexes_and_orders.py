@@ -142,9 +142,17 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     }
     assert ("user_id",) in order_index_cols
     assert ("created_at",) in order_index_cols
+    assert ("created_at", "id") in order_index_cols
     assert ("status", "created_at") in order_index_cols
+    assert ("status", "created_at", "id") in order_index_cols
     assert ("user_id", "created_at", "id") in order_index_cols
     assert ("user_id", "status", "created_at", "id") in order_index_cols
+    assert order_index_by_name["ix_orders_created_at_id"] == ("created_at", "id")
+    assert order_index_by_name["ix_orders_status_created_at_id"] == (
+        "status",
+        "created_at",
+        "id",
+    )
     assert order_index_by_name["ix_orders_user_id_created_at_id"] == (
         "user_id",
         "created_at",
@@ -278,14 +286,14 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
             for stmt in backfill_statements
             if stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
         ]
-        assert len(created_ddl) == 15
+        assert len(created_ddl) == 17
 
         backfill_checkouts.clear()
         backfill_statements.clear()
 
         ensure_indexes(bind_engine=legacy_engine)
         assert len(backfill_checkouts) == 1
-        assert len(backfill_statements) == 21
+        assert len(backfill_statements) == 23
         assert not any(
             stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             for stmt in backfill_statements
@@ -298,7 +306,9 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
     assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} >= {
         ("user_id",),
         ("created_at",),
+        ("created_at", "id"),
         ("status", "created_at"),
+        ("status", "created_at", "id"),
         ("user_id", "created_at", "id"),
         ("user_id", "status", "created_at", "id"),
     }
@@ -339,10 +349,10 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
     def _record_statement(_conn, _cursor, statement, _params, _context, _executemany):
         statements.append(statement)
 
-    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 21 queries
+    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 23 queries
     ensure_indexes(bind_engine=warm_engine)
     assert len(checkouts) == 1
-    assert len(statements) == 21
+    assert len(statements) == 23
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
@@ -353,7 +363,7 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ensure_indexes(bind_engine=conn)
 
     assert len(checkouts) == 1
-    assert len(statements) == 26
+    assert len(statements) == 28
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     warm_engine.dispose()
