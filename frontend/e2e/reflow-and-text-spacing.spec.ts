@@ -64,7 +64,11 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/inventory',
+    (url) =>
+      url.pathname === '/inventory' ||
+      url.pathname === '/inventory/' ||
+      url.pathname === '/api/inventory' ||
+      url.pathname === '/api/inventory/',
     fulfillJson([
       {
         id: 1,
@@ -99,7 +103,11 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/orders?*',
+    (url) =>
+      url.pathname === '/orders' ||
+      url.pathname === '/orders/' ||
+      url.pathname === '/api/orders' ||
+      url.pathname === '/api/orders/',
     fulfillJson(
       [
         {
