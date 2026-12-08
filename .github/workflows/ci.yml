@@ -173,7 +173,6 @@ jobs:
           npm run test:unit
           node --test __tests__/orderState.test.mjs
 
-      - name: Build static export and audit bundle
       - name: Lint CSS, check formatting, and build Next.js frontend
         working-directory: frontend
         env:
