@@ -116,6 +116,10 @@ def test_context(monkeypatch):
             finally:
                 s.close()
 
+        from app import websockets as websockets_module
+
+        prev_fastapi_app = websockets_module._fastapi_app
+        monkeypatch.setattr(websockets_module, "_fastapi_app", prev_fastapi_app)
         local_app = FastAPI()
         local_app.include_router(orders_router.router, prefix="/orders")
         local_app.include_router(inventory_router.router, prefix="/inventory")

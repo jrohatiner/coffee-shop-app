@@ -77,7 +77,6 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
               ? 'min-w-0'
               : 'min-w-0 space-y-1'
         }
-        className={wrapperClassName || (hideLabel ? '' : 'flex flex-col gap-1')}
       >
         {label && (
           <label

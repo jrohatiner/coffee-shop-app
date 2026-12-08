@@ -91,8 +91,7 @@ export const CreateUserForm = memo(function CreateUserForm({
 
     setErrors({})
     try {
-      await api.post('/users/', form)
-      const res = await api.post('/users', form)
+      const res = await api.post('/users/', form)
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
       setForm({ username: '', password: '', is_manager: false })
@@ -333,7 +332,7 @@ export default function Users() {
       offset: (page - 1) * pageSize,
     }
     return api
-      .get('/users', { params })
+      .get('/users/', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -534,7 +533,6 @@ export default function Users() {
       try {
         await api.delete(`/users/${id}`)
         toast({ title: 'User deleted' })
-        await load()
         setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
         if (remaining.length === 0 && viewStateRef.current.page > 1) {
@@ -575,7 +573,7 @@ export default function Users() {
         })
       }
     },
-    [handleUnauthorized, load, prepareFocusHandoff]
+    [handleUnauthorized, prepareFocusHandoff]
   )
 
   const handleConfirmDeleteUser = useCallback(async () => {

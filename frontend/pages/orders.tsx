@@ -314,8 +314,7 @@ export const OrderCreator = memo(function OrderCreator({
         reconciledInPlace =
           (await onSubmitOrder({ status: currentStatus, items })) === true
       } else {
-        await api.post('/orders/', { status, items })
-        await api.post('/orders', { status: currentStatus, items })
+        await api.post('/orders/', { status: currentStatus, items })
       }
       setOrderError(null)
       toast({ title: 'Order created' })
