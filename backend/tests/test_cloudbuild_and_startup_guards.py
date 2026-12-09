@@ -191,10 +191,17 @@ def test_cloudbuild_yaml_hardened_structure_and_no_plaintext_secrets():
         in (args[1])
     )
     assert "--allow-unauthenticated" in args
+    assert "--concurrency=${_RUN_CONCURRENCY}" in args
     assert "--service-account=${_RUN_SERVICE_ACCOUNT}" in args
     assert (
         "--set-env-vars=^|^"
-        "INSTANCE_UNIX_SOCKET=${_CLOUD_SQL_INSTANCE}|APP_ENV=production" in args
+        "INSTANCE_UNIX_SOCKET=${_CLOUD_SQL_INSTANCE}|"
+        "APP_ENV=production|"
+        "DB_POOL_SIZE=${_DB_POOL_SIZE}|"
+        "DB_MAX_OVERFLOW=${_DB_MAX_OVERFLOW}|"
+        "DB_POOL_TIMEOUT=${_DB_POOL_TIMEOUT}|"
+        "DB_POOL_RECYCLE=${_DB_POOL_RECYCLE}|"
+        "DB_POOL_PRE_PING=${_DB_POOL_PRE_PING}" in args
     )
     assert (
         "--set-secrets="
@@ -221,6 +228,8 @@ def test_gcloud_arg_parsing_handles_commas_equals_and_colons_in_secret_payloads(
         _render_cloudbuild_arg(a, valid_subs) for a in cfg["steps"][-1]["args"]
     ]
 
+    assert "--concurrency=40" in deploy_args
+
     env_flag = next(a for a in deploy_args if a.startswith("--set-env-vars="))
     secrets_flag = next(a for a in deploy_args if a.startswith("--set-secrets="))
 
@@ -228,6 +237,11 @@ def test_gcloud_arg_parsing_handles_commas_equals_and_colons_in_secret_payloads(
     assert parsed_env == {
         "INSTANCE_UNIX_SOCKET": "prod-coffee-123:us-central1:coffee-db",
         "APP_ENV": "production",
+        "DB_POOL_SIZE": "20",
+        "DB_MAX_OVERFLOW": "20",
+        "DB_POOL_TIMEOUT": "15",
+        "DB_POOL_RECYCLE": "1800",
+        "DB_POOL_PRE_PING": "true",
     }
 
     parsed_secrets = _parse_gcloud_dict_flag(secrets_flag.split("=", 1)[1])
@@ -383,6 +397,44 @@ def test_cloudbuild_predeploy_step_rejects_invalid_secret_names(
     )
     assert res.returncode != 0
     assert secret_var in res.stderr
+
+
+@pytest.mark.parametrize(
+    ("sub_var", "bad_value"),
+    [
+        ("_RUN_CONCURRENCY", "0"),
+        ("_RUN_CONCURRENCY", "-10"),
+        ("_RUN_CONCURRENCY", "abc"),
+        ("_DB_POOL_SIZE", "0"),
+        ("_DB_POOL_SIZE", "-5"),
+        ("_DB_POOL_SIZE", "twenty"),
+        ("_DB_MAX_OVERFLOW", "-1"),
+        ("_DB_MAX_OVERFLOW", "1.5"),
+        ("_DB_POOL_TIMEOUT", "0"),
+        ("_DB_POOL_TIMEOUT", "-1"),
+        ("_DB_POOL_RECYCLE", "-1"),
+        ("_DB_POOL_RECYCLE", "30m"),
+        ("_DB_POOL_PRE_PING", "yes"),
+        ("_DB_POOL_PRE_PING", "1"),
+        ("_DB_POOL_PRE_PING", ""),
+    ],
+)
+def test_cloudbuild_predeploy_step_rejects_invalid_pool_and_concurrency_substitutions(
+    sub_var, bad_value
+):
+    res = _run_predeploy_step(
+        {
+            "_REGION": "us-central1",
+            "_CLOUD_SQL_INSTANCE": "prod-coffee-123:us-central1:coffee-db",
+            "_BUILD_SERVICE_ACCOUNT": VALID_BUILD_SA,
+            "_RUN_SERVICE_ACCOUNT": VALID_RUN_SA,
+            "_DB_URL_SECRET": "coffee-db-url",
+            "_JWT_SECRET_NAME": "coffee-jwt-secret",
+            sub_var: bad_value,
+        }
+    )
+    assert res.returncode != 0
+    assert sub_var in res.stderr
 
 
 def test_dockerignore_excludes_packaging_inputs_and_tool_caches():

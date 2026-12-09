@@ -17,7 +17,7 @@ const CORS_HEADERS = {
 const API_PREFIXES = ['/orders', '/inventory', '/users']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     const stripped = pathname.slice(4) || '/'
     return stripped.length > 1 ? stripped.replace(/\/+$/, '') : stripped
@@ -27,7 +27,7 @@ function getApiPath(url: URL): string | null {
       (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+    return pathname
   }
   return null
 }

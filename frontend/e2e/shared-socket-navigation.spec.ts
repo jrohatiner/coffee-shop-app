@@ -236,6 +236,7 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })
     ).toBeVisible()
+    await expect(page.getByRole('rowheader', { name: '101' })).toBeVisible()
 
     const politeRegion = page.getByTestId('toast-live-polite')
     wsConnections[0].route.send(

@@ -131,6 +131,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
+          headers: { 'x-has-more': 'false' },
           body: JSON.stringify([
             { id: 1, username: 'manager@coffeeshop.example', is_manager: true },
           ]),

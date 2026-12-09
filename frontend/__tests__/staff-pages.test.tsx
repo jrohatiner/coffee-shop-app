@@ -77,10 +77,14 @@ const mockUseSocket = jest.fn(
     return { current: enabled ? mockSocket : null }
   }
 )
-jest.mock('../hooks/useSocket', () => ({
-  useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
-    mockUseSocket(onReady, enabled),
-}))
+jest.mock('../hooks/useSocket', () => {
+  const actual = jest.requireActual('../hooks/useSocket')
+  return {
+    ...actual,
+    useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
+      mockUseSocket(onReady, enabled),
+  }
+})
 
 const inputRenderSpy = jest.fn()
 jest.mock('../components/ui/Input', () => {
@@ -272,7 +276,9 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/inventory/')
+      expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
+        params: { limit: 20, offset: 0 },
+      })
       expect(mockApi.post).toHaveBeenLastCalledWith('/inventory/', {
         name: 'Flat White',
         price: 4.75,
@@ -437,6 +443,9 @@ describe('Staff pages state isolation and row memoization', () => {
         stock: 25,
       }
       mockApi.post.mockResolvedValueOnce({ data: createdProduct })
+      mockApi.get.mockResolvedValueOnce({
+        data: [...initialProducts, createdProduct],
+      })
       const addButton = findButtonByText(renderer.root, 'Add Product')
       await act(async () => {
         await addButton.props.onClick()
@@ -444,7 +453,10 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(5)
-      expect(mockApi.get).not.toHaveBeenCalled()
+      expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
+        params: { limit: 20, offset: 0 },
+      })
+      mockApi.get.mockClear()
       expect(mockToast).toHaveBeenCalledTimes(1)
       expect(mockToast).toHaveBeenCalledWith({
         title: 'Product created',
@@ -776,6 +788,7 @@ describe('Staff pages state isolation and row memoization', () => {
         bobDeleteBtn.props.onClick()
         await flushPromises()
       })
+      expect(mockApi.delete).not.toHaveBeenCalled()
       const confirmBobDeleteBtn = findButtonByText(renderer.root, 'Delete User')
       await act(async () => {
         await confirmBobDeleteBtn.props.onClick()
@@ -919,6 +932,7 @@ describe('Staff pages state isolation and row memoization', () => {
         lastPageDeleteBtn.props.onClick()
         await flushPromises()
       })
+      expect(mockApi.delete).not.toHaveBeenCalled()
       const confirmLastPageDeleteBtn = findButtonByText(
         renderer.root,
         'Delete User'
@@ -1021,7 +1035,10 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(orderActionRenders).toHaveLength(0)
 
       // Only Product #1's picker Input re-rendered on the 2 quantity updates; Products #2 & #3 rendered 0 times
-      expect(inputRenderSpy).toHaveBeenCalledTimes(2)
+      const pickerNumberInputRenders = inputRenderSpy.mock.calls.filter(
+        ([props]) => props.type === 'number'
+      )
+      expect(pickerNumberInputRenders).toHaveLength(2)
 
       // Failed order POST keeps cart & status intact; successful POST resets both
       mockApi.post.mockRejectedValueOnce({
@@ -1364,15 +1381,13 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).not.toHaveBeenCalledWith('/inventory/')
       const updatedPickerRows = findAllMemo(renderer.root, ProductPickerRow)
-      expect(updatedPickerRows.map((r) => r.props.product.id)).toEqual([
-        1, 2, 4,
-      ])
+      expect(updatedPickerRows.map((r) => r.props.product.id)).toEqual([1, 2])
       expect(updatedPickerRows[1].props.product.stock).toBe(16)
-      // Unchanged Product #1 skipped re-rendering; only updated #2 and appended #4 rendered
+      // Unchanged Product #1 skipped re-rendering; only updated #2 rendered (unseen #4 is not appended to paginated picker)
       const remoteDeltaInputRenders = inputRenderSpy.mock.calls.filter(
         ([props]) => props.type === 'number'
       )
-      expect(remoteDeltaInputRenders).toHaveLength(2)
+      expect(remoteDeltaInputRenders).toHaveLength(1)
 
       // 4. Legacy payload-less stock_update falls back to GET /inventory/
       mockApi.get.mockClear()
@@ -1380,7 +1395,9 @@ describe('Staff pages state isolation and row memoization', () => {
         socketListeners['stock_update']?.forEach((cb) => cb())
         await flushPromises()
       })
-      expect(mockApi.get).toHaveBeenCalledWith('/inventory/')
+      expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
+        params: { limit: 20, offset: 0 },
+      })
 
       renderer.unmount()
     })
@@ -1831,11 +1848,25 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/inventory/')
+      expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
+        params: { limit: 20, offset: 0 },
+      })
       expect(findAllMemo(renderer.root, CreateProductForm)).toHaveLength(0)
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(0)
-      expect(renderer.root.findAllByType('input')).toHaveLength(0)
-      expect(renderer.root.findAllByType('button')).toHaveLength(0)
+      expect(
+        renderer.root
+          .findAllByType('input')
+          .filter((i) => i.props.type !== 'search')
+      ).toHaveLength(0)
+      expect(
+        renderer.root
+          .findAllByType('button')
+          .filter(
+            (b) =>
+              getVisibleButtonText(b) !== 'Previous' &&
+              getVisibleButtonText(b) !== 'Next'
+          )
+      ).toHaveLength(0)
 
       const readOnlyRows = findAllMemo(renderer.root, ReadOnlyProductRow)
       expect(readOnlyRows).toHaveLength(2)

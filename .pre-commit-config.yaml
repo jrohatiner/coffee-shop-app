@@ -56,3 +56,9 @@ repos:
         language: system
         files: ^frontend/.*\.css$
         types: [css]
+      - id: frontend-tsx-tokens
+        name: frontend-tsx-tokens
+        entry: bash -c 'cd frontend && node scripts/lint-tsx-tokens.cjs'
+        language: system
+        pass_filenames: false
+        files: ^frontend/(pages|components)/.*\.tsx$

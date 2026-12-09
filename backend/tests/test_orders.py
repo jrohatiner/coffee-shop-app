@@ -96,6 +96,7 @@ def test_context(monkeypatch):
     LocalSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
     db = LocalSession()
+    prev_ws_app = websockets_mod._fastapi_app
     try:
         staff = models.User(
             username="staff",
@@ -120,7 +121,6 @@ def test_context(monkeypatch):
         local_app = FastAPI()
         local_app.include_router(orders_router.router, prefix="/orders")
         local_app.include_router(inventory_router.router, prefix="/inventory")
-        prev_ws_app = websockets_mod._fastapi_app
         init_websockets(local_app)
         local_app.dependency_overrides[get_db] = local_override_get_db
         local_app.dependency_overrides[auth.get_current_user] = lambda: staff

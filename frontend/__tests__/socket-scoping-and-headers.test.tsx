@@ -18,6 +18,12 @@ import { getActiveSocketId } from '../hooks/useSocket'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import Orders from '../pages/orders'
 import Inventory from '../pages/inventory'
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  readHeader,
+} from './test-helpers'
 
 type SocketCallback = (...args: unknown[]) => void
 
@@ -28,53 +34,6 @@ interface FakeSocket {
   on: (event: string, cb: SocketCallback) => void
   disconnect: () => void
   emitServerEvent: (event: string, payload?: unknown) => void
-}
-
-function makeValidJwt(sub = 'barista@coffee.test'): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-async function flushPromises() {
-  for (let i = 0; i < 6; i += 1) {
-    await Promise.resolve()
-  }
-}
-
-function readHeader(headers: unknown, name: string): string | undefined {
-  if (!headers || typeof headers !== 'object') return undefined
-  const withGetter = headers as { get?: (key: string) => unknown }
-  if (typeof withGetter.get === 'function') {
-    const val = withGetter.get(name)
-    if (typeof val === 'string') return val
-  }
-  const record = headers as Record<string, unknown>
-  const direct = record[name] ?? record[name.toLowerCase()]
-  return typeof direct === 'string' ? direct : undefined
 }
 
 describe('View-scoped sockets and X-Socket-Id header wiring', () => {
@@ -100,7 +59,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
     prevLocalStorage = (globalThis as Record<string, unknown>).localStorage
 
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt({ sub: 'barista@coffee.test' }))
     ;(globalThis as Record<string, unknown>).localStorage = storage
     ;(globalThis as Record<string, unknown>).window = { localStorage: storage }
 
@@ -356,7 +315,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
     assert.equal(ioCalls.length, 0)
 
     // Setting a valid token connects immediately with the bearer token in auth
-    const firstToken = makeValidJwt('alice@coffee.test')
+    const firstToken = createTestJwt({ sub: 'alice@coffee.test' })
     nextConnectedState = { connected: true, id: 'sid-alice-1' }
     await act(async () => {
       setAuthToken(firstToken)
@@ -371,7 +330,7 @@ describe('View-scoped sockets and X-Socket-Id header wiring', () => {
     assert.equal(createdSockets[0].connected, true)
 
     // Switching token disconnects the previous socket and reconnects with the new token
-    const secondToken = makeValidJwt('bob@coffee.test')
+    const secondToken = createTestJwt({ sub: 'bob@coffee.test' })
     nextConnectedState = { connected: true, id: 'sid-bob-2' }
     await act(async () => {
       setAuthToken(secondToken)
