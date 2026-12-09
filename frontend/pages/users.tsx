@@ -166,7 +166,7 @@ export const CreateUserForm = memo(function CreateUserForm({
       />
       <label
         htmlFor={managerCheckboxId}
-        className="flex items-center gap-2 text-sm font-medium text-gray-800"
+        className="flex items-center gap-2 text-sm font-medium text-ink-secondary"
       >
         <input
           id={managerCheckboxId}

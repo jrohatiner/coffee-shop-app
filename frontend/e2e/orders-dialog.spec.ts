@@ -232,7 +232,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
 
     const closeButton = dialog.getByRole('button', { name: 'Close' })
     await expect(closeButton).toBeFocused()
-    await expect(closeButton).toHaveClass(/hover:bg-gray-100/)
+    await expect(closeButton).toHaveClass(/hover:bg-surface-hover/)
 
     // Verify p-0 on <dialog> and backdrop:bg-black/30 on ::backdrop
     const styles = await dialog.evaluate((el) => {
