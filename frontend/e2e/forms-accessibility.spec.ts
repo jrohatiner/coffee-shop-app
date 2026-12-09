@@ -72,14 +72,15 @@ const API_PREFIXES = ['/auth', '/orders', '/inventory', '/users']
 function getApiPath(url: URL): string | null {
   const { pathname } = url
   if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return pathname.slice(4) || '/'
+    const stripped = pathname.slice(4) || '/'
+    return stripped.length > 1 ? stripped.replace(/\/+$/, '') : stripped
   }
   if (
     API_PREFIXES.some(
       (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname
+    return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
   }
   return null
 }
@@ -144,9 +145,6 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     await page.route('**/ws/**', (route) => route.abort())
     await page.route(
       (url) => getApiPath(url) === '/inventory',
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        url.pathname === '/inventory/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -172,8 +170,6 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     )
     await page.route(
       (url) => getApiPath(url) === '/orders',
-      (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -196,8 +192,6 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     )
     await page.route(
       (url) => getApiPath(url) === '/users',
-      (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/users/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()

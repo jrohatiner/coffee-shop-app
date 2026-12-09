@@ -369,6 +369,10 @@ export class TestElement extends TestNode {
     })
   }
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
   get id(): string {
     return this.getAttribute('id') ?? ''
   }

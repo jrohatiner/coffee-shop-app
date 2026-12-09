@@ -7,6 +7,9 @@ on:
   pull_request:
     branches:
       - main
+  merge_group:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -16,6 +19,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  preflight:
+    name: Preflight Workflow & Compile Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Validate workflow schemas and compile backend Python files
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/schema-venv
+          /tmp/schema-venv/bin/pip install --no-cache-dir check-jsonschema
+          /tmp/schema-venv/bin/check-jsonschema --builtin-schema vendor.github-workflows \
+            .github/workflows/ci.yml \
+            .github/workflows/deploy-frontend.yml \
+            .github/workflows/deploy-backend.yml
+          python -m compileall -q backend
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'frontend/package-lock.json'
+
+      - name: Install frontend dependencies and run TypeScript typecheck
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run typecheck
+
   backend-static-and-tests:
     name: Backend Static Analysis & Tests
     runs-on: ubuntu-latest
@@ -171,10 +214,8 @@ jobs:
           npm run lint
           npm run format:check
           npm run test:unit
-          node --test __tests__/orderState.test.mjs
 
-      - name: Build static export and audit bundle
-      - name: Lint CSS, check formatting, and build Next.js frontend
+      - name: Lint CSS, build static export, and audit bundle
         working-directory: frontend
         env:
           NEXT_PUBLIC_API_URL: '/'
@@ -228,10 +269,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -245,7 +288,7 @@ jobs:
 
       - name: Cache Playwright browsers
         id: playwright-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ hashFiles('frontend/package-lock.json') }}
@@ -273,7 +316,7 @@ jobs:
 
       - name: Upload Playwright failure traces
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-traces-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

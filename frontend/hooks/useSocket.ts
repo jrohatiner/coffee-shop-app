@@ -9,8 +9,7 @@ import React, {
   useState,
 } from 'react'
 import { io, Socket } from 'socket.io-client'
-import { useAuthToken } from './useAuth'
-import { clearAuthToken, useAuthUser } from './useAuth'
+import { clearAuthToken, useAuthToken, useAuthUser } from './useAuth'
 
 export type SocketView = 'orders' | 'inventory'
 export type SocketCleanup = void | (() => void)
@@ -281,7 +280,6 @@ export const useSocket = (
   }, [onReady])
 
   useEffect(() => {
-    if (!enabled || !token) {
     if (hasProvider) {
       if (!enabled || !sharedSocket) {
         ref.current = null
@@ -299,7 +297,7 @@ export const useSocket = (
       }
     }
 
-    if (!enabled) {
+    if (!enabled || !token) {
       ref.current = null
       return
     }
@@ -312,9 +310,7 @@ export const useSocket = (
       getSocketOrigin(),
       view
         ? { path: '/ws/socket.io', auth, query: { view } }
-        : { path: '/ws/socket.io', auth }
-        ? { path: '/ws/socket.io', auth: { view }, query: { view } }
-        : createSharedSocketOptions()
+        : { ...createSharedSocketOptions(), auth }
     )
     ref.current = s
     activeSocket = s
@@ -343,7 +339,6 @@ export const useSocket = (
         activeSocket = null
       }
     }
-  }, [enabled, view, token])
-  }, [hasProvider, sharedSocket, enabled, view])
+  }, [hasProvider, sharedSocket, enabled, view, token])
   return ref
 }

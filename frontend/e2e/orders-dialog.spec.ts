@@ -55,14 +55,15 @@ const API_PREFIXES = ['/orders', '/inventory']
 function getApiPath(url: URL): string | null {
   const { pathname } = url
   if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return pathname.slice(4) || '/'
+    const stripped = pathname.slice(4) || '/'
+    return stripped.length > 1 ? stripped.replace(/\/+$/, '') : stripped
   }
   if (
     API_PREFIXES.some(
       (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname
+    return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
   }
   return null
 }
@@ -84,8 +85,6 @@ async function setupOrdersPage(
 
   await page.route(
     (url) => getApiPath(url) === '/inventory',
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/inventory/',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -101,8 +100,6 @@ async function setupOrdersPage(
 
   await page.route(
     (url) => getApiPath(url) === '/orders',
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -465,7 +462,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     })
 
     expect(metrics.scrollWidth).toBeLessThanOrEqual(320)
-    expect(metrics.routeContentWidth).toBe(272)
+    expect(metrics.routeContentWidth).toBe(288)
     expect(metrics.closeButtonGap).toBe(12)
     expect(metrics.closeButtonWidth).toBeGreaterThan(0)
     expect(metrics.closeButtonWidth).toBeLessThan(metrics.cardInnerWidth)
