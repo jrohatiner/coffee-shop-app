@@ -410,7 +410,10 @@ export const OrderRow = memo(function OrderRow({
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
   const contextLabel = `order #${order.id}`
-  const displayDate = formattedCreatedAt ?? formatOrderDate(order.created_at)
+  const displayDate = useMemo(
+    () => formattedCreatedAt ?? formatOrderDate(order.created_at),
+    [formattedCreatedAt, order.created_at]
+  )
   const setViewButtonRef = useCallback(
     (el: HTMLButtonElement | null) => {
       onRegisterViewButton?.(order.id, el)
@@ -467,15 +470,6 @@ export const OrdersTable = memo(function OrdersTable({
   onRegisterViewButton?: (id: number, el: HTMLButtonElement | null) => void
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
-  const orderRows = useMemo(
-    () =>
-      orders.map((order) => ({
-        order,
-        formattedCreatedAt: formatOrderDate(order.created_at),
-      })),
-    [orders]
-  )
-
   return (
     <Table caption="Orders" hideCaption stackOnMobile>
       <TableHeader>
@@ -487,11 +481,10 @@ export const OrdersTable = memo(function OrdersTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {orderRows.map(({ order: o, formattedCreatedAt }) => (
+        {orders.map((o) => (
           <OrderRow
             key={o.id}
             order={o}
-            formattedCreatedAt={formattedCreatedAt}
             onSelect={onSelect}
             onCancel={onCancel}
             onRegisterViewButton={onRegisterViewButton}
