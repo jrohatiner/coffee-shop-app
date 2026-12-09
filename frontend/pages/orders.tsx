@@ -26,7 +26,11 @@ import {
   TableCell,
 } from '../components/ui/Table'
 import OrderDetailModal from '../components/OrderDetailModal'
-import { useSocket } from '../hooks/useSocket'
+import { detachSocketListener, useSocket } from '../hooks/useSocket'
+import {
+  shouldTrackLocalEcho,
+  useLocalEchoSuppression,
+} from '../hooks/useLocalEchoSuppression'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -48,7 +52,6 @@ import {
   getApiErrorStatus,
   OrderItemOut,
   OrderStatus,
-  unrefTimer,
 } from '../types/api'
 
 export type Product = ProductItem
@@ -56,7 +59,6 @@ export type Order = OrderSummary & { items?: OrderItemOut[] }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
 const DEFAULT_PAGE_SIZE = 20
-const LOCAL_SOCKET_ECHO_TTL_MS = 1500
 const PICKER_ROW_STRIDE_PX = 70
 const PICKER_DEFAULT_VIEWPORT_PX = 320
 const PICKER_OVERSCAN = 3
@@ -203,7 +205,7 @@ const OrderStatusField = memo(function OrderStatusField({
     <Select
       id="order-status"
       label="Order Status"
-      labelClassName="text-base font-medium text-gray-900"
+      labelClassName="text-base font-medium text-ink-primary"
       value={status}
       onChange={(e) => onStatusChange(e.target.value as OrderStatus)}
     >
@@ -417,7 +419,10 @@ export const OrderRow = memo(function OrderRow({
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
   const contextLabel = `order #${order.id}`
-  const displayDate = formattedCreatedAt ?? formatOrderDate(order.created_at)
+  const displayDate = useMemo(
+    () => formattedCreatedAt ?? formatOrderDate(order.created_at),
+    [formattedCreatedAt, order.created_at]
+  )
   const setViewButtonRef = useCallback(
     (el: HTMLButtonElement | null) => {
       onRegisterViewButton?.(order.id, el)
@@ -474,15 +479,6 @@ export const OrdersTable = memo(function OrdersTable({
   onRegisterViewButton?: (id: number, el: HTMLButtonElement | null) => void
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
-  const orderRows = useMemo(
-    () =>
-      orders.map((order) => ({
-        order,
-        formattedCreatedAt: formatOrderDate(order.created_at),
-      })),
-    [orders]
-  )
-
   return (
     <Table caption="Orders" hideCaption stackOnMobile>
       <TableHeader>
@@ -494,11 +490,10 @@ export const OrdersTable = memo(function OrdersTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {orderRows.map(({ order: o, formattedCreatedAt }) => (
+        {orders.map((o) => (
           <OrderRow
             key={o.id}
             order={o}
-            formattedCreatedAt={formattedCreatedAt}
             onSelect={onSelect}
             onCancel={onCancel}
             onRegisterViewButton={onRegisterViewButton}
@@ -712,11 +707,10 @@ export default function Orders() {
   const requestSeqRef = useRef(0)
   const productsSeqRef = useRef(0)
   const socketInstanceRef = useRef<Socket | null>(null)
-  const pendingLocalCreatesRef = useRef<ReturnType<typeof setTimeout>[]>([])
-  const pendingLocalCancelsRef = useRef<
-    Map<number, ReturnType<typeof setTimeout> | null>
-  >(new Map())
-  const pendingLocalStockRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const echoSuppression = useLocalEchoSuppression()
+  const createEcho = echoSuppression.queue('new_order')
+  const cancelEcho = echoSuppression.keyed<number>('order_cancelled')
+  const stockEcho = echoSuppression.queue('stock_update')
 
   const ordersRef = useRef(orders)
   ordersRef.current = orders
@@ -928,108 +922,71 @@ export default function Orders() {
   }, [username, loadProducts])
 
   useEffect(() => {
-    const pendingCancels = pendingLocalCancelsRef.current
     const activeCancels = activeCancelHandoffIdsRef.current
     return () => {
       paginationHandoffRef.current?.cancel()
       paginationHandoffRef.current = null
       activeCancels.clear()
-      pendingLocalCreatesRef.current.forEach((t) => clearTimeout(t))
-      pendingLocalCreatesRef.current = []
-      pendingCancels.forEach((t) => {
-        if (t) clearTimeout(t)
-      })
-      pendingCancels.clear()
-      pendingLocalStockRef.current.forEach((t) => clearTimeout(t))
-      pendingLocalStockRef.current = []
     }
   }, [])
 
-  const handleSocketReady = useCallback((s: Socket) => {
-    socketInstanceRef.current = s
-    const handleNewOrder = (payload: unknown) => {
-      applyCreatedOrderRef.current(payload)
-      if (pendingLocalCreatesRef.current.length > 0) {
-        const timer = pendingLocalCreatesRef.current.shift()
-        if (timer) clearTimeout(timer)
-        return
-      }
-      toast({ title: 'New Order' })
-    }
-    const handleOrderCancelled = (payload: unknown) => {
-      applyCancelledOrderRef.current(payload)
-      const record =
-        payload && typeof payload === 'object'
-          ? (payload as Record<string, unknown>)
-          : null
-      const cancelledId =
-        typeof record?.order_id === 'number'
-          ? record.order_id
-          : typeof record?.id === 'number'
-            ? record.id
-            : undefined
-      if (
-        cancelledId != null &&
-        pendingLocalCancelsRef.current.has(cancelledId)
-      ) {
-        const timer = pendingLocalCancelsRef.current.get(cancelledId)
-        if (timer) clearTimeout(timer)
-        pendingLocalCancelsRef.current.delete(cancelledId)
-        return
-      }
-      if (cancelledId == null && pendingLocalCancelsRef.current.size > 0) {
-        const firstEntry = pendingLocalCancelsRef.current.entries().next().value
-        if (firstEntry) {
-          const [id, timer] = firstEntry
-          if (timer) clearTimeout(timer)
-          pendingLocalCancelsRef.current.delete(id)
+  const handleSocketReady = useCallback(
+    (s: Socket) => {
+      socketInstanceRef.current = s
+      const handleNewOrder = (payload: unknown) => {
+        applyCreatedOrderRef.current(payload)
+        if (createEcho.consume()) {
           return
         }
+        toast({ title: 'New Order' })
       }
-      toast({ title: 'Order cancelled' })
-    }
-    const handleStockUpdate = (payload?: unknown) => {
-      const delta = parseStockDelta(payload)
-      if (pendingLocalStockRef.current.length > 0) {
-        const timer = pendingLocalStockRef.current.shift()
-        if (timer) clearTimeout(timer)
+      const handleOrderCancelled = (payload: unknown) => {
+        applyCancelledOrderRef.current(payload)
+        const record =
+          payload && typeof payload === 'object'
+            ? (payload as Record<string, unknown>)
+            : null
+        const cancelledId =
+          typeof record?.order_id === 'number'
+            ? record.order_id
+            : typeof record?.id === 'number'
+              ? record.id
+              : undefined
+        if (cancelEcho.consume(cancelledId)) {
+          return
+        }
+        toast({ title: 'Order cancelled' })
+      }
+      const handleStockUpdate = (payload?: unknown) => {
+        const delta = parseStockDelta(payload)
+        if (stockEcho.consume()) {
+          if (delta) {
+            applyStockDeltaRef.current(delta)
+          }
+          return
+        }
         if (delta) {
           applyStockDeltaRef.current(delta)
+          return
         }
-        return
+        loadProductsRef.current()
       }
-      if (delta) {
-        applyStockDeltaRef.current(delta)
-        return
-      }
-      loadProductsRef.current()
-    }
 
-    s.on('new_order', handleNewOrder)
-    s.on('order_cancelled', handleOrderCancelled)
-    s.on('stock_update', handleStockUpdate)
+      s.on('new_order', handleNewOrder)
+      s.on('order_cancelled', handleOrderCancelled)
+      s.on('stock_update', handleStockUpdate)
 
-    return () => {
-      if (typeof s.off === 'function') {
-        s.off('new_order', handleNewOrder)
-        s.off('order_cancelled', handleOrderCancelled)
-        s.off('stock_update', handleStockUpdate)
-      } else if (
-        typeof (s as unknown as { removeListener?: unknown }).removeListener ===
-        'function'
-      ) {
-        const emitter = s as unknown as {
-          removeListener: (ev: string, fn: (...args: unknown[]) => void) => void
+      return () => {
+        detachSocketListener(s, 'new_order', handleNewOrder)
+        detachSocketListener(s, 'order_cancelled', handleOrderCancelled)
+        detachSocketListener(s, 'stock_update', handleStockUpdate)
+        if (socketInstanceRef.current === s) {
+          socketInstanceRef.current = null
         }
-        emitter.removeListener('new_order', handleNewOrder)
-        emitter.removeListener('order_cancelled', handleOrderCancelled)
-        emitter.removeListener('stock_update', handleStockUpdate)
       }
-      if (socketInstanceRef.current === s) {
-        socketInstanceRef.current = null
-      }
-    }
-  }, [])
+    },
+    [cancelEcho, createEcho, stockEcho]
+  )
 
   useSocket(handleSocketReady, Boolean(username), 'orders')
 
@@ -1041,20 +998,9 @@ export default function Orders() {
       status: OrderStatus
       items: { product_id: number; quantity: number }[]
     }): Promise<boolean> => {
-      const trackLocalEcho = !(
-        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-      )
-      let createEchoToken: ReturnType<typeof setTimeout> | null = null
-      let stockEchoToken: ReturnType<typeof setTimeout> | null = null
-      if (trackLocalEcho) {
-        createEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(createEchoToken)
-        pendingLocalCreatesRef.current.push(createEchoToken)
-
-        stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(stockEchoToken)
-        pendingLocalStockRef.current.push(stockEchoToken)
-      }
+      const trackLocalEcho = shouldTrackLocalEcho(socketInstanceRef.current)
+      const createEchoToken = trackLocalEcho ? createEcho.reserve() : null
+      const stockEchoToken = trackLocalEcho ? stockEcho.reserve() : null
 
       try {
         const res = await api.post('/orders/', { status, items })
@@ -1064,47 +1010,17 @@ export default function Orders() {
           applyStockDeltaRef.current(stockDelta)
         }
 
-        if (createEchoToken !== null) {
-          const createIdx =
-            pendingLocalCreatesRef.current.indexOf(createEchoToken)
-          if (createIdx !== -1) {
-            const expiry = setTimeout(() => {
-              const idx = pendingLocalCreatesRef.current.indexOf(expiry)
-              if (idx !== -1) pendingLocalCreatesRef.current.splice(idx, 1)
-            }, LOCAL_SOCKET_ECHO_TTL_MS)
-            unrefTimer(expiry)
-            pendingLocalCreatesRef.current[createIdx] = expiry
-          }
-        }
-
-        if (stockEchoToken !== null) {
-          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-          if (stockIdx !== -1) {
-            const expiry = setTimeout(() => {
-              const idx = pendingLocalStockRef.current.indexOf(expiry)
-              if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
-            }, LOCAL_SOCKET_ECHO_TTL_MS)
-            unrefTimer(expiry)
-            pendingLocalStockRef.current[stockIdx] = expiry
-          }
-        }
+        createEcho.arm(createEchoToken)
+        stockEcho.arm(stockEchoToken)
 
         return stockDelta !== null
       } catch (e) {
-        if (createEchoToken !== null) {
-          const createIdx =
-            pendingLocalCreatesRef.current.indexOf(createEchoToken)
-          if (createIdx !== -1)
-            pendingLocalCreatesRef.current.splice(createIdx, 1)
-        }
-        if (stockEchoToken !== null) {
-          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-          if (stockIdx !== -1) pendingLocalStockRef.current.splice(stockIdx, 1)
-        }
+        createEcho.disarm(createEchoToken)
+        stockEcho.disarm(stockEchoToken)
         throw e
       }
     },
-    []
+    [createEcho, stockEcho]
   )
 
   const handleOrderCreated = useCallback(() => loadProductsRef.current(), [])
@@ -1129,15 +1045,11 @@ export default function Orders() {
         buildCancelFocusTargets(id, ordersRef.current)
       )
       activeCancelHandoffIdsRef.current.add(id)
-      const trackLocalEcho = !(
-        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-      )
-      let stockEchoToken: ReturnType<typeof setTimeout> | null = null
+      const trackLocalEcho = shouldTrackLocalEcho(socketInstanceRef.current)
+      let stockEchoToken = null
       if (trackLocalEcho) {
-        pendingLocalCancelsRef.current.set(id, null)
-        stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(stockEchoToken)
-        pendingLocalStockRef.current.push(stockEchoToken)
+        cancelEcho.reserve(id)
+        stockEchoToken = stockEcho.reserve()
       }
 
       try {
@@ -1154,25 +1066,10 @@ export default function Orders() {
         handoff.commit()
         toast({ title: 'Order cancelled' })
 
-        if (trackLocalEcho && pendingLocalCancelsRef.current.has(id)) {
-          const expiry = setTimeout(() => {
-            pendingLocalCancelsRef.current.delete(id)
-          }, LOCAL_SOCKET_ECHO_TTL_MS)
-          unrefTimer(expiry)
-          pendingLocalCancelsRef.current.set(id, expiry)
+        if (trackLocalEcho) {
+          cancelEcho.arm(id)
         }
-
-        if (stockEchoToken !== null) {
-          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-          if (stockIdx !== -1) {
-            const expiry = setTimeout(() => {
-              const idx = pendingLocalStockRef.current.indexOf(expiry)
-              if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
-            }, LOCAL_SOCKET_ECHO_TTL_MS)
-            unrefTimer(expiry)
-            pendingLocalStockRef.current[stockIdx] = expiry
-          }
-        }
+        stockEcho.arm(stockEchoToken)
 
         const stockDelta = extractOrderStockDelta(res?.data)
         if (stockDelta) {
@@ -1185,14 +1082,9 @@ export default function Orders() {
         handoff.cancel()
         setPendingCancelOrder(null)
         if (trackLocalEcho) {
-          const existing = pendingLocalCancelsRef.current.get(id)
-          if (existing) clearTimeout(existing)
-          pendingLocalCancelsRef.current.delete(id)
+          cancelEcho.disarm(id)
         }
-        if (stockEchoToken !== null) {
-          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-          if (stockIdx !== -1) pendingLocalStockRef.current.splice(stockIdx, 1)
-        }
+        stockEcho.disarm(stockEchoToken)
         toast({
           title: 'Error',
           description: getApiErrorDetail(e, 'Failed to cancel order'),
@@ -1200,7 +1092,7 @@ export default function Orders() {
         })
       }
     },
-    [buildCancelFocusTargets, prepareFocusHandoff]
+    [buildCancelFocusTargets, cancelEcho, prepareFocusHandoff, stockEcho]
   )
 
   const handleConfirmCancelOrder = useCallback(async () => {

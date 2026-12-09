@@ -77,10 +77,14 @@ const mockUseSocket = jest.fn(
     return { current: enabled ? mockSocket : null }
   }
 )
-jest.mock('../hooks/useSocket', () => ({
-  useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
-    mockUseSocket(onReady, enabled),
-}))
+jest.mock('../hooks/useSocket', () => {
+  const actual = jest.requireActual('../hooks/useSocket')
+  return {
+    ...actual,
+    useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
+      mockUseSocket(onReady, enabled),
+  }
+})
 
 const inputRenderSpy = jest.fn()
 jest.mock('../components/ui/Input', () => {
@@ -773,9 +777,9 @@ describe('Staff pages state isolation and row memoization', () => {
 
       const bobDeleteBtn = findButtonByText(rowsAfterCreate[1], 'Delete')
       await act(async () => {
-        await bobDeleteBtn.props.onClick()
-        await flushPromises()
+        bobDeleteBtn.props.onClick()
       })
+      expect(mockApi.delete).not.toHaveBeenCalled()
       const confirmBobDeleteBtn = findButtonByText(renderer.root, 'Delete User')
       await act(async () => {
         await confirmBobDeleteBtn.props.onClick()
@@ -916,9 +920,9 @@ describe('Staff pages state isolation and row memoization', () => {
         'Delete'
       )
       await act(async () => {
-        await lastPageDeleteBtn.props.onClick()
-        await flushPromises()
+        lastPageDeleteBtn.props.onClick()
       })
+      expect(mockApi.delete).not.toHaveBeenCalled()
       const confirmLastPageDeleteBtn = findButtonByText(
         renderer.root,
         'Delete User'

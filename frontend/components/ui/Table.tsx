@@ -1,14 +1,25 @@
-import React, { createContext, useContext } from 'react'
+import React, { createContext, useContext, useMemo } from 'react'
 import { twMerge } from 'tailwind-merge'
 
 type TableContextValue = {
   stackOnMobile: boolean
 }
 
-const TableContext = createContext<TableContextValue>({ stackOnMobile: false })
-const TableSectionContext = createContext<{ inHeader: boolean }>({
+type TableSectionContextValue = {
+  inHeader: boolean
+}
+
+const HEADER_SECTION_CONTEXT_VALUE: TableSectionContextValue = {
+  inHeader: true,
+}
+const BODY_SECTION_CONTEXT_VALUE: TableSectionContextValue = {
   inHeader: false,
-})
+}
+
+const TableContext = createContext<TableContextValue>({ stackOnMobile: false })
+const TableSectionContext = createContext<TableSectionContextValue>(
+  BODY_SECTION_CONTEXT_VALUE
+)
 
 export type TableProps = React.TableHTMLAttributes<HTMLTableElement> & {
   caption?: React.ReactNode
@@ -24,28 +35,32 @@ export const Table = ({
   className = '',
   role,
   ...props
-}: TableProps) => (
-  <TableContext.Provider value={{ stackOnMobile }}>
-    <table
-      role={role ?? (stackOnMobile ? 'table' : undefined)}
-      className={twMerge(
-        'w-full border',
-        stackOnMobile && 'block min-w-0 border-0 sm:table sm:border',
-        className
-      )}
-      {...props}
-    >
-      {caption ? (
-        <caption
-          className={hideCaption ? 'sr-only' : 'p-2 text-left font-semibold'}
-        >
-          {caption}
-        </caption>
-      ) : null}
-      {children}
-    </table>
-  </TableContext.Provider>
-)
+}: TableProps) => {
+  const tableContextValue = useMemo(() => ({ stackOnMobile }), [stackOnMobile])
+
+  return (
+    <TableContext.Provider value={tableContextValue}>
+      <table
+        role={role ?? (stackOnMobile ? 'table' : undefined)}
+        className={twMerge(
+          'w-full border',
+          stackOnMobile && 'block min-w-0 border-0 sm:table sm:border',
+          className
+        )}
+        {...props}
+      >
+        {caption ? (
+          <caption
+            className={hideCaption ? 'sr-only' : 'p-2 text-left font-semibold'}
+          >
+            {caption}
+          </caption>
+        ) : null}
+        {children}
+      </table>
+    </TableContext.Provider>
+  )
+}
 
 export const TableHeader = ({
   children,
@@ -55,7 +70,7 @@ export const TableHeader = ({
 }: React.HTMLAttributes<HTMLTableSectionElement>) => {
   const { stackOnMobile } = useContext(TableContext)
   return (
-    <TableSectionContext.Provider value={{ inHeader: true }}>
+    <TableSectionContext.Provider value={HEADER_SECTION_CONTEXT_VALUE}>
       <thead
         role={role ?? (stackOnMobile ? 'rowgroup' : undefined)}
         className={twMerge(
@@ -78,7 +93,7 @@ export const TableBody = ({
 }: React.HTMLAttributes<HTMLTableSectionElement>) => {
   const { stackOnMobile } = useContext(TableContext)
   return (
-    <TableSectionContext.Provider value={{ inHeader: false }}>
+    <TableSectionContext.Provider value={BODY_SECTION_CONTEXT_VALUE}>
       <tbody
         role={role ?? (stackOnMobile ? 'rowgroup' : undefined)}
         className={twMerge(
@@ -107,7 +122,7 @@ export const TableRow = ({
       className={twMerge(
         stackOnMobile &&
           !inHeader &&
-          'block rounded border bg-white p-3 space-y-2 sm:table-row sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:space-y-0',
+          'block rounded border bg-surface-card p-3 space-y-2 sm:table-row sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:space-y-0',
         stackOnMobile && inHeader && 'sm:table-row',
         className
       )}
