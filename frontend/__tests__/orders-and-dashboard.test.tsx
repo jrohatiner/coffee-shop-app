@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import React from 'react'
-import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import TestRenderer, { act } from 'react-test-renderer'
 import type { DashboardSummary, ProductOut } from '../types/api'
 
 type SocketHandler = (...args: unknown[]) => void
@@ -78,46 +78,12 @@ import { formatOrderDate } from '../lib/dateFormat'
 import OrderDetailModal from '../components/OrderDetailModal'
 import Orders from '../pages/orders'
 import Dashboard from '../pages/dashboard'
-
-function makeValidJwt(): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: 'barista@coffee.test',
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-function getText(node: ReactTestInstance): string {
-  return node.children
-    .map((child) => (typeof child === 'string' ? child : getText(child)))
-    .join('')
-}
-
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
-}
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  getText,
+} from './test-helpers'
 
 describe('formatOrderDate', () => {
   it('formats valid ISO timestamps identically to Date.prototype.toLocaleString()', () => {
@@ -155,7 +121,7 @@ describe('Orders page', () => {
     socketListeners = {}
     pushedRoutes = []
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt({ sub: 'barista@coffee.test' }))
     testGlobal.localStorage = storage
   })
 
@@ -424,7 +390,7 @@ describe('Dashboard page', () => {
   beforeEach(() => {
     testGlobal.IS_REACT_ACT_ENVIRONMENT = true
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt({ sub: 'barista@coffee.test' }))
     testGlobal.localStorage = storage
   })
 

@@ -44,6 +44,30 @@ steps:
         if [[ ! "$$6" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,254}$$ ]]; then
           fail "_JWT_SECRET_NAME must be a valid Secret Manager secret ID, got '$$6'."
         fi
+        check_val "_RUN_CONCURRENCY" "$$7"
+        check_val "_DB_POOL_SIZE" "$$8"
+        check_val "_DB_MAX_OVERFLOW" "$$9"
+        check_val "_DB_POOL_TIMEOUT" "$${10}"
+        check_val "_DB_POOL_RECYCLE" "$${11}"
+        check_val "_DB_POOL_PRE_PING" "$${12}"
+        if [[ ! "$$7" =~ ^[1-9][0-9]*$$ ]]; then
+          fail "_RUN_CONCURRENCY must be a positive integer, got '$$7'."
+        fi
+        if [[ ! "$$8" =~ ^[1-9][0-9]*$$ ]]; then
+          fail "_DB_POOL_SIZE must be a positive integer, got '$$8'."
+        fi
+        if [[ ! "$$9" =~ ^(0|[1-9][0-9]*)$$ ]]; then
+          fail "_DB_MAX_OVERFLOW must be a non-negative integer, got '$$9'."
+        fi
+        if [[ ! "$${10}" =~ ^[1-9][0-9]*$$ ]]; then
+          fail "_DB_POOL_TIMEOUT must be a positive integer, got '$${10}'."
+        fi
+        if [[ ! "$${11}" =~ ^(0|[1-9][0-9]*)$$ ]]; then
+          fail "_DB_POOL_RECYCLE must be a non-negative integer, got '$${11}'."
+        fi
+        if [[ ! "$${12}" =~ ^(true|false)$$ ]]; then
+          fail "_DB_POOL_PRE_PING must be 'true' or 'false', got '$${12}'."
+        fi
       - '_'
       - '${_REGION}'
       - '${_CLOUD_SQL_INSTANCE}'
@@ -51,6 +75,12 @@ steps:
       - '${_RUN_SERVICE_ACCOUNT}'
       - '${_DB_URL_SECRET}'
       - '${_JWT_SECRET_NAME}'
+      - '${_RUN_CONCURRENCY}'
+      - '${_DB_POOL_SIZE}'
+      - '${_DB_MAX_OVERFLOW}'
+      - '${_DB_POOL_TIMEOUT}'
+      - '${_DB_POOL_RECYCLE}'
+      - '${_DB_POOL_PRE_PING}'
   - id: 'build-image'
     name: 'gcr.io/cloud-builders/docker@sha256:2d89b48c704ddcc4a199dd1cc70c21813fb675227600f19cb77e5bbf368012bc'
     dir: 'backend'
@@ -172,9 +202,10 @@ steps:
       - '--region=${_REGION}'
       - '--platform=managed'
       - '--allow-unauthenticated'
+      - '--concurrency=${_RUN_CONCURRENCY}'
       - '--service-account=${_RUN_SERVICE_ACCOUNT}'
       - '--add-cloudsql-instances=${_CLOUD_SQL_INSTANCE}'
-      - '--set-env-vars=^|^INSTANCE_UNIX_SOCKET=${_CLOUD_SQL_INSTANCE}|APP_ENV=production'
+      - '--set-env-vars=^|^INSTANCE_UNIX_SOCKET=${_CLOUD_SQL_INSTANCE}|APP_ENV=production|DB_POOL_SIZE=${_DB_POOL_SIZE}|DB_MAX_OVERFLOW=${_DB_MAX_OVERFLOW}|DB_POOL_TIMEOUT=${_DB_POOL_TIMEOUT}|DB_POOL_RECYCLE=${_DB_POOL_RECYCLE}|DB_POOL_PRE_PING=${_DB_POOL_PRE_PING}'
       - '--set-secrets=DATABASE_URL=${_DB_URL_SECRET}:latest,JWT_SECRET=${_JWT_SECRET_NAME}:latest'
 timeout: '1200s'
 images:
@@ -190,3 +221,9 @@ substitutions:
   _RUN_SERVICE_ACCOUNT: 'coffee-run@YOUR_PROJECT_ID.iam.gserviceaccount.com'
   _DB_URL_SECRET: 'coffee-db-url'
   _JWT_SECRET_NAME: 'coffee-jwt-secret'
+  _RUN_CONCURRENCY: '40'
+  _DB_POOL_SIZE: '20'
+  _DB_MAX_OVERFLOW: '20'
+  _DB_POOL_TIMEOUT: '15'
+  _DB_POOL_RECYCLE: '1800'
+  _DB_POOL_PRE_PING: 'true'

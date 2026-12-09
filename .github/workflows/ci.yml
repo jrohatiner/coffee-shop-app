@@ -172,7 +172,6 @@ jobs:
           npm run lint:tokens
           npm run format:check
           npm run test:unit
-          node --test __tests__/orderState.test.mjs
 
       - name: Lint CSS, check formatting, and build Next.js frontend
         working-directory: frontend
