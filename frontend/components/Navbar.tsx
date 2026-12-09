@@ -31,7 +31,7 @@ export default function Navbar() {
   return (
     <nav
       aria-label="Primary"
-      className="bg-white border-b shadow-sm px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+      className="bg-surface-card border-b shadow-sm px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
     >
       <ul className="flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-x-4">
         {navItems.map((item) => {

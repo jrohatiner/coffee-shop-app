@@ -669,7 +669,9 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/users/')
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
+        params: { limit: 20, offset: 0 },
+      })
       expect(mockApi.post).toHaveBeenLastCalledWith('/users/', {
         username: 'dave',
         password: 'secret123',
@@ -721,7 +723,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledTimes(1)
-      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(3)
@@ -771,7 +773,11 @@ describe('Staff pages state isolation and row memoization', () => {
 
       const bobDeleteBtn = findButtonByText(rowsAfterCreate[1], 'Delete')
       await act(async () => {
-        await bobDeleteBtn.props.onClick()
+        bobDeleteBtn.props.onClick()
+      })
+      const confirmBobDeleteBtn = findButtonByText(renderer.root, 'Delete User')
+      await act(async () => {
+        await confirmBobDeleteBtn.props.onClick()
         await flushPromises()
       })
 
@@ -806,7 +812,7 @@ describe('Staff pages state isolation and row memoization', () => {
           url: string,
           cfg?: { params?: { limit?: number; offset?: number } }
         ) => {
-          if (url === '/users') {
+          if (url === '/users/') {
             if (cfg?.params?.offset === 20) {
               return Promise.resolve({
                 data: page2Users,
@@ -828,7 +834,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
@@ -870,7 +876,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenLastCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
         params: { limit: 20, offset: 20 },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
@@ -885,7 +891,7 @@ describe('Staff pages state isolation and row memoization', () => {
         findButtonByText(renderer.root, 'Previous').props.onClick()
         await flushPromises()
       })
-      expect(mockApi.get).toHaveBeenLastCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
@@ -909,13 +915,20 @@ describe('Staff pages state isolation and row memoization', () => {
         'Delete'
       )
       await act(async () => {
-        await lastPageDeleteBtn.props.onClick()
+        lastPageDeleteBtn.props.onClick()
+      })
+      const confirmLastPageDeleteBtn = findButtonByText(
+        renderer.root,
+        'Delete User'
+      )
+      await act(async () => {
+        await confirmLastPageDeleteBtn.props.onClick()
         await flushPromises()
       })
 
       expect(mockApi.delete).toHaveBeenCalledWith('/users/21')
       expect(mockApi.get).toHaveBeenCalledTimes(1)
-      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)

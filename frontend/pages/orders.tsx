@@ -202,7 +202,7 @@ const OrderStatusField = memo(function OrderStatusField({
     <Select
       id="order-status"
       label="Order Status"
-      labelClassName="text-base font-medium text-gray-900"
+      labelClassName="text-base font-medium text-ink-primary"
       value={status}
       onChange={(e) => onStatusChange(e.target.value as OrderStatus)}
     >
@@ -316,8 +316,7 @@ export const OrderCreator = memo(function OrderCreator({
         reconciledInPlace =
           (await onSubmitOrder({ status: currentStatus, items })) === true
       } else {
-        await api.post('/orders/', { status, items })
-        await api.post('/orders', { status: currentStatus, items })
+        await api.post('/orders/', { status: currentStatus, items })
       }
       setOrderError(null)
       toast({ title: 'Order created' })
@@ -382,8 +381,11 @@ export const OrderCreator = memo(function OrderCreator({
           <CartSummary cart={cart} productById={productById} />
 
           <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button className="self-start" onClick={createOrder}>
-          <Button variant="primary" onClick={createOrder}>
+          <Button
+            variant="primary"
+            className="self-start"
+            onClick={createOrder}
+          >
             Create Order
           </Button>
         </div>
@@ -431,8 +433,6 @@ export const OrderRow = memo(function OrderRow({
         <div className="flex flex-wrap gap-2">
           <Button
             ref={setViewButtonRef}
-            ref={setCancelButtonRef}
-            variant="destructive"
             contextLabel={contextLabel}
             onClick={() => onSelect(order)}
           >
@@ -441,6 +441,7 @@ export const OrderRow = memo(function OrderRow({
           {order.status !== 'cancelled' && order.status !== 'completed' && (
             <Button
               ref={setCancelButtonRef}
+              variant="destructive"
               contextLabel={contextLabel}
               onClick={() => onCancel(order.id)}
             >
@@ -498,40 +499,16 @@ export const OrdersTable = memo(function OrdersTable({
           />
         ))}
         {orders.length === 0 && (
-    <div className="relative overflow-x-auto">
-      <Table caption="Orders" hideCaption>
-        <TableHeader>
           <TableRow>
-            <TableHead>ID</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Created</TableHead>
-            <TableHead>Actions</TableHead>
+            <TableCell colSpan={4} className="p-4 text-center text-gray-700">
+              <div role="status" aria-live="polite">
+                No orders found.
+              </div>
+            </TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {orderRows.map(({ order: o, formattedCreatedAt }) => (
-            <OrderRow
-              key={o.id}
-              order={o}
-              formattedCreatedAt={formattedCreatedAt}
-              onSelect={onSelect}
-              onCancel={onCancel}
-              onRegisterViewButton={onRegisterViewButton}
-              onRegisterCancelButton={onRegisterCancelButton}
-            />
-          ))}
-          {orders.length === 0 && (
-            <TableRow>
-              <TableCell colSpan={4} className="p-4 text-center text-gray-700">
-                <div role="status" aria-live="polite">
-                  No orders found.
-                </div>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
-    </div>
+        )}
+      </TableBody>
+    </Table>
   )
 })
 
@@ -1277,7 +1254,6 @@ export default function Orders() {
   if (!user) return null
 
   return (
-    <div className="space-y-8">
     <div className="flex flex-col gap-8">
       <h1
         id="orders-heading"

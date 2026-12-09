@@ -22,6 +22,7 @@ from sqlalchemy import event  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import auth, models, schemas  # noqa: E402
+from app import websockets as websockets_module  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import inventory as inventory_router  # noqa: E402
 from app.routers import orders as orders_router  # noqa: E402
@@ -50,6 +51,7 @@ def test_context(monkeypatch):
         drop_on_exit=True,
     ) as (_, LocalSession):
         db = LocalSession()
+        prev_ws_app = websockets_module._fastapi_app
         try:
             staff = models.User(
                 username="staff",
@@ -83,6 +85,7 @@ def test_context(monkeypatch):
                     "emit_mock": emit_mock,
                 }
         finally:
+            websockets_module._fastapi_app = prev_ws_app
             db.close()
 
 

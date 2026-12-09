@@ -96,8 +96,9 @@ export const Dialog = ({
       onClose={handleClose}
       onClick={handleClick}
     >
-      <div className="bg-white rounded shadow p-4 w-full max-w-md">
       <div className="bg-white rounded shadow p-4 w-[min(24rem,calc(100vw-2rem))] max-w-full">
+      <div className="bg-surface-card rounded shadow p-4 w-full max-w-md">
+      <div className="bg-surface-card rounded shadow p-4 w-[min(24rem,calc(100vw-2rem))] max-w-full">
         {children}
       </div>
     </dialog>

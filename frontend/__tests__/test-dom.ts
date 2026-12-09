@@ -435,6 +435,10 @@ export class TestElement extends TestNode {
     this.setAttribute('type', String(value))
   }
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
   get open(): boolean {
     return this.hasAttribute('open')
   }
