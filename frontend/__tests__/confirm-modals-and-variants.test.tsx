@@ -53,26 +53,14 @@ describe('Button visual variants', () => {
 })
 
 describe('Confirmation modals, button variants, and Users deletion/401 guards', () => {
-  let originalUseRouter: unknown
-  let originalIo: unknown
-  const originalApiGet = api.get
-  const originalApiPost = api.post
-  const originalApiDelete = api.delete
-  const originalLocalStorage = (
-    globalThis as unknown as {
-      localStorage?: Pick<
-        Storage,
-        'getItem' | 'setItem' | 'removeItem' | 'clear'
-      >
-    }
-  ).localStorage
   let originalUseRouter: typeof routerModule.useRouter
   let originalIo: typeof socketIoModule.io
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
-  const originalLocalStorage = (globalThis as Record<string, unknown>)
-    .localStorage
+  const originalLocalStorage = (
+    globalThis as unknown as { localStorage?: Storage }
+  ).localStorage
 
   let pushedRoutes: string[] = []
   const fakeRouter = {
@@ -93,21 +81,12 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     originalUseRouter = routerModule.useRouter
     originalIo = socketIoModule.io
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt('alice', true, 1))
-    ;(
-      globalThis as unknown as {
-        localStorage?: Pick<
-          Storage,
-          'getItem' | 'setItem' | 'removeItem' | 'clear'
-        >
-      }
-    ).localStorage = storage
-    ;(globalThis as Record<string, unknown>).localStorage = storage
     storage.setItem(
       'token',
       createTestJwt({ sub: 'alice', is_manager: true, user_id: 1 })
     )
-    ;(globalThis as any).localStorage = storage
+    ;(globalThis as unknown as { localStorage?: Storage }).localStorage =
+      storage as unknown as Storage
 
     routerModule.useRouter = () => fakeRouter
     socketIoModule.io = () => fakeSocket
@@ -121,14 +100,8 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete
-    ;(
-      globalThis as unknown as {
-        localStorage?: Pick<
-          Storage,
-          'getItem' | 'setItem' | 'removeItem' | 'clear'
-        >
-      }
-    ).localStorage = originalLocalStorage
+    ;(globalThis as unknown as { localStorage?: Storage }).localStorage =
+      originalLocalStorage
     ;(globalThis as Record<string, unknown>).localStorage = originalLocalStorage
   })
 
@@ -136,7 +109,6 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     let cancelCalls = 0
     const cancelGate = createDeferred<{ data: unknown }>()
     api.get = (async (url: string) => {
-      if (url === '/orders/') {
       if (url === '/orders' || url === '/orders/') {
         return {
           data: [
@@ -145,7 +117,6 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
           headers: { 'x-has-more': 'false' },
         }
       }
-      if (url === '/inventory/') return { data: [] }
       if (url === '/inventory' || url === '/inventory/') return { data: [] }
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
@@ -361,7 +332,6 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
 
   it('Users: disables Delete for the sole remaining manager even if their ID differs from the JWT subject', async () => {
     ;(globalThis as unknown as { localStorage: Storage }).localStorage.setItem(
-    ;((globalThis as Record<string, unknown>).localStorage as Storage).setItem(
       'token',
       createTestJwt({ sub: 'other-admin', is_manager: true, user_id: 99 })
     )
@@ -412,8 +382,6 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         (
           globalThis as unknown as { localStorage: Storage }
         ).localStorage.getItem('token'),
-          (globalThis as Record<string, unknown>).localStorage as Storage
-        ).getItem('token'),
         null
       )
       assert.ok(pushedRoutes.includes('/login'))

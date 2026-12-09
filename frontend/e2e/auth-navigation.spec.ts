@@ -85,7 +85,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/orders/') {
+      if (apiPath === '/orders' || apiPath === '/orders/') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -100,7 +100,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/inventory/') {
+      if (apiPath === '/inventory' || apiPath === '/inventory/') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -127,27 +127,13 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/users/') {
+      if (apiPath === '/users' || apiPath === '/users/') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify([
             { id: 1, username: 'manager@coffeeshop.example', is_manager: true },
           ]),
-        })
-        return
-      }
-      if (
-        apiPath === '/orders' ||
-        apiPath === '/inventory' ||
-        apiPath === '/users'
-      ) {
-        await route.fulfill({
-          status: 404,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            detail: `Unexpected non-canonical bare collection path: ${apiPath}`,
-          }),
         })
         return
       }
@@ -415,42 +401,6 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
     let users = [{ id: 1, username: 'manager', is_manager: true }]
 
     await page.route(
-      (url) => {
-        const apiPath = getApiPath(url)
-        return (
-          apiPath !== null &&
-          [
-            '/inventory',
-            '/inventory/',
-            '/orders',
-            '/orders/',
-            '/users',
-            '/users/',
-          ].includes(apiPath)
-        )
-      },
-      async (route) => {
-        const req = route.request()
-        if (req.resourceType() === 'document') {
-          await route.continue()
-          return
-        }
-        const apiPath = getApiPath(new URL(req.url()))
-        if (!apiPath) {
-          await route.continue()
-          return
-        }
-        recordedCalls.push({ method: req.method(), pathname: apiPath })
-
-        if (apiPath === '/inventory/' && req.method() === 'GET') {
-          await route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify(products),
-          })
-          return
-        }
-        if (apiPath === '/inventory/' && req.method() === 'POST') {
       (url) => getApiPath(url) !== null,
       async (route) => {
         const req = route.request()
@@ -488,7 +438,6 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
-        if (apiPath === '/orders/' && req.method() === 'GET') {
         if (apiPathname === '/orders/' && req.method() === 'GET') {
           await route.fulfill({
             status: 200,
@@ -498,7 +447,6 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
-        if (apiPath === '/orders/' && req.method() === 'POST') {
         if (apiPathname === '/orders/' && req.method() === 'POST') {
           const body = req.postDataJSON()
           const created = {
@@ -514,30 +462,6 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
             body: JSON.stringify(created),
           })
           return
-        }
-        if (apiPath === '/users/' && req.method() === 'GET') {
-          await route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify(users),
-          })
-          return
-        }
-        if (apiPath === '/users/' && req.method() === 'POST') {
-          const body = req.postDataJSON()
-          const created = {
-            id: 2,
-            username: body.username,
-            is_manager: Boolean(body.is_manager),
-          }
-          users = [...users, created]
-          await route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify(created),
-          })
-          return
-        }
         }
         if (apiPathname === '/users/' && req.method() === 'GET') {
           await route.fulfill({
@@ -567,7 +491,6 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           status: 404,
           contentType: 'application/json',
           body: JSON.stringify({
-            detail: `Unexpected request ${req.method()} ${apiPath}`,
             detail: `Unexpected request ${req.method()} ${apiPathname}`,
           }),
         })

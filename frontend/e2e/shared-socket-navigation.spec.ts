@@ -27,8 +27,6 @@ function createJwt(
   return `${header}.${payload}.sig`
 }
 
-function getApiPath(url: URL): string {
-  return url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname
 const API_PREFIXES = [
   '/auth',
   '/dashboard',
@@ -55,21 +53,6 @@ function getApiPath(url: URL): string | null {
 
 async function mockRestApi(page: Page, validJwt: string) {
   await page.route(
-    (url) => {
-      const apiPath = getApiPath(url)
-      return (
-        [
-          '/auth/token',
-          '/dashboard/summary',
-          '/orders/',
-          '/inventory/',
-          '/users/',
-        ].includes(apiPath) || apiPath.startsWith('/reports/')
-      )
-    },
-    async (route) => {
-      if (route.request().resourceType() === 'document') {
-        await route.continue()
     (url) => getApiPath(url) !== null,
     async (route) => {
       if (route.request().resourceType() === 'document') {
@@ -111,8 +94,7 @@ async function mockRestApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/orders/') {
-      if (apiPath === '/orders') {
+      if (apiPath === '/orders' || apiPath === '/orders/') {
         await route.fulfill({
           status: 200,
           headers: { ...CORS_HEADERS, 'x-has-more': 'false' },
@@ -123,13 +105,11 @@ async function mockRestApi(page: Page, validJwt: string) {
               status: 'pending',
               created_at: '2026-12-07T15:30:00Z',
             },
-            { id: 101, status: 'pending', created_at: '2026-12-07T15:30:00Z' },
           ]),
         })
         return
       }
-      if (apiPath === '/inventory/') {
-      if (apiPath === '/inventory') {
+      if (apiPath === '/inventory' || apiPath === '/inventory/') {
         await route.fulfill({
           status: 200,
           headers: CORS_HEADERS,
@@ -173,7 +153,6 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
     })
 
     await page.routeWebSocket('**/ws/socket.io/**', (wsRoute) => {
-    await page.routeWebSocket(/\/ws\/socket\.io\//, (wsRoute) => {
       const idx = wsConnections.length + 1
       const entry = {
         url: wsRoute.url(),

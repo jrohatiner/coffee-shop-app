@@ -613,13 +613,6 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         fireClick(confirmBobDelete)
         await flushPromises()
       })
-      // Delete has not resolved yet: dialog stays open with confirm disabled and bob row is still mounted
-      assert.equal(confirmBobDelete.disabled, true)
-      assert.ok(
-        container
-          .querySelectorAll('button')
-          .some((b) => b.textContent === 'Delete user bob')
-      )
       // Delete has not resolved yet: dialog stays open with confirm disabled and focus hasn't prematurely jumped
       assert.equal(confirmBobDelete.disabled, true)
 

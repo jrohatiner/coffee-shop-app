@@ -31,10 +31,6 @@ function buildCatalog(count: number) {
   }))
 }
 
-function getApiPath(url: URL): string {
-  return url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname
-}
-
 async function setupLargeCatalogRoutes(page: Page, count = 500) {
   const catalog = buildCatalog(count)
   const token = createMockJwt()
@@ -47,20 +43,11 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
     await route.abort()
   })
 
-  const getApiPath = (url: URL) => {
-    const pathname = url.pathname.replace(/\/+$/, '') || '/'
-    if (pathname === '/api' || pathname.startsWith('/api/')) {
-      return pathname.slice(4) || '/'
-    }
-    return pathname
-  }
-
   await page.route(
-    (url) => getApiPath(url) === '/inventory/',
-    async (route) => {
-      if (route.request().resourceType() === 'document') {
-        await route.continue()
-    (url) => getApiPath(url) === '/inventory',
+    (url) => {
+      const p = url.pathname.replace(/^\/api/, '')
+      return p === '/inventory' || p === '/inventory/'
+    },
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -80,11 +67,10 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   )
 
   await page.route(
-    (url) => getApiPath(url) === '/orders/',
-    async (route) => {
-      if (route.request().resourceType() === 'document') {
-        await route.continue()
-    (url) => getApiPath(url) === '/orders',
+    (url) => {
+      const p = url.pathname.replace(/^\/api/, '')
+      return p === '/orders' || p === '/orders/'
+    },
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()

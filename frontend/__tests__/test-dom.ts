@@ -535,10 +535,6 @@ export class TestElement extends TestNode {
       (child): child is TestElement => child.nodeType === 1
     )
   }
-
-  get options(): TestElement[] {
-    return this.querySelectorAll('option')
-  }
 }
 
 export class TestIFrameElement extends TestElement {}
