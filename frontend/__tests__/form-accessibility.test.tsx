@@ -33,48 +33,12 @@ import Login from '../pages/login'
 import Inventory, { ProductRow } from '../pages/inventory'
 import Orders, { ProductOrderRow, ProductPickerRow } from '../pages/orders'
 import Users from '../pages/users'
-
-function makeValidJwt(is_manager = true, user_id = 1): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: 'manager@coffee.test',
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-function getText(node: ReactTestInstance): string {
-  return node.children
-    .map((child) => (typeof child === 'string' ? child : getText(child)))
-    .join('')
-}
-
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
-}
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  getText,
+} from './test-helpers'
 
 function assertUniqueControlIdsAndLabels(root: ReactTestInstance) {
   const controls = [
@@ -209,7 +173,7 @@ describe('Reconciled page forms accessibility and error handling', () => {
     clearToasts()
     pushedRoutes = []
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt())
     testGlobal.localStorage = storage
   })
 

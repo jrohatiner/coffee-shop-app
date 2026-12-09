@@ -8,15 +8,8 @@ import React, {
   useRef,
   useState,
 } from 'react'
-import type { Socket } from 'socket.io-client'
+import { io, Socket } from 'socket.io-client'
 import { clearAuthToken, useAuthToken, useAuthUser } from './useAuth'
-import {
-  clearActiveSocket,
-  getActiveSocketId,
-  setActiveSocket,
-} from '../lib/socketId'
-
-export { getActiveSocketId }
 
 export type SocketView = 'orders' | 'inventory'
 export type SocketCleanup = void | (() => void)
@@ -39,11 +32,14 @@ const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
   }
 }
 
-const detachListener = (
-  socket: Socket,
+export const detachSocketListener = (
+  socket: Socket | null | undefined,
   event: string,
   handler: (...args: unknown[]) => void
 ): void => {
+  if (!socket) {
+    return
+  }
   if (typeof socket.off === 'function') {
     socket.off(event, handler)
   } else if (
@@ -251,16 +247,12 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
 
     return () => {
       disposed = true
-      const s = activeInstance
-      if (s) {
-        if (handleConnect) {
-          detachListener(s, 'connect', handleConnect)
-        }
-        if (typeof s.disconnect === 'function') {
-          s.disconnect()
-        }
-        clearActiveSocket(s)
-        setSocket((prev) => (prev === s ? null : prev))
+      detachSocketListener(s, 'connect', handleConnect)
+      if (typeof s.disconnect === 'function') {
+        s.disconnect()
+      }
+      if (activeSocket === s) {
+        activeSocket = null
       }
     }
   }, [shouldConnect, sessionIdentity])
@@ -313,66 +305,53 @@ export const useSocket = (
       }
     }
 
-    if (!enabled || !fallbackToken) {
+    if (!enabled || !token) {
       ref.current = null
       return
     }
 
     let disposed = false
-    let activeInstance: Socket | null = null
-    let handleConnect: (() => void) | null = null
-    let cleanup: SocketCleanup
-
-    const auth: Record<string, string> = { token: fallbackToken }
+    const auth: Record<string, string> = {}
+    if (token) {
+      auth.token = token
+    }
     if (view) {
       auth.view = view
     }
-    const options = view
-      ? { path: '/ws/socket.io', auth, query: { view } }
-      : { path: '/ws/socket.io', auth }
-
-    void import('socket.io-client')
-      .then(({ io }) => {
-        if (disposed) {
-          return
-        }
-        const s = io(getSocketOrigin(), options)
-        activeInstance = s
-        ref.current = s
-        setActiveSocket(s)
-        handleConnect = () => {
-          if (!disposed) {
-            setActiveSocket(s)
-          }
-        }
-        if (typeof s.on === 'function') {
-          s.on('connect', handleConnect)
-        }
-        cleanup = onReadyRef.current?.(s)
-      })
-      .catch(() => {
-        // Ignore dynamic import failures during teardown or network interruption
-      })
-
+    const s = io(
+      getSocketOrigin(),
+      view
+        ? { path: '/ws/socket.io', auth, query: { view } }
+        : { ...createSharedSocketOptions(), auth }
+        : { path: '/ws/socket.io', auth }
+    )
+    ref.current = s
+    activeSocket = s
+    const handleConnect = () => {
+      if (!disposed) {
+        activeSocket = s
+      }
+    }
+    if (typeof s.on === 'function') {
+      s.on('connect', handleConnect)
+    }
+    const cleanup = onReadyRef.current?.(s)
     return () => {
       disposed = true
       if (typeof cleanup === 'function') {
         cleanup()
       }
-      const s = activeInstance
-      if (s) {
-        if (handleConnect) {
-          detachListener(s, 'connect', handleConnect)
-        }
-        if (typeof s.disconnect === 'function') {
-          s.disconnect()
-        }
-        if (ref.current === s) {
-          ref.current = null
-        }
-        clearActiveSocket(s)
+      detachSocketListener(s, 'connect', handleConnect)
+      if (typeof s.disconnect === 'function') {
+        s.disconnect()
+      }
+      if (ref.current === s) {
+        ref.current = null
+      }
+      if (activeSocket === s) {
+        activeSocket = null
       }
     }
-  }, [hasProvider, sharedSocket, enabled, view, fallbackToken])
+  }, [hasProvider, sharedSocket, enabled, view, token])
   return ref
 }

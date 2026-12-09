@@ -348,6 +348,10 @@ export class TestElement extends TestNode {
   attributes = new Map<string, string>()
   dataset: Record<string, string | undefined>
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
   constructor(tagName: string, ownerDocument: TestDocument) {
     super(1, tagName.toUpperCase(), ownerDocument)
     this.tagName = tagName.toUpperCase()
@@ -410,6 +414,10 @@ export class TestElement extends TestNode {
     return this.hasAttribute('hidden')
   }
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
   set hidden(value: boolean) {
     if (value) {
       this.setAttribute('hidden', '')
@@ -439,6 +447,10 @@ export class TestElement extends TestNode {
 
   set type(value: string) {
     this.setAttribute('type', String(value))
+  }
+
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
   }
 
   get open(): boolean {
@@ -513,6 +525,10 @@ export class TestElement extends TestNode {
 
   querySelector(selector: string): TestElement | null {
     return this.querySelectorAll(selector)[0] ?? null
+  }
+
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
   }
 
   querySelectorAll(selector: string): TestElement[] {

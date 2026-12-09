@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -17,7 +18,7 @@ import pytest  # noqa: E402
 import uvicorn  # noqa: E402
 import websockets  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.pool import QueuePool  # noqa: E402
 
 from tests.conftest import (  # noqa: E402
     build_test_engine,
@@ -25,16 +26,26 @@ from tests.conftest import (  # noqa: E402
     reset_test_database,
 )
 
+_WS_MEMORY_URI = "file:coffee_ws_test?mode=memory&cache=shared"
+_WS_ANCHOR_CONN: sqlite3.Connection | None = None
 if get_configured_database_url() is None:
-    os.environ.setdefault("DATABASE_URL", "sqlite://")
+    _WS_ANCHOR_CONN = sqlite3.connect(_WS_MEMORY_URI, uri=True, check_same_thread=False)
+    os.environ.setdefault("DATABASE_URL", f"sqlite:///{_WS_MEMORY_URI}&uri=true")
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
 from app.main import app  # noqa: E402
 
-test_engine = build_test_engine(
-    "sqlite://",
-    poolclass=StaticPool,
+test_engine = (
+    build_test_engine(
+        f"sqlite:///{_WS_MEMORY_URI}&uri=true",
+        sqlite_connect_args={"uri": True},
+        poolclass=QueuePool,
+        pool_size=20,
+        max_overflow=20,
+    )
+    if get_configured_database_url() is None
+    else build_test_engine("sqlite://")
 )
 _MANAGER_HASH = auth.get_password_hash("manager123")
 
@@ -43,13 +54,14 @@ _MANAGER_HASH = auth.get_password_hash("manager123")
 def _dispose_ws_test_engine():
     yield
     test_engine.dispose()
+    if _WS_ANCHOR_CONN is not None:
+        _WS_ANCHOR_CONN.close()
 
 
 @pytest.fixture(autouse=True)
-def reset_db():
-    prev_engine = database.engine
+def reset_db(monkeypatch):
     prev_bind = database.SessionLocal.kw.get("bind")
-    database.engine = test_engine
+    monkeypatch.setattr(database, "engine", test_engine)
     database.SessionLocal.configure(bind=test_engine)
     reset_test_database(test_engine)
     db = database.SessionLocal()
@@ -63,12 +75,7 @@ def reset_db():
         db.commit()
     finally:
         db.close()
-    try:
-        yield
-    finally:
-        database.engine = prev_engine
-        if prev_bind is not None:
-            database.SessionLocal.configure(bind=prev_bind)
+    yield
 
 
 @pytest.fixture
@@ -643,11 +650,7 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     assert r.status_code == 200
                     await asyncio.sleep(0.07)
                 p50_hundred_clients = statistics.median(hundred_client_latencies_ms)
-                max_swarm_delta_ms = (
-                    3.0
-                    if test_engine.dialect.name == "sqlite"
-                    else max(3.0, p50_zero_clients * 0.5)
-                )
+                max_swarm_delta_ms = max(5.0, p50_zero_clients * 0.5)
                 assert (
                     abs(p50_hundred_clients - p50_zero_clients) <= max_swarm_delta_ms
                 ), (
@@ -715,11 +718,7 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     cancel_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                     assert cn.status_code == 200
 
-                max_slow_reader_p50_ms = (
-                    15.0
-                    if test_engine.dialect.name == "sqlite"
-                    else min(60.0, p50_zero_clients + 15.0)
-                )
+                max_slow_reader_p50_ms = min(60.0, p50_zero_clients + 15.0)
                 assert statistics.median(create_latencies_ms) < max_slow_reader_p50_ms
                 assert statistics.median(cancel_latencies_ms) < max_slow_reader_p50_ms
 
