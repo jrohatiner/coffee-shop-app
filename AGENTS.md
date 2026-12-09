@@ -90,7 +90,7 @@ NEXT_PUBLIC_API_URL=/ npm run build
 - **No Mutable `:latest` Image Tags & `@sha256:` Digest Deployment**: Every build in `backend/cloudbuild.yaml` tags the image with `$BUILD_ID` (and `$COMMIT_SHA` whenever Git metadata is present), resolves the pushed `@sha256:` digest from Artifact Registry (`RepoDigests`) into `/workspace/image-digest.txt`, and deploys that immutable `@sha256:` digest to Cloud Run (keeping `$BUILD_ID` unconditional so manual `gcloud builds submit` works when `$COMMIT_SHA` is empty).
 - **SLSA Build Provenance & Filtered Build Context**: `backend/cloudbuild.yaml` registers `${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID` in top-level `images` with `options.requestedVerifyOption: VERIFIED` (note that full SLSA Level 3 source provenance requires trigger-driven builds from connected repositories). `backend/Dockerfile` pins `python:3.11-slim` by `@sha256:` digest, and `backend/.dockerignore` excludes `cloudbuild.yaml`, `Dockerfile`, `requirements-dev.in`, `requirements-dev.txt`, `seed.py`, `app/routers/_init_.py`, `tests/`, `.env*`, `.venv/`, `__pycache__/`, and `*.db` from the production container image.
 - **SLSA Build Provenance & Filtered Build Context**: `backend/cloudbuild.yaml` registers `${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID` in top-level `images` with `options.requestedVerifyOption: VERIFIED` (note that full SLSA Level 3 source provenance requires trigger-driven builds from connected repositories). `backend/Dockerfile` pins `python:3.11-slim` by `@sha256:` digest, and `backend/.dockerignore` excludes `cloudbuild.yaml`, `Dockerfile`, `seed.py`, `app/routers/_init_.py`, `tests/`, `.env*`, `.venv/`, `__pycache__/`, and `*.db` from the production container image.
-- **Frontend Cloud Build Hardening & Provenance (`frontend/cloudbuild.yaml`)**: Every step pins `node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb`, executes under `projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}` with `options.logging: CLOUD_LOGGING_ONLY` and `options.requestedVerifyOption: VERIFIED`, runs `validate-substitutions` first (rejecting empty or placeholder `_BUILD_SERVICE_ACCOUNT`, `_ARTIFACT_BUCKET`, and `_NEXT_PUBLIC_API_URL`, as well as `http://localhost:8000` URLs), enforces the 8-page HTML check and `out/manifest.sha256` verification, archives `frontend/out/manifest.sha256` to `gs://${_ARTIFACT_BUCKET}/frontend/$BUILD_ID/` via `artifacts.objects`, and deploys with locked `./node_modules/.bin/firebase` (`firebase-tools` `15.37.0` in `frontend/package.json` and `frontend/package-lock.json`) with zero `npx --yes firebase-tools` calls.
+- **Frontend Cloud Build Hardening & Provenance (`frontend/cloudbuild.yaml`)**: Sets top-level `timeout: '1200s'`, pins `node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb` on every step, executes under `projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}` with `options.logging: CLOUD_LOGGING_ONLY` and `options.requestedVerifyOption: VERIFIED`, runs `validate-substitutions` first (rejecting empty or placeholder `_BUILD_SERVICE_ACCOUNT`, `_ARTIFACT_BUCKET`, and `_NEXT_PUBLIC_API_URL`, as well as `http://localhost:8000` URLs), runs `npm run typecheck` once and `npm run lint:css` before `npm run build` in `build-static-export`, enforces the 8-page HTML check and `out/manifest.sha256` verification, archives `frontend/out/manifest.sha256` to `gs://${_ARTIFACT_BUCKET}/frontend/$BUILD_ID/` via `artifacts.objects`, and deploys with locked `./node_modules/.bin/firebase` (`firebase-tools` `15.37.0` in `frontend/package.json` and `frontend/package-lock.json`) with zero `npx --yes firebase-tools` calls.
 - **Frontend GitHub Actions Artifact Promotion (`.github/workflows/deploy-frontend.yml`)**: Top-level permissions stay `contents: read` (granting `id-token: write` and `attestations: write` only to `deploy`), every `uses:` step pins a verified 40-character commit SHA with `persist-credentials: false` on every `actions/checkout` step, `verify` builds `frontend/out` once and uploads `frontend-hosting-bundle-${{ github.sha }}.tar.gz` (containing `frontend/out`, `frontend/out/manifest.sha256`, `frontend/firebase.json`, and `frontend/.firebaserc`) on every event, and `deploy` installs locked CLI tooling via `npm ci --ignore-scripts` prior to WIF cloud auth, downloads and verifies `manifest.sha256` from the promoted archive without running `npm run build` again, attests provenance, and deploys via `./node_modules/.bin/firebase`.
 
 ## Pre-commit and Static Analysis Guardrails
@@ -402,6 +402,7 @@ cb_raw = Path("frontend/cloudbuild.yaml").read_text()
 assert "npx --yes firebase-tools" not in cb_raw
 assert "./node_modules/.bin/firebase" in cb_raw
 cb = yaml.safe_load(cb_raw)
+assert cb.get("timeout") == "1200s"
 assert cb["serviceAccount"] == "projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}"
 assert cb["options"]["logging"] == "CLOUD_LOGGING_ONLY"
 assert cb["options"]["requestedVerifyOption"] == "VERIFIED"
@@ -412,18 +413,46 @@ assert [s["id"] for s in cb["steps"]] == ["validate-substitutions", "build-stati
 for step in cb["steps"]:
     assert step["name"] == "node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb"
     assert "secretEnv" not in step
+build_script = next(s for s in cb["steps"] if s["id"] == "build-static-export")["args"][1]
+assert "npm run lint:css" in build_script
+assert build_script.index("npm run lint:css") < build_script.index("npm run build")
+assert build_script.count("npm run typecheck") == 1
+assert "tsc --noEmit" not in build_script
+
+workflow_paths = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/deploy-backend.yml",
+    ".github/workflows/deploy-frontend.yml",
+]
+workflows = {}
+for wf_path in workflow_paths:
+    wf = yaml.safe_load(Path(wf_path).read_text())
+    workflows[wf_path] = wf
+    assert wf.get("permissions") == {"contents": "read"}, wf_path
+    for job_name, job in wf["jobs"].items():
+        for step in job["steps"]:
+            uses = step.get("uses")
+            if uses is not None:
+                assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), f"{wf_path}:{job_name}: {uses}"
+                if uses.startswith("actions/checkout@"):
+                    assert (step.get("with") or {}).get("persist-credentials") is False, wf_path
+
+smoke_steps = [
+    s["run"]
+    for s in workflows[".github/workflows/deploy-backend.yml"]["jobs"]["verify"]["steps"]
+    if s.get("name") == "Audit container contents, run smoke checks, and generate SHA-256 manifest"
+]
+assert len(smoke_steps) == 1
+assert "pyproject.toml" in smoke_steps[0]
+assert "requirements-dev.txt" in smoke_steps[0]
+assert "pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt" in smoke_steps[0]
+pip_lines = [line for line in smoke_steps[0].splitlines() if "pip install" in line]
+assert pip_lines and all("--require-hashes" in line for line in pip_lines)
 
 wf_raw = Path(".github/workflows/deploy-frontend.yml").read_text()
 assert "npx --yes firebase-tools" not in wf_raw
 assert "./node_modules/.bin/firebase" in wf_raw
-wf = yaml.safe_load(wf_raw)
-assert wf.get("permissions") == {"contents": "read"}
-for job_name, job in wf["jobs"].items():
-    for step in job["steps"]:
-        if "uses" in step:
-            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", step["uses"]), step["uses"]
-            if step["uses"].startswith("actions/checkout@"):
-                assert step.get("with", {}).get("persist-credentials") is False
+wf = workflows[".github/workflows/deploy-frontend.yml"]
 deploy_runs = "\n".join(s.get("run", "") for s in wf["jobs"]["deploy"]["steps"])
 assert "npm run build" not in deploy_runs
 assert "npm ci --ignore-scripts" in deploy_runs
@@ -440,6 +469,6 @@ check-jsonschema --builtin-schema vendor.cloudbuild backend/cloudbuild.yaml fron
 - Keep `"strict": true`, `"skipLibCheck": false`, `"noUnusedLocals": true`, and `"noUnusedParameters": true` enabled in `frontend/tsconfig.json`.
 - Avoid explicit `any` annotations; share API payload interfaces via `frontend/types/api.ts` (matching `backend/app/schemas.py`) and narrow `unknown` errors with `axios.isAxiosError`.
 - Do not add workflow path filters to `.github/workflows/ci.yml` or `pull_request` triggers in `.github/workflows/deploy-backend.yml` that could skip required branch-protection checks.
-- Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions in `.github/workflows/deploy-backend.yml` to 40-character commit SHAs with `persist-credentials: false`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
+- Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions across `.github/workflows/ci.yml`, `.github/workflows/deploy-backend.yml`, and `.github/workflows/deploy-frontend.yml` to 40-character commit SHAs with `persist-credentials: false` on every `actions/checkout` step, install backend container test dependencies with `--require-hashes -r requirements.txt -r requirements-dev.txt`, enforce `timeout: '1200s'` and `npm run lint:css` in `frontend/cloudbuild.yaml`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
 - Never allow `http://localhost:8000` fallbacks in production frontend builds (`frontend/out`).
 - Remove untracked local artifacts (`backend/dev.db`, `frontend/tsconfig.tsbuildinfo`) before committing.
