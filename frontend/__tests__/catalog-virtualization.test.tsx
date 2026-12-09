@@ -129,6 +129,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('paginates 500 inventory products to 20 ProductRow fieldsets, preserves unsaved drafts across pages, and refreshes clean fields on stock_update', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
+      assert.ok(url === '/inventory/' || url === '/inventory')
       assert.ok(url === '/inventory' || url === '/inventory/')
       assert.equal(url, '/inventory/')
       return { data: catalog }
@@ -302,6 +303,9 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('windows 500 products in OrderCreator to <= 15 ProductPickerRow subtrees with full scroll height and allocates zero ProductPickerRow elements on status changes', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
+      if (url === '/inventory/' || url === '/inventory')
+        return { data: catalog }
+      if (url === '/orders/' || url === '/orders') {
       if (url === '/inventory' || url === '/inventory/')
         return { data: catalog }
       if (url === '/orders' || url === '/orders/') {

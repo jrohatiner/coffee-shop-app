@@ -68,6 +68,7 @@ async def create_user(
     auth_ctx: AsyncAuth,
 ) -> schemas.UserOut:
     await run_in_threadpool(
+        _ensure_username_available, request, auth_ctx, user.username
         _authorize_and_ensure_username_available,
         _ensure_username_available,
         request,

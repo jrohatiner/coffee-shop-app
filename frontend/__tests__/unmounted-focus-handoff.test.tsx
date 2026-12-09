@@ -613,6 +613,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         fireClick(confirmBobDelete)
         await flushPromises()
       })
+      // Delete has not resolved yet: dialog stays open with confirm disabled
       // Delete has not resolved yet: dialog stays open with confirm disabled and focus hasn't prematurely jumped
       assert.equal(confirmBobDelete.disabled, true)
 

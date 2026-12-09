@@ -53,6 +53,7 @@ function getApiPath(url: URL): string | null {
 
 async function mockRestApi(page: Page, validJwt: string) {
   await page.route(
+    (url) => !url.pathname.startsWith('/ws/') && getApiPath(url) !== null,
     (url) => {
       const p = url.pathname.replace(/^\/api/, '')
       return [
@@ -168,6 +169,15 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
       await route.abort()
     })
 
+    await page.routeWebSocket(
+      (url) => url.pathname.startsWith('/ws/socket.io/'),
+      (wsRoute) => {
+        const idx = wsConnections.length + 1
+        const entry = {
+          url: wsRoute.url(),
+          route: wsRoute,
+          closed: false,
+          clientFrames: [] as string[],
     await page.routeWebSocket('**/ws/socket.io/**', (wsRoute) => {
     await page.routeWebSocket(/\/ws\/socket\.io\//, (wsRoute) => {
       const idx = wsConnections.length + 1

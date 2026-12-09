@@ -66,6 +66,10 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
+  const globalWithStorage = globalThis as unknown as {
+    localStorage?: ReturnType<typeof createMemoryStorage>
+  }
+  const originalLocalStorage = globalWithStorage.localStorage
   const originalLocalStorage = (globalThis as Record<string, unknown>)
     .localStorage
 
@@ -89,6 +93,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     originalIo = socketIoModule.io
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt('alice', true, 1))
+    globalWithStorage.localStorage = storage
     ;(globalThis as unknown as { localStorage?: Storage }).localStorage =
       storage as unknown as Storage
     ;(globalThis as Record<string, unknown>).localStorage = storage
@@ -110,6 +115,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete
+    globalWithStorage.localStorage = originalLocalStorage
     ;(globalThis as unknown as { localStorage?: Storage }).localStorage =
       originalLocalStorage
     ;(globalThis as Record<string, unknown>).localStorage = originalLocalStorage
@@ -117,6 +123,9 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
 
   it('Orders: Cancel uses destructive variant, opens modal with safe button focused first, sends no request before confirm, and disables confirm while pending', async () => {
     let cancelCalls = 0
+    const cancelGate = createDeferred<{
+      data: { id: number; status: string; items?: unknown[] }
+    }>()
     const cancelGate = createDeferred<{ data: unknown }>()
     api.get = (async (url: string) => {
       if (url === '/orders' || url === '/orders/') {
@@ -341,6 +350,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   })
 
   it('Users: disables Delete for the sole remaining manager even if their ID differs from the JWT subject', async () => {
+    globalWithStorage.localStorage?.setItem(
     ;(globalThis as unknown as { localStorage: Storage }).localStorage.setItem(
     ;((globalThis as Record<string, unknown>).localStorage as Storage).setItem(
       'token',
@@ -389,6 +399,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         await flushPromises()
       })
 
+      assert.equal(globalWithStorage.localStorage?.getItem('token'), null)
       assert.equal(
         (
           globalThis as unknown as { localStorage: Storage }

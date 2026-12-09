@@ -118,6 +118,10 @@ def test_context(monkeypatch):
             finally:
                 s.close()
 
+        from app import websockets as websockets_module
+
+        prev_fastapi_app = websockets_module._fastapi_app
+        monkeypatch.setattr(websockets_module, "_fastapi_app", prev_fastapi_app)
         from app import websockets as websockets_mod
 
         prev_ws_app = websockets_mod._fastapi_app
