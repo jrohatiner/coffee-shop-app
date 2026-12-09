@@ -107,7 +107,7 @@ export const TableRow = ({
       className={twMerge(
         stackOnMobile &&
           !inHeader &&
-          'block rounded border bg-white p-3 space-y-2 sm:table-row sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:space-y-0',
+          'block rounded border bg-surface-card p-3 space-y-2 sm:table-row sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:space-y-0',
         stackOnMobile && inHeader && 'sm:table-row',
         className
       )}

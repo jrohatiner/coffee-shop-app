@@ -105,7 +105,7 @@ describe('Tabs accessibility and keyboard navigation', () => {
 
     for (const cls of [
       'border-2',
-      'bg-gray-100',
+      'bg-surface-hover',
       'font-semibold',
       'forced-colors:border-[Highlight]',
     ]) {
@@ -132,7 +132,7 @@ describe('Tabs accessibility and keyboard navigation', () => {
 
     for (const cls of [
       'border-2',
-      'bg-gray-100',
+      'bg-surface-hover',
       'font-semibold',
       'forced-colors:border-[Highlight]',
     ]) {

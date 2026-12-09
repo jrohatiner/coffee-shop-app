@@ -85,8 +85,8 @@ describe('Button visual variants', () => {
         container.querySelectorAll('button')
 
       assert.equal(defaultBtn.getAttribute('data-variant'), 'secondary')
-      assert.match(defaultBtn.className, /\bbg-white\b/)
-      assert.match(defaultBtn.className, /\btext-gray-900\b/)
+      assert.match(defaultBtn.className, /\bbg-surface-card\b/)
+      assert.match(defaultBtn.className, /\btext-ink-primary\b/)
 
       assert.equal(primaryBtn.getAttribute('data-variant'), 'primary')
       assert.match(primaryBtn.className, /\bbg-blue-700\b/)
