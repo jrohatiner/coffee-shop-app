@@ -24,13 +24,14 @@ export const Table = ({
   className = '',
   role,
   ...props
-}: TableProps) => (
-  <TableContext.Provider value={{ stackOnMobile }}>
+}: TableProps) => {
+  const tableEl = (
     <table
       role={role ?? (stackOnMobile ? 'table' : undefined)}
       className={twMerge(
-        'w-full border',
-        stackOnMobile && 'block min-w-0 border-0 sm:table sm:border',
+        'w-full',
+        !stackOnMobile && 'border',
+        stackOnMobile && 'table-reflow-table',
         className
       )}
       {...props}
@@ -44,8 +45,18 @@ export const Table = ({
       ) : null}
       {children}
     </table>
-  </TableContext.Provider>
-)
+  )
+
+  return (
+    <TableContext.Provider value={{ stackOnMobile }}>
+      {stackOnMobile ? (
+        <div className="w-full min-w-0 table-reflow-container">{tableEl}</div>
+      ) : (
+        tableEl
+      )}
+    </TableContext.Provider>
+  )
+}
 
 export const TableHeader = ({
   children,
@@ -58,10 +69,7 @@ export const TableHeader = ({
     <TableSectionContext.Provider value={{ inHeader: true }}>
       <thead
         role={role ?? (stackOnMobile ? 'rowgroup' : undefined)}
-        className={twMerge(
-          stackOnMobile && 'sr-only sm:not-sr-only sm:table-header-group',
-          className
-        )}
+        className={twMerge(stackOnMobile && 'table-reflow-head', className)}
         {...props}
       >
         {children}
@@ -81,10 +89,7 @@ export const TableBody = ({
     <TableSectionContext.Provider value={{ inHeader: false }}>
       <tbody
         role={role ?? (stackOnMobile ? 'rowgroup' : undefined)}
-        className={twMerge(
-          stackOnMobile && 'block space-y-3 sm:table-row-group sm:space-y-0',
-          className
-        )}
+        className={twMerge(stackOnMobile && 'table-reflow-body', className)}
         {...props}
       >
         {children}
@@ -105,10 +110,8 @@ export const TableRow = ({
     <tr
       role={role ?? (stackOnMobile ? 'row' : undefined)}
       className={twMerge(
-        stackOnMobile &&
-          !inHeader &&
-          'block rounded border bg-white p-3 space-y-2 sm:table-row sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:space-y-0',
-        stackOnMobile && inHeader && 'sm:table-row',
+        stackOnMobile && !inHeader && 'table-reflow-row',
+        stackOnMobile && inHeader && 'table-reflow-head-row',
         className
       )}
       {...props}
@@ -130,7 +133,7 @@ export const TableHead = ({
     <th
       scope={scope}
       role={role ?? (stackOnMobile ? 'columnheader' : undefined)}
-      className={twMerge(stackOnMobile && 'sm:table-cell', className)}
+      className={twMerge(stackOnMobile && 'table-reflow-head-cell', className)}
       {...props}
     >
       {children}
@@ -159,11 +162,8 @@ export const TableRowHeader = ({
       data-label={mobileLabel}
       className={twMerge(
         'text-left font-normal',
-        stackOnMobile &&
-          'flex flex-col gap-1 min-w-0 break-words sm:table-cell',
-        stackOnMobile &&
-          mobileLabel &&
-          'before:content-[attr(data-label)] before:text-xs before:font-semibold before:uppercase before:tracking-wide before:text-gray-600 sm:before:content-none',
+        stackOnMobile && 'table-reflow-cell',
+        stackOnMobile && mobileLabel && 'table-reflow-cell-labeled',
         className
       )}
       {...props}
@@ -190,11 +190,8 @@ export const TableCell = ({
       role={role ?? (stackOnMobile ? 'cell' : undefined)}
       data-label={mobileLabel}
       className={twMerge(
-        stackOnMobile &&
-          'flex flex-col gap-1 min-w-0 break-words sm:table-cell',
-        stackOnMobile &&
-          mobileLabel &&
-          'before:content-[attr(data-label)] before:text-xs before:font-semibold before:uppercase before:tracking-wide before:text-gray-600 sm:before:content-none',
+        stackOnMobile && 'table-reflow-cell',
+        stackOnMobile && mobileLabel && 'table-reflow-cell-labeled',
         className
       )}
       {...props}
