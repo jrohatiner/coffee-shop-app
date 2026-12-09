@@ -1,14 +1,43 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { twMerge } from 'tailwind-merge'
-import {
+
+interface TokenMatch {
+  found: string
+  replacement: string
+  baseToken: string
+  targetToken: string
+  offset: number
+}
+
+interface TokenViolation {
+  filePath: string
+  line: number
+  column: number
+  found: string
+  replacement: string
+  message: string
+}
+
+interface LintTsxTokensModule {
+  BANNED_TOKEN_REPLACEMENTS: Readonly<Record<string, string>>
+  collectDefaultTsxFiles: (frontendDir: string) => string[]
+  findBannedClassesInString: (classString: string) => TokenMatch[]
+  formatViolation: (violation: TokenViolation) => string
+  lintTsxFiles: (files: string[], baseDir?: string) => TokenViolation[]
+  lintTsxSource: (sourceText: string, filePath?: string) => TokenViolation[]
+}
+
+const requireModule = createRequire(__filename)
+const {
   BANNED_TOKEN_REPLACEMENTS,
   collectDefaultTsxFiles,
   findBannedClassesInString,
   formatViolation,
   lintTsxFiles,
   lintTsxSource,
-} from '../scripts/lint-tsx-tokens.cjs'
+} = requireModule('../scripts/lint-tsx-tokens.cjs') as LintTsxTokensModule
 
 describe('TSX utility class token lint guard', () => {
   it('passes valid semantic token utilities and leaves non-duplicate neutral utilities intact', () => {

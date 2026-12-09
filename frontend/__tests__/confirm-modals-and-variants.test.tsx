@@ -80,13 +80,11 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     originalUseRouter = routerModule.useRouter
     originalIo = socketIoModule.io
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt('alice', true, 1))
-    ;(globalThis as Record<string, unknown>).localStorage = storage
     storage.setItem(
       'token',
       createTestJwt({ sub: 'alice', is_manager: true, user_id: 1 })
     )
-    ;(globalThis as any).localStorage = storage
+    ;(globalThis as Record<string, unknown>).localStorage = storage
 
     routerModule.useRouter = () => fakeRouter
     socketIoModule.io = () => fakeSocket
