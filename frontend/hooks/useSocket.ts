@@ -314,6 +314,7 @@ export const useSocket = (
       view
         ? { path: '/ws/socket.io', auth, query: { view } }
         : { ...createSharedSocketOptions(), auth }
+        : { path: '/ws/socket.io', auth }
     )
     ref.current = s
     activeSocket = s

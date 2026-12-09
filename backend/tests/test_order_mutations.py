@@ -986,6 +986,10 @@ def test_database_engine_executemany_mode_setup():
     assert pg_kwargs == {
         "pool_pre_ping": True,
         "connect_args": {},
+        "pool_size": database.DEFAULT_DB_POOL_SIZE,
+        "max_overflow": database.DEFAULT_DB_MAX_OVERFLOW,
+        "pool_timeout": database.DEFAULT_DB_POOL_TIMEOUT,
+        "pool_recycle": database.DEFAULT_DB_POOL_RECYCLE,
         "executemany_mode": "values_plus_batch",
     }
     pg_engine = create_engine(pg_short, **pg_kwargs)

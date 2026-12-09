@@ -44,6 +44,7 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   })
 
   const getApiPath = (url: URL): string => {
+  const getApiPath = (url: URL) => {
     const pathname = url.pathname.replace(/\/+$/, '') || '/'
     if (pathname === '/api' || pathname.startsWith('/api/')) {
       return pathname.slice(4) || '/'
@@ -52,6 +53,10 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   }
 
   await page.route(
+    (url) => {
+      const p = url.pathname.replace(/^\/api/, '')
+      return p === '/inventory' || p === '/inventory/'
+    },
     (url) => getApiPath(url) === '/inventory',
     async (route) => {
       if (route.request().resourceType() === 'document') {
@@ -72,6 +77,10 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   )
 
   await page.route(
+    (url) => {
+      const p = url.pathname.replace(/^\/api/, '')
+      return p === '/orders' || p === '/orders/'
+    },
     (url) => getApiPath(url) === '/orders',
     async (route) => {
       if (route.request().resourceType() === 'document') {

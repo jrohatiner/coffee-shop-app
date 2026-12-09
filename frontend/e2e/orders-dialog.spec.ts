@@ -83,6 +83,8 @@ async function setupOrdersPage(
   })
 
   await page.route(
+    (url) =>
+      getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
     (url) => getApiPath(url) === '/inventory',
     async (route) => {
       if (route.request().resourceType() === 'document') {
@@ -98,6 +100,7 @@ async function setupOrdersPage(
   )
 
   await page.route(
+    (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
     (url) => getApiPath(url) === '/orders',
     async (route) => {
       if (route.request().resourceType() === 'document') {

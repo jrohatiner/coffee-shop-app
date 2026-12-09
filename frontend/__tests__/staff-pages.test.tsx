@@ -779,6 +779,7 @@ describe('Staff pages state isolation and row memoization', () => {
       await act(async () => {
         bobDeleteBtn.props.onClick()
       })
+      expect(mockApi.delete).not.toHaveBeenCalled()
       const confirmBobDeleteBtn = findButtonByText(renderer.root, 'Delete User')
       await act(async () => {
         await confirmBobDeleteBtn.props.onClick()
@@ -921,6 +922,7 @@ describe('Staff pages state isolation and row memoization', () => {
       await act(async () => {
         lastPageDeleteBtn.props.onClick()
       })
+      expect(mockApi.delete).not.toHaveBeenCalled()
       const confirmLastPageDeleteBtn = findButtonByText(
         renderer.root,
         'Delete User'
