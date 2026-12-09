@@ -27,14 +27,15 @@ const API_PREFIXES = [
 function getApiPath(url: URL): string | null {
   const { pathname } = url
   if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return pathname.slice(4) || '/'
+    const stripped = pathname.slice(4).replace(/\/+$/, '')
+    return stripped || '/'
   }
   if (
     API_PREFIXES.some(
       (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname
+    return pathname.replace(/\/+$/, '') || '/'
   }
   return null
 }
@@ -257,10 +258,6 @@ test.describe('Unified live-region toasts and async route banners', () => {
           await route.fallback()
           return
         }
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        url.pathname === '/inventory/',
-      async (route) => {
         await route.fulfill({
           status: 500,
           contentType: 'application/json',
@@ -276,9 +273,6 @@ test.describe('Unified live-region toasts and async route banners', () => {
           await route.fallback()
           return
         }
-      (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
-      async (route) => {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',

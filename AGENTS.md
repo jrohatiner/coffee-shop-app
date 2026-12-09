@@ -134,6 +134,24 @@ prettier --write "**/*.md"
 
 Run all commands below from the repository root (`coffee-shop-app/`) before opening or updating a pull request.
 
+### Post-Merge Conflict Resolution & CI Parity Gate
+
+Whenever a branch merges `main` (`git merge main`) and resolves any conflict—even if only one side appears affected—you **must** re-run full backend and frontend verification locally before pushing:
+
+1. **Backend**:
+   - `python -m compileall -q backend/app backend/tests`
+   - `ruff check --config backend/pyproject.toml backend`
+   - `ruff format --check --config backend/pyproject.toml backend`
+   - `mypy --config-file backend/pyproject.toml backend`
+   - `cd backend && JWT_SECRET="local-dev-jwt-secret-key-12345" python -c "import app.main" && PYTHONPATH=. python -m pytest -v`
+2. **Frontend**:
+   - `cd frontend && npm run typecheck && npm run lint && npm run lint:css && npm run format:check && npm run test:unit`
+   - `cd frontend && NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build`
+   - `cd frontend && npm run test:e2e`
+3. **GitHub Branch Protection & Merge Queue (`main`)**:
+   - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main`.
+   - Repository branch protection on `main` should require all three CI status checks (`Backend Static Analysis & Tests`, `Frontend Checks & Unit Tests`, and `Frontend Playwright E2E`) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
+
 ### 1. Backend Setup, Static Analysis & `.gitignore` Verification
 
 ```bash

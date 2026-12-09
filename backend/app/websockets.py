@@ -190,8 +190,6 @@ async def _broadcast_worker(queue: asyncio.Queue[_BroadcastItem]) -> None:
         try:
             if current_task is not None and current_task.cancelling() > 0:
                 raise asyncio.CancelledError
-            await asyncio.wait_for(
-                sio.emit(
             async with asyncio.timeout(BROADCAST_TIMEOUT_SECONDS):
                 await sio.emit(
                     item.event,
