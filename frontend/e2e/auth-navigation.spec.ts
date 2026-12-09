@@ -409,6 +409,10 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           return
         }
         const url = new URL(req.url())
+        const apiPath = getApiPath(url) || url.pathname
+        recordedCalls.push({ method: req.method(), pathname: apiPath })
+
+        if (apiPath === '/inventory/' && req.method() === 'GET') {
         const apiPathname = url.pathname.startsWith('/api/')
           ? url.pathname.slice(4)
           : url.pathname
@@ -422,6 +426,8 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
+        if (apiPath === '/inventory/' && req.method() === 'POST') {
+        if (pathname === '/inventory/' && req.method() === 'POST') {
         if (apiPathname === '/inventory/' && req.method() === 'POST') {
           const body = req.postDataJSON()
           const created = {
@@ -438,6 +444,8 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
+        if (apiPath === '/orders/' && req.method() === 'GET') {
+        if (pathname === '/orders/' && req.method() === 'GET') {
         if (apiPathname === '/orders/' && req.method() === 'GET') {
           await route.fulfill({
             status: 200,
@@ -447,6 +455,8 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
+        if (apiPath === '/orders/' && req.method() === 'POST') {
+        if (pathname === '/orders/' && req.method() === 'POST') {
         if (apiPathname === '/orders/' && req.method() === 'POST') {
           const body = req.postDataJSON()
           const created = {
@@ -463,6 +473,8 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
+        if (apiPath === '/users/' && req.method() === 'GET') {
+        if (pathname === '/users/' && req.method() === 'GET') {
         if (apiPathname === '/users/' && req.method() === 'GET') {
           await route.fulfill({
             status: 200,
@@ -471,6 +483,8 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
+        if (apiPath === '/users/' && req.method() === 'POST') {
+        if (pathname === '/users/' && req.method() === 'POST') {
         if (apiPathname === '/users/' && req.method() === 'POST') {
           const body = req.postDataJSON()
           const created = {
@@ -491,6 +505,8 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           status: 404,
           contentType: 'application/json',
           body: JSON.stringify({
+            detail: `Unexpected request ${req.method()} ${apiPath}`,
+            detail: `Unexpected request ${req.method()} ${pathname}`,
             detail: `Unexpected request ${req.method()} ${apiPathname}`,
           }),
         })

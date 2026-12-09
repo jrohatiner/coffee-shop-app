@@ -43,6 +43,15 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
     await route.abort()
   })
 
+  const getApiPath = (url: URL): string => {
+  const getApiPath = (url: URL) => {
+    const pathname = url.pathname.replace(/\/+$/, '') || '/'
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
+      return pathname.slice(4) || '/'
+    }
+    return pathname
+  }
+
   await page.route(
     (url) => {
       const p = url.pathname.replace(/^\/api/, '')

@@ -404,6 +404,10 @@ export class TestElement extends TestNode {
     return this.hasAttribute('hidden')
   }
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
   set hidden(value: boolean) {
     if (value) {
       this.setAttribute('hidden', '')
