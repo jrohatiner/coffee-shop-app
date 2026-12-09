@@ -61,6 +61,13 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   const originalLocalStorage = (
     globalThis as unknown as { localStorage?: Storage }
   ).localStorage
+  let originalUseRouter: typeof routerModule.useRouter
+  let originalIo: typeof socketIoModule.io
+  const originalApiGet = api.get
+  const originalApiPost = api.post
+  const originalApiDelete = api.delete
+  const originalLocalStorage = (globalThis as Record<string, unknown>)
+    .localStorage
 
   let pushedRoutes: string[] = []
   const fakeRouter = {
@@ -84,6 +91,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     storage.setItem('token', makeValidJwt('alice', true, 1))
     ;(globalThis as unknown as { localStorage?: Storage }).localStorage =
       storage as unknown as Storage
+    ;(globalThis as Record<string, unknown>).localStorage = storage
     storage.setItem(
       'token',
       createTestJwt({ sub: 'alice', is_manager: true, user_id: 1 })
@@ -104,6 +112,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     api.delete = originalApiDelete
     ;(globalThis as unknown as { localStorage?: Storage }).localStorage =
       originalLocalStorage
+    ;(globalThis as Record<string, unknown>).localStorage = originalLocalStorage
   })
 
   it('Orders: Cancel uses destructive variant, opens modal with safe button focused first, sends no request before confirm, and disables confirm while pending', async () => {
@@ -333,6 +342,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
 
   it('Users: disables Delete for the sole remaining manager even if their ID differs from the JWT subject', async () => {
     ;(globalThis as unknown as { localStorage: Storage }).localStorage.setItem(
+    ;((globalThis as Record<string, unknown>).localStorage as Storage).setItem(
       'token',
       createTestJwt({ sub: 'other-admin', is_manager: true, user_id: 99 })
     )
@@ -383,6 +393,8 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         (
           globalThis as unknown as { localStorage: Storage }
         ).localStorage.getItem('token'),
+          (globalThis as Record<string, unknown>).localStorage as Storage
+        ).getItem('token'),
         null
       )
       assert.ok(pushedRoutes.includes('/login'))

@@ -43,11 +43,20 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
     await route.abort()
   })
 
+  const getApiPath = (url: URL) => {
+    const pathname = url.pathname.replace(/\/+$/, '') || '/'
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
+      return pathname.slice(4) || '/'
+    }
+    return pathname
+  }
+
   await page.route(
     (url) => {
       const p = url.pathname.replace(/^\/api/, '')
       return p === '/inventory' || p === '/inventory/'
     },
+    (url) => getApiPath(url) === '/inventory',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -71,6 +80,7 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
       const p = url.pathname.replace(/^\/api/, '')
       return p === '/orders' || p === '/orders/'
     },
+    (url) => getApiPath(url) === '/orders',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()

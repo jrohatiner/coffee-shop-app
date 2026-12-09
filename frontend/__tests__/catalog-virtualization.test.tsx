@@ -130,6 +130,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
       assert.ok(url === '/inventory' || url === '/inventory/')
+      assert.equal(url, '/inventory/')
       return { data: catalog }
     }) as typeof api.get
 

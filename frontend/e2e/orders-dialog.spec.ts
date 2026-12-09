@@ -53,7 +53,7 @@ function createMockJwt(): string {
 const API_PREFIXES = ['/orders', '/inventory']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     return pathname.slice(4) || '/'
   }
@@ -85,6 +85,7 @@ async function setupOrdersPage(
   await page.route(
     (url) =>
       getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
+    (url) => getApiPath(url) === '/inventory',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -100,6 +101,7 @@ async function setupOrdersPage(
 
   await page.route(
     (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
+    (url) => getApiPath(url) === '/orders',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()

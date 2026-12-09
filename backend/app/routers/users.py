@@ -22,6 +22,7 @@ AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context
 
 
 def _authorize_and_ensure_username_available(
+def _ensure_username_available(
     request: Request,
     auth_ctx: auth.AsyncAuthContext,
     username: str,
@@ -68,6 +69,7 @@ async def create_user(
 ) -> schemas.UserOut:
     await run_in_threadpool(
         _authorize_and_ensure_username_available,
+        _ensure_username_available,
         request,
         auth_ctx,
         user.username,
