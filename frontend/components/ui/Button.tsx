@@ -7,7 +7,7 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
     'border-blue-700 bg-blue-700 text-white hover:bg-blue-800 focus-visible:outline-blue-700',
   secondary:
-    'border-control bg-white text-gray-900 hover:bg-gray-100 focus-visible:outline-blue-600',
+    'border-control bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline-blue-600',
   destructive:
     'border-red-700 bg-red-50 text-red-900 hover:bg-red-100 focus-visible:outline-red-800',
 }
@@ -38,9 +38,58 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     const trimmedContext = contextLabel?.trim()
     const isDisabled = Boolean(disabled || isLoading)
     const content = isLoading ? (loadingText ?? children) : children
+    const internalRef = React.useRef<HTMLButtonElement | null>(null)
+    const prevLoadingRef = React.useRef(isLoading)
+    const wasFocusedBeforeLoadingRef = React.useRef(false)
+
+    if (
+      !prevLoadingRef.current &&
+      isLoading &&
+      typeof document !== 'undefined'
+    ) {
+      wasFocusedBeforeLoadingRef.current =
+        internalRef.current !== null &&
+        document.activeElement === internalRef.current
+    }
+
+    React.useEffect(() => {
+      const wasLoading = prevLoadingRef.current
+      prevLoadingRef.current = isLoading
+      if (
+        wasLoading &&
+        !isLoading &&
+        wasFocusedBeforeLoadingRef.current &&
+        !disabled &&
+        typeof document !== 'undefined'
+      ) {
+        wasFocusedBeforeLoadingRef.current = false
+        const active = document.activeElement
+        if (
+          !active ||
+          active === document.body ||
+          active === document.documentElement
+        ) {
+          internalRef.current?.focus()
+        }
+      }
+    }, [isLoading, disabled])
+
+    const setRefs = React.useCallback(
+      (node: HTMLButtonElement | null) => {
+        internalRef.current = node
+        if (typeof ref === 'function') {
+          ref(node)
+        } else if (ref) {
+          ;(ref as React.MutableRefObject<HTMLButtonElement | null>).current =
+            node
+        }
+      },
+      [ref]
+    )
+
     return (
       <button
-        ref={ref}
+        ref={setRefs}
         data-variant={variant}
         disabled={isDisabled}
         aria-busy={isLoading ? 'true' : ariaBusy}

@@ -348,10 +348,15 @@ async def connect(
         logger.debug("Rejected unauthenticated Socket.IO connection: %s", sid)
         return False
 
+    asgi_scope = environ.get("asgi.scope")
+    request_app = (
+        asgi_scope.get("app") if isinstance(asgi_scope, dict) else None
+    ) or _fastapi_app
+
     user = await run_in_threadpool(
         auth_mod.get_user_from_token,
         token,
-        app=_fastapi_app,
+        app=request_app,
     )
     if user is None:
         logger.debug("Rejected Socket.IO connection with invalid token: %s", sid)

@@ -17,7 +17,7 @@ const CORS_HEADERS = {
 const API_PREFIXES = ['/orders', '/inventory', '/users']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     return pathname.slice(4) || '/'
   }
@@ -97,7 +97,8 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
-      (url) => getApiPath(url) === '/inventory',
+      (url) =>
+        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -119,7 +120,7 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     )
 
     await page.route(
-      (url) => getApiPath(url) === '/orders',
+      (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -295,7 +296,7 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
-      (url) => getApiPath(url) === '/users',
+      (url) => getApiPath(url) === '/users' || getApiPath(url) === '/users/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -383,7 +384,8 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     ]
 
     await page.route(
-      (url) => getApiPath(url) === '/inventory',
+      (url) =>
+        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()

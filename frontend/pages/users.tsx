@@ -159,7 +159,7 @@ export const CreateUserForm = memo(function CreateUserForm({
       />
       <label
         htmlFor={managerCheckboxId}
-        className="flex items-center gap-2 text-sm font-medium text-gray-800"
+        className="flex items-center gap-2 text-sm font-medium text-ink-secondary"
       >
         <input
           id={managerCheckboxId}
@@ -342,7 +342,7 @@ export default function Users() {
       offset: (page - 1) * pageSize,
     }
     return api
-      .get('/users', { params })
+      .get('/users/', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -394,9 +394,9 @@ export default function Users() {
         const detail = getApiErrorDetail(err, fallback).trim() || fallback
         usersRef.current = []
         setUsers([])
-        setLoadError(detail)
         viewStateRef.current = { page, pageSize, hasMore: false }
         setHasMore(false)
+        setLoadError(detail)
         setIsLoading(false)
         if (paginationHandoffRef.current) {
           paginationHandoffRef.current.commit()
@@ -542,7 +542,6 @@ export default function Users() {
       try {
         await api.delete(`/users/${id}`)
         toast({ title: 'User deleted' })
-        await load()
         setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
         if (remaining.length === 0 && viewStateRef.current.page > 1) {
@@ -583,7 +582,7 @@ export default function Users() {
         })
       }
     },
-    [handleUnauthorized, load, prepareFocusHandoff]
+    [handleUnauthorized, prepareFocusHandoff]
   )
 
   const handleConfirmDeleteUser = useCallback(async () => {

@@ -27,73 +27,107 @@ function createJwt(
   return `${header}.${payload}.sig`
 }
 
+const API_PREFIXES = [
+  '/auth',
+  '/dashboard',
+  '/orders',
+  '/inventory',
+  '/reports',
+  '/users',
+]
+
+function getApiPath(url: URL): string | null {
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 async function mockRestApi(page: Page, validJwt: string) {
-  await page.route('http://localhost:8000/**', async (route) => {
-    const url = new URL(route.request().url())
-    if (url.pathname.startsWith('/ws/')) {
-      await route.fallback()
-      return
-    }
-    if (route.request().method() === 'OPTIONS') {
-      await route.fulfill({ status: 204, headers: CORS_HEADERS })
-      return
-    }
-    if (url.pathname === '/auth/token') {
-      await route.fulfill({
-        status: 200,
-        headers: CORS_HEADERS,
-        contentType: 'application/json',
-        body: JSON.stringify({ access_token: validJwt, token_type: 'bearer' }),
-      })
-      return
-    }
-    if (url.pathname === '/dashboard/summary') {
-      await route.fulfill({
-        status: 200,
-        headers: CORS_HEADERS,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          totalSales: 312.75,
-          recentOrders: [
+  await page.route(
+    (url) => !url.pathname.startsWith('/ws/') && getApiPath(url) !== null,
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
+      const apiPath = getApiPath(new URL(route.request().url()))
+      if (route.request().method() === 'OPTIONS') {
+        await route.fulfill({ status: 204, headers: CORS_HEADERS })
+        return
+      }
+      if (apiPath === '/auth/token') {
+        await route.fulfill({
+          status: 200,
+          headers: CORS_HEADERS,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            access_token: validJwt,
+            token_type: 'bearer',
+          }),
+        })
+        return
+      }
+      if (apiPath === '/dashboard/summary') {
+        await route.fulfill({
+          status: 200,
+          headers: CORS_HEADERS,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            totalSales: 312.75,
+            recentOrders: [
+              {
+                id: 101,
+                status: 'pending',
+                created_at: '2026-12-07T15:30:00Z',
+              },
+            ],
+          }),
+        })
+        return
+      }
+      if (apiPath === '/orders' || apiPath === '/orders/') {
+        await route.fulfill({
+          status: 200,
+          headers: { ...CORS_HEADERS, 'x-has-more': 'false' },
+          contentType: 'application/json',
+          body: JSON.stringify([
             {
               id: 101,
               status: 'pending',
               created_at: '2026-12-07T15:30:00Z',
             },
-          ],
-        }),
-      })
-      return
-    }
-    if (url.pathname === '/orders') {
-      await route.fulfill({
-        status: 200,
-        headers: { ...CORS_HEADERS, 'x-has-more': 'false' },
-        contentType: 'application/json',
-        body: JSON.stringify([
-          { id: 101, status: 'pending', created_at: '2026-12-07T15:30:00Z' },
-        ]),
-      })
-      return
-    }
-    if (url.pathname === '/inventory') {
+          ]),
+        })
+        return
+      }
+      if (apiPath === '/inventory' || apiPath === '/inventory/') {
+        await route.fulfill({
+          status: 200,
+          headers: CORS_HEADERS,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { id: 1, name: 'Espresso', price: 3.5, stock: 25 },
+          ]),
+        })
+        return
+      }
       await route.fulfill({
         status: 200,
         headers: CORS_HEADERS,
         contentType: 'application/json',
-        body: JSON.stringify([
-          { id: 1, name: 'Espresso', price: 3.5, stock: 25 },
-        ]),
+        body: '[]',
       })
-      return
     }
-    await route.fulfill({
-      status: 200,
-      headers: CORS_HEADERS,
-      contentType: 'application/json',
-      body: '[]',
-    })
-  })
+  )
 }
 
 test.describe('Shared Socket.IO session across routes, auth teardown, and polling fallback', () => {
@@ -113,13 +147,13 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
       clientFrames: string[]
     }> = []
 
-    await page.route('http://localhost:8000/ws/socket.io/**', async (route) => {
+    await page.route('**/ws/socket.io/**', async (route) => {
       pollingRequests.push(route.request().url())
       await route.abort()
     })
 
     await page.routeWebSocket(
-      'ws://localhost:8000/ws/socket.io/**',
+      (url) => url.pathname.startsWith('/ws/socket.io/'),
       (wsRoute) => {
         const idx = wsConnections.length + 1
         const entry = {
@@ -203,6 +237,7 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })
     ).toBeVisible()
+    await expect(page.getByRole('rowheader', { name: '101' })).toBeVisible()
 
     const politeRegion = page.getByTestId('toast-live-polite')
     wsConnections[0].route.send(
@@ -302,7 +337,7 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
       }
     })
 
-    await page.route('http://localhost:8000/ws/socket.io/**', async (route) => {
+    await page.route('**/ws/socket.io/**', async (route) => {
       const req = route.request()
       if (req.method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })

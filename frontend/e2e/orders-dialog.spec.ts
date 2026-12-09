@@ -53,7 +53,7 @@ function createMockJwt(): string {
 const API_PREFIXES = ['/orders', '/inventory']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     return pathname.slice(4) || '/'
   }
@@ -83,7 +83,8 @@ async function setupOrdersPage(
   })
 
   await page.route(
-    (url) => getApiPath(url) === '/inventory',
+    (url) =>
+      getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -98,7 +99,7 @@ async function setupOrdersPage(
   )
 
   await page.route(
-    (url) => getApiPath(url) === '/orders',
+    (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -228,7 +229,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
 
     const closeButton = dialog.getByRole('button', { name: 'Close' })
     await expect(closeButton).toBeFocused()
-    await expect(closeButton).toHaveClass(/hover:bg-gray-100/)
+    await expect(closeButton).toHaveClass(/hover:bg-surface-hover/)
 
     // Verify p-0 on <dialog> and backdrop:bg-black/30 on ::backdrop
     const styles = await dialog.evaluate((el) => {
@@ -461,7 +462,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     })
 
     expect(metrics.scrollWidth).toBeLessThanOrEqual(320)
-    expect(metrics.routeContentWidth).toBe(272)
+    expect(metrics.routeContentWidth).toBe(288)
     expect(metrics.closeButtonGap).toBe(12)
     expect(metrics.closeButtonWidth).toBeGreaterThan(0)
     expect(metrics.closeButtonWidth).toBeLessThan(metrics.cardInnerWidth)

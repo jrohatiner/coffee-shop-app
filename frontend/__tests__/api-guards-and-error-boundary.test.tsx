@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import React from 'react'
-import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import TestRenderer, { act } from 'react-test-renderer'
 import type { Router } from 'next/router'
 
 type FakeRouter = {
@@ -28,51 +28,15 @@ import Dashboard from '../pages/dashboard'
 import Inventory from '../pages/inventory'
 import Orders from '../pages/orders'
 import Users from '../pages/users'
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  getText,
+} from './test-helpers'
 
 const SAMPLE_HTML =
   '<!DOCTYPE html><html><head><title>Orders</title></head><body><h1>Static HTML Collision</h1></body></html>'
-
-function makeValidJwt(sub = 'manager@coffee.test', isManager = true): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub,
-      is_manager: isManager,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-function getText(node: ReactTestInstance): string {
-  return node.children
-    .map((child) => (typeof child === 'string' ? child : getText(child)))
-    .join('')
-}
-
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-}
 
 describe('resolveApiBaseUrl', () => {
   const envRecord = process.env as Record<string, string | undefined>
@@ -167,7 +131,7 @@ describe('POS HTML / non-array payload guards and App ErrorBoundary', () => {
     clearToasts()
     clearAuthToken()
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt())
     ;(globalThis as Record<string, unknown>).localStorage = storage
   })
 
