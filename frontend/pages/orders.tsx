@@ -202,7 +202,7 @@ const OrderStatusField = memo(function OrderStatusField({
     <Select
       id="order-status"
       label="Order Status"
-      labelClassName="text-base font-medium text-gray-900"
+      labelClassName="text-base font-medium text-ink-primary"
       value={status}
       onChange={(e) => onStatusChange(e.target.value as OrderStatus)}
     >
@@ -477,40 +477,38 @@ export const OrdersTable = memo(function OrdersTable({
   )
 
   return (
-    <div className="relative overflow-x-auto">
-      <Table caption="Orders" hideCaption stackOnMobile>
-        <TableHeader>
+    <Table caption="Orders" hideCaption stackOnMobile>
+      <TableHeader>
+        <TableRow>
+          <TableHead>ID</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Created</TableHead>
+          <TableHead>Actions</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {orderRows.map(({ order: o, formattedCreatedAt }) => (
+          <OrderRow
+            key={o.id}
+            order={o}
+            formattedCreatedAt={formattedCreatedAt}
+            onSelect={onSelect}
+            onCancel={onCancel}
+            onRegisterViewButton={onRegisterViewButton}
+            onRegisterCancelButton={onRegisterCancelButton}
+          />
+        ))}
+        {orders.length === 0 && (
           <TableRow>
-            <TableHead>ID</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Created</TableHead>
-            <TableHead>Actions</TableHead>
+            <TableCell colSpan={4} className="p-4 text-center text-gray-700">
+              <div role="status" aria-live="polite">
+                No orders found.
+              </div>
+            </TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {orderRows.map(({ order: o, formattedCreatedAt }) => (
-            <OrderRow
-              key={o.id}
-              order={o}
-              formattedCreatedAt={formattedCreatedAt}
-              onSelect={onSelect}
-              onCancel={onCancel}
-              onRegisterViewButton={onRegisterViewButton}
-              onRegisterCancelButton={onRegisterCancelButton}
-            />
-          ))}
-          {orders.length === 0 && (
-            <TableRow>
-              <TableCell colSpan={4} className="p-4 text-center text-gray-700">
-                <div role="status" aria-live="polite">
-                  No orders found.
-                </div>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
-    </div>
+        )}
+      </TableBody>
+    </Table>
   )
 })
 

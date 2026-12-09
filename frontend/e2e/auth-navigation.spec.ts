@@ -30,7 +30,7 @@ const API_PREFIXES = [
 ]
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     return pathname.slice(4) || '/'
   }
@@ -111,11 +111,18 @@ async function mockBackendApi(page: Page, validJwt: string) {
         return
       }
       if (apiPath?.startsWith('/reports/')) {
+        const reportType = apiPath.split('/').pop() || 'daily'
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
+          headers: { 'x-has-more': 'false' },
           body: JSON.stringify([
-            { id: 1, report_type: 'daily', total_sales: 284.5 },
+            {
+              id: 1,
+              report_type: reportType,
+              total_sales: 284.5,
+              created_at: '2026-11-20T00:00:00Z',
+            },
           ]),
         })
         return
@@ -393,92 +400,102 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
     ]
     let users = [{ id: 1, username: 'manager', is_manager: true }]
 
-    await page.route('http://localhost:8000/**', async (route) => {
-      const req = route.request()
-      const url = new URL(req.url())
-      recordedCalls.push({ method: req.method(), pathname: url.pathname })
+    await page.route(
+      (url) => getApiPath(url) !== null,
+      async (route) => {
+        const req = route.request()
+        if (req.resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        const url = new URL(req.url())
+        const apiPathname = url.pathname.startsWith('/api/')
+          ? url.pathname.slice(4)
+          : url.pathname
+        recordedCalls.push({ method: req.method(), pathname: apiPathname })
 
-      if (url.pathname === '/inventory/' && req.method() === 'GET') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(products),
-        })
-        return
-      }
-      if (url.pathname === '/inventory/' && req.method() === 'POST') {
-        const body = req.postDataJSON()
-        const created = {
-          id: 2,
-          name: body.name,
-          price: body.price,
-          stock: body.stock,
+        if (apiPathname === '/inventory/' && req.method() === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(products),
+          })
+          return
         }
-        products = [...products, created]
-        await route.fulfill({
-          status: 201,
-          contentType: 'application/json',
-          body: JSON.stringify(created),
-        })
-        return
-      }
-      if (url.pathname === '/orders/' && req.method() === 'GET') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          headers: { 'x-has-more': 'false' },
-          body: JSON.stringify(orders),
-        })
-        return
-      }
-      if (url.pathname === '/orders/' && req.method() === 'POST') {
-        const body = req.postDataJSON()
-        const created = {
-          id: 102,
-          status: body.status,
-          created_at: '2026-11-20T16:00:00Z',
-          items: [{ id: 2, quantity: 1, product: { name: 'Flat White' } }],
+        if (apiPathname === '/inventory/' && req.method() === 'POST') {
+          const body = req.postDataJSON()
+          const created = {
+            id: 2,
+            name: body.name,
+            price: body.price,
+            stock: body.stock,
+          }
+          products = [...products, created]
+          await route.fulfill({
+            status: 201,
+            contentType: 'application/json',
+            body: JSON.stringify(created),
+          })
+          return
         }
-        orders = [created, ...orders]
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(created),
-        })
-        return
-      }
-      if (url.pathname === '/users/' && req.method() === 'GET') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(users),
-        })
-        return
-      }
-      if (url.pathname === '/users/' && req.method() === 'POST') {
-        const body = req.postDataJSON()
-        const created = {
-          id: 2,
-          username: body.username,
-          is_manager: Boolean(body.is_manager),
+        if (apiPathname === '/orders/' && req.method() === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'x-has-more': 'false' },
+            body: JSON.stringify(orders),
+          })
+          return
         }
-        users = [...users, created]
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(created),
-        })
-        return
-      }
+        if (apiPathname === '/orders/' && req.method() === 'POST') {
+          const body = req.postDataJSON()
+          const created = {
+            id: 102,
+            status: body.status,
+            created_at: '2026-11-20T16:00:00Z',
+            items: [{ id: 2, quantity: 1, product: { name: 'Flat White' } }],
+          }
+          orders = [created, ...orders]
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(created),
+          })
+          return
+        }
+        if (apiPathname === '/users/' && req.method() === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(users),
+          })
+          return
+        }
+        if (apiPathname === '/users/' && req.method() === 'POST') {
+          const body = req.postDataJSON()
+          const created = {
+            id: 2,
+            username: body.username,
+            is_manager: Boolean(body.is_manager),
+          }
+          users = [...users, created]
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(created),
+          })
+          return
+        }
 
-      await route.fulfill({
-        status: 404,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          detail: `Unexpected request ${req.method()} ${url.pathname}`,
-        }),
-      })
-    })
+        await route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            detail: `Unexpected request ${req.method()} ${apiPathname}`,
+          }),
+        })
+      }
+    )
 
     // 1. Inventory GET + POST /inventory/
     await page.goto('/inventory')

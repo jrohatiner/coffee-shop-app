@@ -9,41 +9,25 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
+from app.config import (
+    PRODUCTION_MIN_SECRET_LENGTH as PRODUCTION_MIN_SECRET_LENGTH,
+)
+from app.config import (
+    PRODUCTION_PLACEHOLDER_MARKERS as PRODUCTION_PLACEHOLDER_MARKERS,
+)
+from app.config import (
+    has_production_placeholder,
+    validate_production_jwt_secret,
+)
+from app.config import (
+    is_production_env as is_production_env,
+)
+
 
 class DatabaseConfigurationError(RuntimeError, ValueError):
     """Raised when database or runtime configuration is missing or insecure."""
 
     pass
-
-
-PRODUCTION_PLACEHOLDER_MARKERS = (
-    "replace-me",
-    "replace_me",
-    "replace-with",
-    "dev_secret_key",
-    "your_project_id",
-    "your_db_password",
-    "your-project-id",
-    "your-db-password",
-    "changeme",
-    "local-dev-secret-not-for-production",
-)
-PRODUCTION_MIN_SECRET_LENGTH = 32
-
-
-def is_production_env() -> bool:
-    return os.getenv("APP_ENV", "").strip().lower() == "production" or bool(
-        os.getenv("K_SERVICE", "").strip()
-    )
-
-
-if not is_production_env():
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv()
-    except Exception:
-        pass
 
 
 def validate_database_config() -> tuple[str, str | None]:
@@ -53,27 +37,14 @@ def validate_database_config() -> tuple[str, str | None]:
     if is_production_env():
         jwt_secret = os.getenv("JWT_SECRET")
         if jwt_secret is not None:
-            stripped_jwt = jwt_secret.strip()
-            lower_jwt = stripped_jwt.lower()
-            if (
-                not stripped_jwt
-                or len(stripped_jwt) < PRODUCTION_MIN_SECRET_LENGTH
-                or any(marker in lower_jwt for marker in PRODUCTION_PLACEHOLDER_MARKERS)
-            ):
-                raise DatabaseConfigurationError(
-                    "JWT_SECRET environment variable is missing, weak, or uses "
-                    "a placeholder value in production."
-                )
+            validate_production_jwt_secret(jwt_secret, DatabaseConfigurationError)
 
         if raw_db_url is None or not raw_db_url.strip():
             raise DatabaseConfigurationError(
                 "DATABASE_URL environment variable is required in production."
             )
         db_url = raw_db_url.strip()
-        lower_db_url = db_url.lower()
-        if db_url == "sqlite:///./dev.db" or any(
-            marker in lower_db_url for marker in PRODUCTION_PLACEHOLDER_MARKERS
-        ):
+        if db_url == "sqlite:///./dev.db" or has_production_placeholder(db_url):
             raise DatabaseConfigurationError(
                 "DATABASE_URL environment variable uses an unconfigured placeholder "
                 "or local dev database in production."
@@ -86,9 +57,7 @@ def validate_database_config() -> tuple[str, str | None]:
                 not stripped_socket
                 or "your_" in lower_socket
                 or "your-" in lower_socket
-                or any(
-                    marker in lower_socket for marker in PRODUCTION_PLACEHOLDER_MARKERS
-                )
+                or has_production_placeholder(stripped_socket)
             ):
                 raise DatabaseConfigurationError(
                     "INSTANCE_UNIX_SOCKET environment variable is blank or uses "

@@ -155,7 +155,7 @@ export const CreateUserForm = memo(function CreateUserForm({
       />
       <label
         htmlFor={managerCheckboxId}
-        className="flex items-center gap-2 text-sm font-medium text-gray-800"
+        className="flex items-center gap-2 text-sm font-medium text-ink-secondary"
       >
         <input
           id={managerCheckboxId}
@@ -332,7 +332,7 @@ export default function Users() {
       offset: (page - 1) * pageSize,
     }
     return api
-      .get('/users', { params })
+      .get('/users/', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -384,10 +384,9 @@ export default function Users() {
         const detail = getApiErrorDetail(err, fallback).trim() || fallback
         usersRef.current = []
         setUsers([])
-        setLoadError(detail)
         viewStateRef.current = { page, pageSize, hasMore: false }
         setHasMore(false)
-        setLoadError(detail.trim() || fallback)
+        setLoadError(detail)
         setIsLoading(false)
         if (paginationHandoffRef.current) {
           paginationHandoffRef.current.commit()

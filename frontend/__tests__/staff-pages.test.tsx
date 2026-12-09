@@ -669,7 +669,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(mockApi.post).toHaveBeenLastCalledWith('/users/', {
@@ -723,7 +723,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledTimes(1)
-      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(3)
@@ -813,7 +813,7 @@ describe('Staff pages state isolation and row memoization', () => {
           url: string,
           cfg?: { params?: { limit?: number; offset?: number } }
         ) => {
-          if (url === '/users') {
+          if (url === '/users/') {
             if (cfg?.params?.offset === 20) {
               return Promise.resolve({
                 data: page2Users,
@@ -835,7 +835,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
@@ -877,7 +877,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenLastCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
         params: { limit: 20, offset: 20 },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
@@ -892,7 +892,7 @@ describe('Staff pages state isolation and row memoization', () => {
         findButtonByText(renderer.root, 'Previous').props.onClick()
         await flushPromises()
       })
-      expect(mockApi.get).toHaveBeenLastCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
@@ -930,7 +930,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.delete).toHaveBeenCalledWith('/users/21')
       expect(mockApi.get).toHaveBeenCalledTimes(1)
-      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
