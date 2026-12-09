@@ -122,7 +122,7 @@ export const LiveSyncBanner = ({
           type="button"
           onClick={handleRefresh}
           disabled={isRefreshing}
-          className="px-3 py-1.5 rounded-lg bg-white border border-gray-300 text-gray-900 text-xs font-medium hover:bg-gray-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="px-3 py-1.5 rounded-lg bg-surface-card border border-gray-300 text-ink-primary text-xs font-medium hover:bg-surface-page transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isRefreshing ? 'Refreshing...' : 'Refresh data'}
         </button>

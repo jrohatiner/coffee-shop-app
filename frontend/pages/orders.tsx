@@ -207,7 +207,7 @@ const OrderStatusField = memo(function OrderStatusField({
     <Select
       id="order-status"
       label="Order Status"
-      labelClassName="text-base font-medium text-gray-900"
+      labelClassName="text-base font-medium text-ink-primary"
       value={status}
       onChange={(e) => onStatusChange(e.target.value as OrderStatus)}
     >
