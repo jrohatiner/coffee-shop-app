@@ -86,7 +86,7 @@ const ToastCard = ({ item, onDismiss, onPause, onResume }: ToastCardProps) => {
         onClick={() => onDismiss(item.id)}
         className={`shrink-0 border-control px-2 py-1 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${
           isDestructive
-            ? 'bg-white text-red-900 hover:bg-red-100 focus-visible:outline-red-800'
+            ? 'bg-surface-card text-red-900 hover:bg-red-100 focus-visible:outline-red-800'
             : 'bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline-ink-primary'
         }`}
       >
