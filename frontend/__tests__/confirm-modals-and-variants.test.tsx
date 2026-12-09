@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
-import { createRequire } from 'node:module'
+import { act } from 'react-dom/test-utils'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
 import api from '../lib/api'
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
@@ -10,11 +20,6 @@ import { fireClick, render, TestEvent } from './test-dom'
 import Orders from '../pages/orders'
 import Inventory from '../pages/inventory'
 import Users from '../pages/users'
-
-const requireModule = createRequire(__filename)
-const { act } = requireModule('react-dom/test-utils')
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
 
 function makeValidJwt(sub = 'alice', is_manager = true, user_id = 1): string {
   const header = Buffer.from(
@@ -95,12 +100,11 @@ describe('Button visual variants', () => {
 })
 
 describe('Confirmation modals, button variants, and Users deletion/401 guards', () => {
-  let originalUseRouter: any
-  let originalIo: any
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
-  const originalLocalStorage = (globalThis as any).localStorage
+  const originalLocalStorage = (globalThis as Record<string, unknown>)
+    .localStorage
 
   let pushedRoutes: string[] = []
   const fakeRouter = {
@@ -118,47 +122,45 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   beforeEach(() => {
     clearToasts()
     pushedRoutes = []
-    originalUseRouter = routerModule.useRouter
-    originalIo = socketIoModule.io
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt('alice', true, 1))
-    ;(globalThis as any).localStorage = storage
+    ;(globalThis as Record<string, unknown>).localStorage = storage
 
-    routerModule.useRouter = () => fakeRouter
-    socketIoModule.io = () => fakeSocket
+    mockUseRouter.mockImplementation(() => fakeRouter)
+    mockIo.mockImplementation(() => fakeSocket)
   })
 
   afterEach(() => {
     clearAuthToken()
     clearToasts()
-    routerModule.useRouter = originalUseRouter
-    socketIoModule.io = originalIo
+    mockUseRouter.mockReset()
+    mockIo.mockReset()
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete
-    ;(globalThis as any).localStorage = originalLocalStorage
+    ;(globalThis as Record<string, unknown>).localStorage = originalLocalStorage
   })
 
   it('Orders: Cancel uses destructive variant, opens modal with safe button focused first, sends no request before confirm, and disables confirm while pending', async () => {
     let cancelCalls = 0
-    const cancelGate = createDeferred<{ data: any }>()
+    const cancelGate = createDeferred<{ data: unknown }>()
     api.get = (async (url: string) => {
-      if (url === '/orders') {
+      if (url === '/orders' || url === '/orders/') {
         return {
           data: [
             { id: 42, status: 'pending', created_at: '2026-11-18T10:00:00Z' },
           ],
           headers: { 'x-has-more': 'false' },
-        } as any
+        }
       }
-      if (url === '/inventory') return { data: [] } as any
+      if (url === '/inventory' || url === '/inventory/') return { data: [] }
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
     api.post = (async (url: string) => {
       assert.equal(url, '/orders/42/cancel')
       cancelCalls += 1
-      return cancelGate.promise as any
-    }) as any
+      return cancelGate.promise
+    }) as unknown as typeof api.post
 
     const { container, document, unmount } = render(<Orders />)
     try {
@@ -246,12 +248,12 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     let deleteCalls = 0
     api.get = (async () => ({
       data: [{ id: 7, name: 'Flat White', price: 4.5, stock: 12 }],
-    })) as any
+    })) as unknown as typeof api.get
     api.delete = (async (url: string) => {
       assert.equal(url, '/inventory/7')
       deleteCalls += 1
-      return { data: { detail: 'Product deleted' } } as any
-    }) as any
+      return { data: { detail: 'Product deleted' } }
+    }) as unknown as typeof api.delete
 
     const { container, document, unmount } = render(<Inventory />)
     try {
@@ -309,12 +311,12 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         { id: 1, username: 'alice', is_manager: true },
         { id: 2, username: 'bob', is_manager: false },
       ],
-    })) as any
+    })) as unknown as typeof api.get
     api.delete = (async (url: string) => {
       assert.equal(url, '/users/2')
       deleteCalls += 1
-      return { data: { detail: 'User deleted' } } as any
-    }) as any
+      return { data: { detail: 'User deleted' } }
+    }) as unknown as typeof api.delete
 
     const { container, unmount } = render(<Users />)
     try {
@@ -365,7 +367,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   })
 
   it('Users: disables Delete for the sole remaining manager even if their ID differs from the JWT subject', async () => {
-    ;(globalThis as any).localStorage.setItem(
+    ;((globalThis as Record<string, unknown>).localStorage as Storage).setItem(
       'token',
       makeValidJwt('other-admin', true, 99)
     )
@@ -374,7 +376,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         { id: 1, username: 'sole-manager', is_manager: true },
         { id: 2, username: 'barista', is_manager: false },
       ],
-    })) as any
+    })) as unknown as typeof api.get
 
     const { container, unmount } = render(<Users />)
     try {
@@ -404,7 +406,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
           data: { detail: 'Could not validate credentials' },
         },
       }
-    }) as any
+    }) as unknown as typeof api.get
 
     const { unmount } = render(<Users />)
     try {
@@ -412,7 +414,12 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         await flushAsync()
       })
 
-      assert.equal((globalThis as any).localStorage.getItem('token'), null)
+      assert.equal(
+        (
+          (globalThis as Record<string, unknown>).localStorage as Storage
+        ).getItem('token'),
+        null
+      )
       assert.ok(pushedRoutes.includes('/login'))
       const toasts = getToastsSnapshot()
       assert.ok(

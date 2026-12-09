@@ -669,7 +669,9 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/users/')
+      expect(mockApi.get).toHaveBeenCalledWith('/users', {
+        params: { limit: 20, offset: 0 },
+      })
       expect(mockApi.post).toHaveBeenLastCalledWith('/users/', {
         username: 'dave',
         password: 'secret123',
@@ -771,7 +773,12 @@ describe('Staff pages state isolation and row memoization', () => {
 
       const bobDeleteBtn = findButtonByText(rowsAfterCreate[1], 'Delete')
       await act(async () => {
-        await bobDeleteBtn.props.onClick()
+        bobDeleteBtn.props.onClick()
+      })
+      expect(mockApi.delete).not.toHaveBeenCalled()
+      const confirmBobDeleteBtn = findButtonByText(renderer.root, 'Delete User')
+      await act(async () => {
+        await confirmBobDeleteBtn.props.onClick()
         await flushPromises()
       })
 
@@ -909,7 +916,15 @@ describe('Staff pages state isolation and row memoization', () => {
         'Delete'
       )
       await act(async () => {
-        await lastPageDeleteBtn.props.onClick()
+        lastPageDeleteBtn.props.onClick()
+      })
+      expect(mockApi.delete).not.toHaveBeenCalled()
+      const confirmLastPageDeleteBtn = findButtonByText(
+        renderer.root,
+        'Delete User'
+      )
+      await act(async () => {
+        await confirmLastPageDeleteBtn.props.onClick()
         await flushPromises()
       })
 

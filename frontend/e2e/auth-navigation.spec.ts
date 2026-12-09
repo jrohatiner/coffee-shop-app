@@ -120,7 +120,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/users') {
+      if (apiPath === '/users' || apiPath === '/users/') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -130,50 +130,6 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-          ],
-        }),
-      })
-      return
-    }
-    if (url.pathname === '/orders/') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'x-has-more': 'false' },
-        body: JSON.stringify([
-          { id: 101, status: 'completed', created_at: '2026-11-20T15:30:00Z' },
-        ]),
-      })
-      return
-    }
-    if (url.pathname === '/inventory/') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([
-          { id: 1, name: 'Espresso', price: 3.5, stock: 25 },
-        ]),
-      })
-      return
-    }
-    if (url.pathname.startsWith('/reports/')) {
-      const reportType = url.pathname.split('/').pop() || 'daily'
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'x-has-more': 'false' },
-        body: JSON.stringify([
-          {
-            id: 1,
-            report_type: reportType,
-            total_sales: 284.5,
-            created_at: '2026-11-20T00:00:00Z',
-          },
-        ]),
-      })
-      return
-    }
-    if (url.pathname === '/users/') {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -181,26 +137,6 @@ async function mockBackendApi(page: Page, validJwt: string) {
       })
     }
   )
-    if (
-      url.pathname === '/orders' ||
-      url.pathname === '/inventory' ||
-      url.pathname === '/users'
-    ) {
-      await route.fulfill({
-        status: 404,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          detail: `Unexpected non-canonical bare collection path: ${url.pathname}`,
-        }),
-      })
-      return
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: '[]',
-    })
-  })
 }
 
 test.describe('AuthProvider navigation, hydration parity, and session sync', () => {

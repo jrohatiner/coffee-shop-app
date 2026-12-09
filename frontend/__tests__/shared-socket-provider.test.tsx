@@ -1,17 +1,28 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
 import type { Router } from 'next/router'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
 import api, { SOCKET_ID_HEADER } from '../lib/api'
 import { clearAuthToken, setAuthToken } from '../hooks/useAuth'
 import { getActiveSocketId, SocketProvider } from '../hooks/useSocket'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
-
-const requireModule = createRequire(__filename)
-requireModule.extensions['.css'] = () => {}
+import App, { PageWithTitle } from '../pages/_app'
+import Dashboard from '../pages/dashboard'
+import Inventory from '../pages/inventory'
+import Login from '../pages/login'
+import Orders from '../pages/orders'
 
 type FakeRouter = {
   pathname: string
@@ -33,19 +44,6 @@ interface FakeSocket {
   emitServerEvent: (event: string, payload?: unknown) => void
   listenerCount: (event: string) => number
 }
-
-const routerModule = requireModule('next/router') as {
-  useRouter: () => FakeRouter
-}
-const socketIoModule = requireModule('socket.io-client') as {
-  io: (origin: unknown, options: Record<string, unknown>) => FakeSocket
-}
-
-import App, { PageWithTitle } from '../pages/_app'
-import Dashboard from '../pages/dashboard'
-import Inventory from '../pages/inventory'
-import Login from '../pages/login'
-import Orders from '../pages/orders'
 
 function makeJwt(
   sub = 'manager@coffee.test',
@@ -108,8 +106,6 @@ async function flushPromises() {
 }
 
 describe('Shared authenticated SocketProvider across route transitions', () => {
-  let prevUseRouter: typeof routerModule.useRouter
-  let prevIo: typeof socketIoModule.io
   let prevAdapter: typeof api.defaults.adapter
   let prevWindow: unknown
   let prevSelf: unknown
@@ -133,8 +129,6 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     const globals = globalThis as Record<string, unknown>
     globals.IS_REACT_ACT_ENVIRONMENT = true
 
-    prevUseRouter = routerModule.useRouter
-    prevIo = socketIoModule.io
     prevAdapter = api.defaults.adapter
 
     hasPrevWindow = 'window' in globals
@@ -182,54 +176,53 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
         return Promise.resolve(true)
       },
     }
-    routerModule.useRouter = () => currentRouter
+    mockUseRouter.mockImplementation(() => currentRouter)
 
     ioCalls = []
     createdSockets = []
     includeOffMethod = true
 
-    socketIoModule.io = (
-      origin: unknown,
-      options: Record<string, unknown>
-    ): FakeSocket => {
-      ioCalls.push({ origin, options })
-      const socketIndex = createdSockets.length + 1
-      const listeners: Record<string, SocketCallback[]> = {}
-      const sock: FakeSocket = {
-        id: `sid-shared-${socketIndex}`,
-        connected: true,
-        disconnectCount: 0,
-        listeners,
-        on(event: string, cb: SocketCallback) {
-          listeners[event] = listeners[event] || []
-          listeners[event].push(cb)
-        },
-        ...(includeOffMethod
-          ? {
-              off(event: string, cb: SocketCallback) {
-                const list = listeners[event]
-                if (!list) return
-                listeners[event] = list.filter((fn) => fn !== cb)
-              },
+    mockIo.mockImplementation(
+      (origin: unknown, options: Record<string, unknown>): FakeSocket => {
+        ioCalls.push({ origin, options })
+        const socketIndex = createdSockets.length + 1
+        const listeners: Record<string, SocketCallback[]> = {}
+        const sock: FakeSocket = {
+          id: `sid-shared-${socketIndex}`,
+          connected: true,
+          disconnectCount: 0,
+          listeners,
+          on(event: string, cb: SocketCallback) {
+            listeners[event] = listeners[event] || []
+            listeners[event].push(cb)
+          },
+          ...(includeOffMethod
+            ? {
+                off(event: string, cb: SocketCallback) {
+                  const list = listeners[event]
+                  if (!list) return
+                  listeners[event] = list.filter((fn) => fn !== cb)
+                },
+              }
+            : {}),
+          disconnect() {
+            sock.disconnectCount += 1
+            sock.connected = false
+            sock.id = undefined
+          },
+          emitServerEvent(event: string, payload?: unknown) {
+            for (const cb of [...(listeners[event] || [])]) {
+              cb(payload)
             }
-          : {}),
-        disconnect() {
-          sock.disconnectCount += 1
-          sock.connected = false
-          sock.id = undefined
-        },
-        emitServerEvent(event: string, payload?: unknown) {
-          for (const cb of [...(listeners[event] || [])]) {
-            cb(payload)
-          }
-        },
-        listenerCount(event: string) {
-          return (listeners[event] || []).length
-        },
+          },
+          listenerCount(event: string) {
+            return (listeners[event] || []).length
+          },
+        }
+        createdSockets.push(sock)
+        return sock
       }
-      createdSockets.push(sock)
-      return sock
-    }
+    )
 
     capturedSocketHeaders = []
     api.defaults.adapter = async (config) => {
@@ -300,8 +293,8 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
   afterEach(() => {
     clearToasts()
     clearAuthToken()
-    routerModule.useRouter = prevUseRouter
-    socketIoModule.io = prevIo
+    mockUseRouter.mockReset()
+    mockIo.mockReset()
     api.defaults.adapter = prevAdapter
 
     const globals = globalThis as Record<string, unknown>

@@ -84,8 +84,6 @@ async function setupOrdersPage(
 
   await page.route(
     (url) => getApiPath(url) === '/inventory',
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/inventory/',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -101,8 +99,6 @@ async function setupOrdersPage(
 
   await page.route(
     (url) => getApiPath(url) === '/orders',
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/orders/',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
