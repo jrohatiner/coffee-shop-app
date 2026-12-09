@@ -343,8 +343,6 @@ async def _broadcast_worker(queue: asyncio.Queue[_BroadcastItem]) -> None:
             outer_timeout = BROADCAST_TIMEOUT_SECONDS * 1.25
             await asyncio.wait_for(
                 sio.emit(
-            async with asyncio.timeout(BROADCAST_TIMEOUT_SECONDS):
-                await sio.emit(
                     item.event,
                     item.data,
                     room=item.room,

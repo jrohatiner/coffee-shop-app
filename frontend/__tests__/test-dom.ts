@@ -439,16 +439,8 @@ export class TestElement extends TestNode {
     this.setAttribute('type', String(value))
   }
 
-  get options(): TestElement[] {
-    return this.querySelectorAll('option')
-  }
-
   get open(): boolean {
     return this.hasAttribute('open')
-  }
-
-  get options(): TestElement[] {
-    return this.querySelectorAll('option')
   }
 
   set open(value: boolean) {
@@ -519,10 +511,6 @@ export class TestElement extends TestNode {
 
   querySelector(selector: string): TestElement | null {
     return this.querySelectorAll(selector)[0] ?? null
-  }
-
-  get options(): TestElement[] {
-    return this.querySelectorAll('option')
   }
 
   querySelectorAll(selector: string): TestElement[] {

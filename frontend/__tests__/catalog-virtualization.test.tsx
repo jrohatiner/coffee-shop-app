@@ -303,11 +303,6 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('windows 500 products in OrderCreator to <= 15 ProductPickerRow subtrees with full scroll height and allocates zero ProductPickerRow elements on status changes', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
-      if (url === '/inventory/') return { data: catalog }
-      if (url === '/orders/') {
-      if (url === '/inventory/' || url === '/inventory')
-        return { data: catalog }
-      if (url === '/orders/' || url === '/orders') {
       if (url === '/inventory' || url === '/inventory/')
         return { data: catalog }
       if (url === '/orders' || url === '/orders/') {

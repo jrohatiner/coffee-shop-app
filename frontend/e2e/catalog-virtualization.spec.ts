@@ -44,7 +44,6 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   })
 
   const getApiPath = (url: URL): string => {
-  const getApiPath = (url: URL) => {
     const pathname = url.pathname.replace(/\/+$/, '') || '/'
     if (pathname === '/api' || pathname.startsWith('/api/')) {
       return pathname.slice(4) || '/'
@@ -54,20 +53,9 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
 
   await page.route(
     (url) => {
-      const apiPath = url.pathname.replace(/^\/api(?=\/)/, '')
-      return (
-        (url.origin === 'http://localhost:8000' ||
-          url.origin === 'http://127.0.0.1:3000') &&
-        (apiPath === '/inventory/' || apiPath === '/inventory')
-      )
+      const apiPath = getApiPath(url)
+      return apiPath === '/inventory' || apiPath === '/inventory/'
     },
-    async (route) => {
-      if (route.request().resourceType() === 'document') {
-        await route.continue()
-      const p = url.pathname.replace(/^\/api/, '')
-      return p === '/inventory' || p === '/inventory/'
-    },
-    (url) => getApiPath(url) === '/inventory',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -88,20 +76,9 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
 
   await page.route(
     (url) => {
-      const apiPath = url.pathname.replace(/^\/api(?=\/)/, '')
-      return (
-        (url.origin === 'http://localhost:8000' ||
-          url.origin === 'http://127.0.0.1:3000') &&
-        (apiPath === '/orders/' || apiPath === '/orders')
-      )
+      const apiPath = getApiPath(url)
+      return apiPath === '/orders' || apiPath === '/orders/'
     },
-    async (route) => {
-      if (route.request().resourceType() === 'document') {
-        await route.continue()
-      const p = url.pathname.replace(/^\/api/, '')
-      return p === '/orders' || p === '/orders/'
-    },
-    (url) => getApiPath(url) === '/orders',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()

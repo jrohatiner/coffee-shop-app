@@ -469,9 +469,6 @@ export const OrdersTable = memo(function OrdersTable({
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
   return (
-    <div className="relative overflow-x-auto">
-      <Table caption="Orders" hideCaption stackOnMobile>
-        <TableHeader>
     <Table caption="Orders" hideCaption stackOnMobile>
       <TableHeader>
         <TableRow>
