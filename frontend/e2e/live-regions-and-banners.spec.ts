@@ -31,10 +31,10 @@ function getApiPath(url: URL): string | null {
   }
   if (
     API_PREFIXES.some(
-      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
     )
   ) {
-    return normalized
+    return pathname
   }
   return null
 }
