@@ -84,15 +84,75 @@ def _normalize_database_url(db_url: str, instance_socket: str | None = None) -> 
     return db_url
 
 
+DEFAULT_DB_POOL_SIZE = 20
+DEFAULT_DB_MAX_OVERFLOW = 20
+DEFAULT_DB_POOL_TIMEOUT = 15
+DEFAULT_DB_POOL_RECYCLE = 1800
+DEFAULT_DB_POOL_PRE_PING = True
+
+_TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def _parse_int_env(name: str, default: int, *, min_value: int = 0) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    stripped = raw.strip()
+    try:
+        value = int(stripped)
+    except ValueError as exc:
+        raise DatabaseConfigurationError(
+            f"{name} environment variable must be an integer >= {min_value}."
+        ) from exc
+    if value < min_value:
+        raise DatabaseConfigurationError(
+            f"{name} environment variable must be an integer >= {min_value}."
+        )
+    return value
+
+
+def _parse_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    lowered = raw.strip().lower()
+    if lowered in _TRUE_ENV_VALUES:
+        return True
+    if lowered in _FALSE_ENV_VALUES:
+        return False
+    raise DatabaseConfigurationError(
+        f"{name} environment variable must be a boolean ('true' or 'false')."
+    )
+
+
 def _build_engine_kwargs(db_url: str) -> dict[str, Any]:
+    is_sqlite = db_url.startswith("sqlite")
     engine_connect_args: dict[str, Any] = {}
-    if db_url.startswith("sqlite"):
+    if is_sqlite:
         engine_connect_args = {"check_same_thread": False}
 
     engine_kwargs: dict[str, Any] = {
-        "pool_pre_ping": True,
+        "pool_pre_ping": _parse_bool_env("DB_POOL_PRE_PING", DEFAULT_DB_POOL_PRE_PING),
         "connect_args": engine_connect_args,
     }
+    if not is_sqlite:
+        engine_kwargs.update(
+            {
+                "pool_size": _parse_int_env(
+                    "DB_POOL_SIZE", DEFAULT_DB_POOL_SIZE, min_value=1
+                ),
+                "max_overflow": _parse_int_env(
+                    "DB_MAX_OVERFLOW", DEFAULT_DB_MAX_OVERFLOW, min_value=0
+                ),
+                "pool_timeout": _parse_int_env(
+                    "DB_POOL_TIMEOUT", DEFAULT_DB_POOL_TIMEOUT, min_value=1
+                ),
+                "pool_recycle": _parse_int_env(
+                    "DB_POOL_RECYCLE", DEFAULT_DB_POOL_RECYCLE, min_value=0
+                ),
+            }
+        )
     if db_url.startswith("postgresql+psycopg2"):
         engine_kwargs["executemany_mode"] = "values_plus_batch"
     return engine_kwargs

@@ -53,6 +53,14 @@ describe('Button visual variants', () => {
 })
 
 describe('Confirmation modals, button variants, and Users deletion/401 guards', () => {
+  let originalUseRouter: unknown
+  let originalIo: unknown
+  const originalApiGet = api.get
+  const originalApiPost = api.post
+  const originalApiDelete = api.delete
+  const originalLocalStorage = (
+    globalThis as unknown as { localStorage?: Storage }
+  ).localStorage
   let originalUseRouter: typeof routerModule.useRouter
   let originalIo: typeof socketIoModule.io
   const originalApiGet = api.get
@@ -81,6 +89,8 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     originalIo = socketIoModule.io
     const storage = createMemoryStorage()
     storage.setItem('token', makeValidJwt('alice', true, 1))
+    ;(globalThis as unknown as { localStorage?: Storage }).localStorage =
+      storage as unknown as Storage
     ;(globalThis as Record<string, unknown>).localStorage = storage
     storage.setItem(
       'token',
@@ -100,6 +110,8 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete
+    ;(globalThis as unknown as { localStorage?: Storage }).localStorage =
+      originalLocalStorage
     ;(globalThis as Record<string, unknown>).localStorage = originalLocalStorage
   })
 
@@ -329,6 +341,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   })
 
   it('Users: disables Delete for the sole remaining manager even if their ID differs from the JWT subject', async () => {
+    ;(globalThis as unknown as { localStorage: Storage }).localStorage.setItem(
     ;((globalThis as Record<string, unknown>).localStorage as Storage).setItem(
       'token',
       createTestJwt({ sub: 'other-admin', is_manager: true, user_id: 99 })
@@ -378,6 +391,8 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
 
       assert.equal(
         (
+          globalThis as unknown as { localStorage: Storage }
+        ).localStorage.getItem('token'),
           (globalThis as Record<string, unknown>).localStorage as Storage
         ).getItem('token'),
         null

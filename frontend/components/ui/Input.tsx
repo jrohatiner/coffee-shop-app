@@ -83,7 +83,9 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             id={computedLabelId}
             htmlFor={inputId}
             className={twMerge(
-              hideLabel ? 'sr-only' : 'block text-sm font-medium text-ink-secondary',
+              hideLabel
+                ? 'sr-only'
+                : 'block text-sm font-medium text-ink-secondary',
               labelClassName
             )}
           >

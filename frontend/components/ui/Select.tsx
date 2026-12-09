@@ -86,7 +86,9 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
             id={computedLabelId}
             htmlFor={selectId}
             className={twMerge(
-              hideLabel ? 'sr-only' : 'block text-sm font-medium text-ink-secondary',
+              hideLabel
+                ? 'sr-only'
+                : 'block text-sm font-medium text-ink-secondary',
               labelClassName
             )}
           >

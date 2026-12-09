@@ -118,6 +118,9 @@ def test_context(monkeypatch):
             finally:
                 s.close()
 
+        from app import websockets as websockets_mod
+
+        prev_ws_app = websockets_mod._fastapi_app
         local_app = FastAPI()
         local_app.include_router(orders_router.router, prefix="/orders")
         local_app.include_router(inventory_router.router, prefix="/inventory")
@@ -137,6 +140,7 @@ def test_context(monkeypatch):
             "emit_mock": emit_mock,
         }
     finally:
+        websockets_mod._fastapi_app = prev_ws_app
         websockets_module._fastapi_app = prev_ws_app
         db.close()
         if engine.dialect.name != "postgresql":
