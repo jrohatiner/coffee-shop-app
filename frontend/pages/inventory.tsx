@@ -7,6 +7,7 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import { detachSocketListener, useSocket } from '../hooks/useSocket'
 import {
   shouldTrackLocalEcho,
@@ -21,7 +22,7 @@ import {
   reconcileProductsDelta,
   toProductItem,
 } from '../lib/orderState'
-import { getApiErrorDetail } from '../types/api'
+import { getApiErrorDetail, unrefTimer } from '../types/api'
 
 export type Product = ProductItem
 
@@ -717,8 +718,9 @@ export default function Inventory() {
         draftsRef.current.delete(id)
         if (hasDeleteDetail(res?.data)) {
           stockEcho.arm(stockEchoToken)
-          setProducts((prev) => {
-            const next = reconcileProductsDelta(prev, {
+          const next = reconcileProductsDelta(
+            productsRef.current,
+            {
               updated: [],
               deleted_ids: [id],
             },

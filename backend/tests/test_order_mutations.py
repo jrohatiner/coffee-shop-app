@@ -212,15 +212,12 @@ def test_env(monkeypatch):
         def _override_current_user():
             return models.User(id=user_id, username="barista", is_manager=False)
 
-        previous_overrides = dict(app.dependency_overrides)
-        app.dependency_overrides[get_db] = _override_get_db
         app.dependency_overrides[auth.get_current_user] = _override_current_user
 
         with override_app_db(app, TestingSessionLocal):
             client = TestClient(app)
             tracker.reset()
 
-        try:
             yield {
                 "app": app,
                 "client": client,
@@ -230,13 +227,6 @@ def test_env(monkeypatch):
                 "emit_mock": emit_mock,
                 "emit_events": emit_events,
             }
-        finally:
-            app.dependency_overrides.clear()
-            app.dependency_overrides.update(previous_overrides)
-    finally:
-        if engine.dialect.name != "postgresql":
-            Base.metadata.drop_all(bind=engine)
-        engine.dispose()
 
 
 def _resolve_reachable_postgres_url() -> str | None:
@@ -352,8 +342,6 @@ def pg_test_env(monkeypatch):
     def _override_current_user():
         return models.User(id=user_id, username="barista", is_manager=False)
 
-    previous_overrides = dict(app.dependency_overrides)
-    app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[auth.get_current_user] = _override_current_user
 
     try:
@@ -373,8 +361,6 @@ def pg_test_env(monkeypatch):
                 "emit_events": emit_events,
             }
     finally:
-        app.dependency_overrides.clear()
-        app.dependency_overrides.update(previous_overrides)
         engine.dispose()
         with admin_engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))

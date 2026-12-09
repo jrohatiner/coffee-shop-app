@@ -128,11 +128,17 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
 
   it('paginates 500 inventory products to 20 ProductRow fieldsets, preserves unsaved drafts across pages, and refreshes clean fields on stock_update', async () => {
     const catalog = makeCatalog(500)
-    api.get = (async (url: string) => {
-      assert.ok(url === '/inventory/' || url === '/inventory')
-      assert.ok(url === '/inventory' || url === '/inventory/')
+    api.get = (async (
+      url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
       assert.equal(url, '/inventory/')
-      return { data: catalog }
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: catalog.slice(offset, offset + limit),
+        headers: { 'x-has-more': String(offset + limit < catalog.length) },
+      }
     }) as typeof api.get
 
     const RowType =
@@ -286,13 +292,6 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         fireClick(confirmDelete21)
         await flushPromises()
       })
-      const confirmDelete21 = view.container
-        .querySelectorAll('button')
-        .find((b) => b.textContent === 'Delete Product')!
-      await act(async () => {
-        fireClick(confirmDelete21)
-        await flushPromises()
-      })
       await act(async () => {
         await flushPromises()
       })
@@ -349,9 +348,6 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('windows 500 products in OrderCreator to <= 15 ProductPickerRow subtrees with full scroll height and allocates zero ProductPickerRow elements on status changes', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
-      if (url === '/inventory/' || url === '/inventory')
-        return { data: catalog }
-      if (url === '/orders/' || url === '/orders') {
       if (url === '/inventory' || url === '/inventory/')
         return { data: catalog }
       if (url === '/orders' || url === '/orders/') {

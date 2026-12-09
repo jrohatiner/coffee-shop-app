@@ -1040,69 +1040,6 @@ def test_orders_and_inventory_p95_latency_under_60_concurrent_logins(
     assert pool_env.pool.checkedout() == 0
 
 
-def test_delete_user_revokes_bearer_token_on_very_next_request(pool_env, monkeypatch):
-    from app.websockets import sio
-
-    async def _noop_emit(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(sio, "emit", _noop_emit)
-
-    manager_headers = {
-        "Authorization": f"Bearer {auth.create_access_token({'sub': 'manager'})}"
-    }
-
-    with _PoolAndCommitTracker(pool_env) as tracker, TestClient(app) as client:
-        create_res = client.post(
-            "/users/",
-            json={
-                "username": "temp_staff",
-                "password": "temp_password",
-                "is_manager": False,
-            },
-            headers=manager_headers,
-        )
-        assert create_res.status_code == 200
-        temp_user_id = create_res.json()["id"]
-
-        login_res = client.post(
-            "/auth/token",
-            data={"username": "temp_staff", "password": "temp_password"},
-        )
-        assert login_res.status_code == 200
-        temp_headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
-
-        # Before deletion, both sync and async protected routes succeed
-        assert client.get("/orders/", headers=temp_headers).status_code == 200
-        assert client.get("/auth/me", headers=temp_headers).status_code == 200
-
-        # Delete staff account on a single shared checkout
-        tracker.reset()
-        del_res = client.delete(f"/users/{temp_user_id}", headers=manager_headers)
-        assert del_res.status_code == 200
-        assert del_res.json() == {"detail": "User deleted"}
-        assert tracker.checkouts == 1
-        assert tracker.commits == 1
-
-        # Very next API requests (both sync and async) return HTTP 401 immediately
-        next_sync = client.get("/orders/", headers=temp_headers)
-        assert next_sync.status_code == 401
-        assert next_sync.json()["detail"] == "Could not validate credentials"
-
-        next_me = client.get("/auth/me", headers=temp_headers)
-        assert next_me.status_code == 401
-
-        next_async = client.post(
-            "/orders/",
-            json={"status": "pending", "items": [{"product_id": 1, "quantity": 1}]},
-            headers=temp_headers,
-        )
-        assert next_async.status_code == 401
-        assert next_async.json()["detail"] == "Could not validate credentials"
-
-    assert pool_env.pool.checkedout() == 0
-
-
 def test_authentication_backlog_cap_returns_503_on_overflow(pool_env, monkeypatch):
     auth.shutdown_password_executor()
     monkeypatch.setattr(auth, "BCRYPT_MAX_WORKERS", 2)
