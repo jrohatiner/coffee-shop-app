@@ -76,10 +76,10 @@ function getApiPath(url: URL): string | null {
   }
   if (
     API_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname
+    return normalized
   }
   return null
 }
@@ -143,6 +143,8 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
 
     await page.route('**/ws/**', (route) => route.abort())
     await page.route(
+      (url) =>
+        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
       (url) => getApiPath(url) === '/inventory',
       async (route) => {
         if (route.request().resourceType() === 'document') {
@@ -168,6 +170,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
       }
     )
     await page.route(
+      (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
       (url) => getApiPath(url) === '/orders',
       async (route) => {
         if (route.request().resourceType() === 'document') {
@@ -190,6 +193,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
       }
     )
     await page.route(
+      (url) => getApiPath(url) === '/users' || getApiPath(url) === '/users/',
       (url) => getApiPath(url) === '/users',
       async (route) => {
         if (route.request().resourceType() === 'document') {
