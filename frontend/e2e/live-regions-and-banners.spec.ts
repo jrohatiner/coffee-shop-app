@@ -25,7 +25,7 @@ const API_PREFIXES = [
 ]
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     const stripped = pathname.slice(4).replace(/\/+$/, '')
     return stripped || '/'
@@ -252,7 +252,8 @@ test.describe('Unified live-region toasts and async route banners', () => {
     await authenticatePage(page)
 
     await page.route(
-      (url) => getApiPath(url) === '/inventory',
+      (url) =>
+        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -267,7 +268,7 @@ test.describe('Unified live-region toasts and async route banners', () => {
     )
 
     await page.route(
-      (url) => getApiPath(url) === '/orders',
+      (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()

@@ -1,0 +1,329 @@
+/* eslint-disable @typescript-eslint/no-var-requires */
+const fs = require('node:fs')
+const path = require('node:path')
+const ts = require('typescript')
+
+/**
+ * Exact raw Tailwind utility duplicates for the 6 :root CSS custom properties
+ * defined in frontend/styles/globals.css and mapped in frontend/tailwind.config.js.
+ */
+const BANNED_TOKEN_REPLACEMENTS = Object.freeze({
+  'bg-gray-50': 'bg-surface-page',
+  'bg-white': 'bg-surface-card',
+  'bg-gray-100': 'bg-surface-hover',
+  'text-gray-900': 'text-ink-primary',
+  'text-gray-800': 'text-ink-secondary',
+  'border-gray-500': 'border-control',
+})
+
+const CLASS_HELPER_NAMES = new Set(['twMerge', 'clsx', 'cn', 'cva', 'cx'])
+
+const CLASS_ATTR_PATTERN = /^(className|.*ClassName)$/
+const CLASS_VAR_PATTERN = /(class|classes|className|classNames|styles?)$/i
+
+/**
+ * Splits a Tailwind utility token into variant prefix (including trailing `:`),
+ * optional `!` important modifier, and base utility name.
+ * Colons inside arbitrary bracket expressions (e.g. `[&_a:hover]:bg-white`)
+ * are kept inside the variant prefix.
+ */
+function parseTailwindToken(token) {
+  let bracketDepth = 0
+  let lastTopLevelColon = -1
+
+  for (let i = 0; i < token.length; i += 1) {
+    const ch = token[i]
+    if (ch === '[') {
+      bracketDepth += 1
+    } else if (ch === ']' && bracketDepth > 0) {
+      bracketDepth -= 1
+    } else if (ch === ':' && bracketDepth === 0) {
+      lastTopLevelColon = i
+    }
+  }
+
+  const prefix =
+    lastTopLevelColon >= 0 ? token.slice(0, lastTopLevelColon + 1) : ''
+  const remainder =
+    lastTopLevelColon >= 0 ? token.slice(lastTopLevelColon + 1) : token
+  const important = remainder.startsWith('!') ? '!' : ''
+  const baseToken = important ? remainder.slice(1) : remainder
+
+  return { prefix, important, baseToken }
+}
+
+function findBannedClassesInString(classString) {
+  const matches = []
+  const tokenRegex = /\S+/g
+  let match
+
+  while ((match = tokenRegex.exec(classString)) !== null) {
+    const found = match[0]
+    const { prefix, important, baseToken } = parseTailwindToken(found)
+    const targetToken = BANNED_TOKEN_REPLACEMENTS[baseToken]
+    if (targetToken) {
+      matches.push({
+        found,
+        replacement: `${prefix}${important}${targetToken}`,
+        baseToken,
+        targetToken,
+        offset: match.index,
+      })
+    }
+  }
+
+  return matches
+}
+
+function getCalleeName(expression) {
+  if (ts.isIdentifier(expression)) {
+    return expression.text
+  }
+  if (ts.isPropertyAccessExpression(expression)) {
+    return expression.name.text
+  }
+  return null
+}
+
+function lintTsxSource(sourceText, filePath = '<input>.tsx') {
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX
+  )
+
+  const violations = []
+  const seenKeys = new Set()
+
+  function reportFromLiteral(node, text, contentOffset) {
+    const matches = findBannedClassesInString(text)
+    if (matches.length === 0) return
+
+    const baseStart = node.getStart(sourceFile) + contentOffset
+    for (const match of matches) {
+      const pos = baseStart + match.offset
+      const { line, character } = sourceFile.getLineAndCharacterOfPosition(pos)
+      const lineNum = line + 1
+      const colNum = character + 1
+      const dedupeKey = `${lineNum}:${colNum}:${match.found}`
+      if (seenKeys.has(dedupeKey)) continue
+      seenKeys.add(dedupeKey)
+
+      violations.push({
+        filePath,
+        line: lineNum,
+        column: colNum,
+        found: match.found,
+        replacement: match.replacement,
+        message: `Raw Tailwind token duplicate "${match.found}" is disallowed; use "${match.replacement}" instead.`,
+      })
+    }
+  }
+
+  function scanClassExpression(node, { scanObjectKeys = false } = {}) {
+    if (!node) return
+
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      // +1 skips the opening quote or backtick
+      reportFromLiteral(node, node.text, 1)
+      return
+    }
+
+    if (ts.isTemplateExpression(node)) {
+      // TemplateHead starts with `
+      reportFromLiteral(node.head, node.head.text, 1)
+      for (const span of node.templateSpans) {
+        scanClassExpression(span.expression, { scanObjectKeys })
+        // TemplateMiddle and TemplateTail start with }
+        reportFromLiteral(span.literal, span.literal.text, 1)
+      }
+      return
+    }
+
+    if (ts.isJsxExpression(node)) {
+      if (node.expression) {
+        scanClassExpression(node.expression, { scanObjectKeys })
+      }
+      return
+    }
+
+    if (ts.isParenthesizedExpression(node)) {
+      scanClassExpression(node.expression, { scanObjectKeys })
+      return
+    }
+
+    if (ts.isConditionalExpression(node)) {
+      scanClassExpression(node.whenTrue, { scanObjectKeys })
+      scanClassExpression(node.whenFalse, { scanObjectKeys })
+      return
+    }
+
+    if (ts.isBinaryExpression(node)) {
+      scanClassExpression(node.left, { scanObjectKeys })
+      scanClassExpression(node.right, { scanObjectKeys })
+      return
+    }
+
+    if (ts.isArrayLiteralExpression(node)) {
+      for (const element of node.elements) {
+        scanClassExpression(element, { scanObjectKeys })
+      }
+      return
+    }
+
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const prop of node.properties) {
+        if (ts.isPropertyAssignment(prop)) {
+          if (
+            scanObjectKeys &&
+            (ts.isStringLiteral(prop.name) ||
+              ts.isNoSubstitutionTemplateLiteral(prop.name))
+          ) {
+            reportFromLiteral(prop.name, prop.name.text, 1)
+          }
+          scanClassExpression(prop.initializer, { scanObjectKeys })
+        } else if (ts.isSpreadAssignment(prop)) {
+          scanClassExpression(prop.expression, { scanObjectKeys })
+        }
+      }
+      return
+    }
+
+    if (ts.isCallExpression(node)) {
+      const callee = getCalleeName(node.expression)
+      const isHelper = callee !== null && CLASS_HELPER_NAMES.has(callee)
+      for (const arg of node.arguments) {
+        scanClassExpression(arg, {
+          scanObjectKeys: scanObjectKeys || isHelper,
+        })
+      }
+      return
+    }
+
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
+      scanClassExpression(node.expression, { scanObjectKeys })
+    }
+  }
+
+  function visit(node) {
+    if (ts.isJsxAttribute(node)) {
+      const attrName = ts.isIdentifier(node.name) ? node.name.text : ''
+      if (CLASS_ATTR_PATTERN.test(attrName) && node.initializer) {
+        scanClassExpression(node.initializer)
+      }
+    } else if (ts.isCallExpression(node)) {
+      const callee = getCalleeName(node.expression)
+      if (callee !== null && CLASS_HELPER_NAMES.has(callee)) {
+        for (const arg of node.arguments) {
+          scanClassExpression(arg, { scanObjectKeys: true })
+        }
+      }
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      CLASS_VAR_PATTERN.test(node.name.text) &&
+      node.initializer
+    ) {
+      scanClassExpression(node.initializer)
+    }
+
+    ts.forEachChild(node, visit)
+  }
+
+  visit(sourceFile)
+  return violations
+}
+
+function collectTsxFiles(targetPath) {
+  const results = []
+  if (!fs.existsSync(targetPath)) {
+    return results
+  }
+
+  const stat = fs.statSync(targetPath)
+  if (stat.isFile()) {
+    if (targetPath.endsWith('.tsx')) {
+      results.push(targetPath)
+    }
+    return results
+  }
+
+  if (stat.isDirectory()) {
+    const entries = fs.readdirSync(targetPath, { withFileTypes: true })
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      const fullPath = path.join(targetPath, entry.name)
+      if (entry.isDirectory()) {
+        results.push(...collectTsxFiles(fullPath))
+      } else if (entry.isFile() && entry.name.endsWith('.tsx')) {
+        results.push(fullPath)
+      }
+    }
+  }
+
+  return results
+}
+
+function collectDefaultTsxFiles(frontendDir = path.resolve(__dirname, '..')) {
+  return [
+    ...collectTsxFiles(path.join(frontendDir, 'pages')),
+    ...collectTsxFiles(path.join(frontendDir, 'components')),
+  ]
+}
+
+function lintTsxFiles(filePaths, baseDir = path.resolve(__dirname, '..')) {
+  const allViolations = []
+  for (const filePath of filePaths) {
+    const absPath = path.resolve(filePath)
+    const displayPath = path.relative(baseDir, absPath) || absPath
+    const sourceText = fs.readFileSync(absPath, 'utf8')
+    allViolations.push(...lintTsxSource(sourceText, displayPath))
+  }
+  return allViolations
+}
+
+function formatViolation(violation) {
+  return `${violation.filePath}:${violation.line}:${violation.column}  Error: ${violation.message}`
+}
+
+function main(argv = process.argv.slice(2)) {
+  const frontendDir = path.resolve(__dirname, '..')
+  const files =
+    argv.length > 0
+      ? argv.flatMap((arg) => collectTsxFiles(path.resolve(process.cwd(), arg)))
+      : collectDefaultTsxFiles(frontendDir)
+
+  const violations = lintTsxFiles(files, frontendDir)
+  if (violations.length > 0) {
+    for (const violation of violations) {
+      console.error(formatViolation(violation))
+    }
+    console.error(
+      `\nFound ${violations.length} raw Tailwind token duplicate violation${violations.length === 1 ? '' : 's'} across ${files.length} TSX file${files.length === 1 ? '' : 's'}.`
+    )
+    return 1
+  }
+
+  console.log(
+    `TSX token lint passed: 0 exact token duplicates found across ${files.length} TSX files.`
+  )
+  return 0
+}
+
+if (require.main === module) {
+  process.exit(main())
+}
+
+module.exports = {
+  BANNED_TOKEN_REPLACEMENTS,
+  parseTailwindToken,
+  findBannedClassesInString,
+  lintTsxSource,
+  lintTsxFiles,
+  collectTsxFiles,
+  collectDefaultTsxFiles,
+  formatViolation,
+  main,
+}

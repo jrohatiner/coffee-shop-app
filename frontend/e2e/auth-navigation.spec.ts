@@ -91,7 +91,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/orders') {
+      if (apiPath === '/orders' || apiPath === '/orders/') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -106,7 +106,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/inventory') {
+      if (apiPath === '/inventory' || apiPath === '/inventory/') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -133,7 +133,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/users') {
+      if (apiPath === '/users' || apiPath === '/users/') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -493,7 +493,6 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
-
         await route.fulfill({
           status: 404,
           contentType: 'application/json',

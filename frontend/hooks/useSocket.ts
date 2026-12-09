@@ -9,8 +9,7 @@ import React, {
   useState,
 } from 'react'
 import { io, Socket } from 'socket.io-client'
-import { useAuthToken } from './useAuth'
-import { clearAuthToken, useAuthUser } from './useAuth'
+import { clearAuthToken, useAuthToken, useAuthUser } from './useAuth'
 
 export type SocketView = 'orders' | 'inventory'
 export type SocketCleanup = void | (() => void)

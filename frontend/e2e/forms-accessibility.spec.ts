@@ -70,7 +70,7 @@ async function assertEveryControlHasUniqueIdAndAccessibleName(page: Page) {
 const API_PREFIXES = ['/auth', '/orders', '/inventory', '/users']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     const stripped = pathname.slice(4).replace(/\/+$/, '')
     return stripped || '/'
