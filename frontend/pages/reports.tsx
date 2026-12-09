@@ -279,19 +279,16 @@ export default function Reports() {
                         : 'hidden'
                     }
                   >
-                    {visibleItems.map((r) => (
-                      <li key={r.id} className="border rounded p-3 break-words">
-                        <strong>{r.report_type.toUpperCase()}</strong> — $
-                        {r.total_sales?.toFixed?.(2) ?? 0}
-                      </li>
-                    ))}
                     {visibleItems.map((r) => {
                       const formattedPeriodDate = formatReportDate(
                         r.created_at,
                         r.report_type
                       )
                       return (
-                        <li key={r.id} className="border rounded p-3">
+                        <li
+                          key={r.id}
+                          className="border rounded p-3 break-words"
+                        >
                           <strong>{r.report_type.toUpperCase()}</strong>
                           {formattedPeriodDate
                             ? ` — ${formattedPeriodDate}`

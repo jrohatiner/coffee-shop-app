@@ -91,8 +91,7 @@ export const CreateUserForm = memo(function CreateUserForm({
 
     setErrors({})
     try {
-      await api.post('/users/', form)
-      const res = await api.post('/users', form)
+      const res = await api.post('/users/', form)
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
       setForm({ username: '', password: '', is_manager: false })
@@ -156,7 +155,7 @@ export const CreateUserForm = memo(function CreateUserForm({
       />
       <label
         htmlFor={managerCheckboxId}
-        className="flex items-center gap-2 text-sm font-medium text-gray-800"
+        className="flex items-center gap-2 text-sm font-medium text-ink-secondary"
       >
         <input
           id={managerCheckboxId}
@@ -172,7 +171,7 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
-      <Button className="self-start" variant="primary" onClick={create}>
+      <Button variant="primary" className="self-start" onClick={create}>
         Create User
       </Button>
     </div>
@@ -385,10 +384,9 @@ export default function Users() {
         const detail = getApiErrorDetail(err, fallback).trim() || fallback
         usersRef.current = []
         setUsers([])
-        setLoadError(detail)
         viewStateRef.current = { page, pageSize, hasMore: false }
         setHasMore(false)
-        setLoadError(detail.trim() || fallback)
+        setLoadError(detail)
         setIsLoading(false)
         if (paginationHandoffRef.current) {
           paginationHandoffRef.current.commit()
@@ -534,7 +532,6 @@ export default function Users() {
       try {
         await api.delete(`/users/${id}`)
         toast({ title: 'User deleted' })
-        await load()
         setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
         if (remaining.length === 0 && viewStateRef.current.page > 1) {
@@ -575,7 +572,7 @@ export default function Users() {
         })
       }
     },
-    [handleUnauthorized, load, prepareFocusHandoff]
+    [handleUnauthorized, prepareFocusHandoff]
   )
 
   const handleConfirmDeleteUser = useCallback(async () => {

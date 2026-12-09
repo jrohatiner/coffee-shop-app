@@ -53,7 +53,7 @@ export const ConfirmDialog = ({
     >
       <div className="space-y-4 max-w-md">
         <div className="space-y-2">
-          <h2 id={titleId} className="text-lg font-semibold text-gray-900">
+          <h2 id={titleId} className="text-lg font-semibold text-ink-primary">
             {title}
           </h2>
           <p id={descriptionId} className="text-sm text-gray-700">
