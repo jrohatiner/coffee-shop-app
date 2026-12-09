@@ -1,17 +1,7 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
-import api from '../lib/api'
-import Input from '../components/ui/Input'
-import Select from '../components/ui/Select'
-import { clearToasts } from '../components/ui/use-toast'
 import type { OrderOut, ProductOut, UserOut } from '../types/api'
-
-const requireModule = createRequire(__filename)
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
 
 let pushedRoutes: string[] = []
 const fakeRouter = {
@@ -22,58 +12,33 @@ const fakeRouter = {
   },
 }
 
-routerModule.useRouter = () => fakeRouter
-socketIoModule.io = () => ({
+const mockUseRouter = jest.fn(() => fakeRouter)
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn(() => ({
   on: () => {},
   disconnect: () => {},
-})
+}))
+jest.mock('socket.io-client', () => ({
+  io: () => mockIo(),
+}))
 
+import api from '../lib/api'
+import Input from '../components/ui/Input'
+import Select from '../components/ui/Select'
+import { clearToasts } from '../components/ui/use-toast'
 import Login from '../pages/login'
 import Inventory, { ProductRow } from '../pages/inventory'
 import Orders, { ProductOrderRow, ProductPickerRow } from '../pages/orders'
 import Users from '../pages/users'
-
-function makeValidJwt(is_manager = true, user_id = 1): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: 'manager@coffee.test',
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-function getText(node: ReactTestInstance): string {
-  return node.children
-    .map((child) => (typeof child === 'string' ? child : getText(child)))
-    .join('')
-}
-
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
-}
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  getText,
+} from './test-helpers'
 
 function assertUniqueControlIdsAndLabels(root: ReactTestInstance) {
   const controls = [
@@ -208,7 +173,7 @@ describe('Reconciled page forms accessibility and error handling', () => {
     clearToasts()
     pushedRoutes = []
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt())
     testGlobal.localStorage = storage
   })
 
@@ -338,7 +303,7 @@ describe('Reconciled page forms accessibility and error handling', () => {
   it('reconciles /orders with ProductOrderRow unique IDs, Select controls, and FormErrorBanner', async () => {
     assert.equal(ProductOrderRow, ProductPickerRow)
     api.get = (async (url: string) => {
-      if (url === '/inventory') {
+      if (url === '/inventory/') {
         return {
           data: [
             { id: 1, name: 'Espresso', price: 3.0, stock: 10 },

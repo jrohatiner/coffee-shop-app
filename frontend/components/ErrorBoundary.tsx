@@ -58,7 +58,7 @@ export class ErrorBoundary extends React.Component<
       return (
         <div
           role="alert"
-          className="max-w-xl rounded border border-red-700 bg-red-50 p-6 text-red-900 space-y-4"
+          className="max-w-xl rounded border border-red-700 bg-red-50 p-6 text-red-900 flex flex-col gap-4"
         >
           <h1 className="text-xl font-bold">Something went wrong</h1>
           <p className="text-sm">

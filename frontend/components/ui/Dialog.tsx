@@ -4,6 +4,8 @@ export type DialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   children: React.ReactNode
+  closeOnEscape?: boolean
+  closeOnBackdropClick?: boolean
   'aria-labelledby'?: string
   'aria-label'?: string
   'aria-describedby'?: string
@@ -13,6 +15,8 @@ export const Dialog = ({
   open,
   onOpenChange,
   children,
+  closeOnEscape = true,
+  closeOnBackdropClick = true,
   'aria-labelledby': ariaLabelledBy,
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
@@ -29,12 +33,12 @@ export const Dialog = ({
     const previousActiveElement = document.activeElement
     pendingCloseFromCancelRef.current = false
 
-    if (!dialog.open) {
+    if (!dialog.open && typeof dialog.showModal === 'function') {
       dialog.showModal()
     }
 
     return () => {
-      if (dialog.open) {
+      if (dialog.open && typeof dialog.close === 'function') {
         isProgrammaticCloseRef.current = true
         dialog.close()
         isProgrammaticCloseRef.current = false
@@ -54,6 +58,9 @@ export const Dialog = ({
     event: React.SyntheticEvent<HTMLDialogElement, Event>
   ) => {
     event.preventDefault()
+    if (!closeOnEscape) {
+      return
+    }
     if (!event.defaultPrevented) {
       pendingCloseFromCancelRef.current = true
     }
@@ -72,7 +79,7 @@ export const Dialog = ({
   }
 
   const handleClick = (event: React.MouseEvent<HTMLDialogElement>) => {
-    if (event.target === event.currentTarget) {
+    if (closeOnBackdropClick && event.target === event.currentTarget) {
       onOpenChange(false)
     }
   }
@@ -84,12 +91,12 @@ export const Dialog = ({
       aria-labelledby={ariaLabelledBy}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
-      className="p-0 rounded shadow bg-transparent backdrop:bg-black/30"
+      className="p-0 rounded shadow bg-transparent backdrop:bg-black/30 w-[calc(100vw-2rem)] max-w-md"
       onCancel={handleCancel}
       onClose={handleClose}
       onClick={handleClick}
     >
-      <div className="bg-white rounded shadow p-4 min-w-[320px]">
+      <div className="bg-surface-card rounded shadow p-4 w-[min(24rem,calc(100vw-2rem))] max-w-full">
         {children}
       </div>
     </dialog>

@@ -2,6 +2,16 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --color-surface-page: #f9fafb;
+  --color-surface-card: #fff;
+  --color-surface-hover: #f3f4f6;
+  --color-ink-primary: #111827;
+  --color-ink-secondary: #1f2937;
+  --color-border-control: #6b7280;
+}
+
 body {
-  @apply bg-gray-50 text-gray-900;
+  background-color: var(--color-surface-page);
+  color: var(--color-ink-primary);
 }

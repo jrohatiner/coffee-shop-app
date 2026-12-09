@@ -122,11 +122,11 @@ export default function OrderDetailModal({
       onOpenChange={onClose}
       aria-labelledby={titleId}
     >
-      <div className="space-y-3">
-        <h2 id={titleId} className="text-lg font-semibold">
+      <div className="flex flex-col items-start gap-2 min-w-0 break-words">
+        <h2 id={titleId} className="text-lg font-semibold break-words">
           Order #{order.id}
         </h2>
-        <div>Status: {displayStatus}</div>
+        <div className="break-words">Status: {displayStatus}</div>
         <div>Items:</div>
         {isLoading && (
           <div role="status" className="text-sm text-gray-600">
@@ -134,13 +134,13 @@ export default function OrderDetailModal({
           </div>
         )}
         {!isLoading && state.error && (
-          <div role="alert" className="text-sm text-red-600">
+          <div role="alert" className="text-sm text-red-600 break-words">
             {state.error}
           </div>
         )}
         {!isLoading && !state.error && (
           <>
-            <ul className="space-y-1">
+            <ul className="flex flex-col gap-1 w-full">
               {items.map((it) => {
                 const unitPrice = it.product?.price
                 const lineSubtotal =
@@ -151,9 +151,9 @@ export default function OrderDetailModal({
                 return (
                   <li
                     key={it.id}
-                    className="flex items-center justify-between gap-4 text-sm"
+                    className="flex flex-wrap items-center justify-between gap-4 text-sm"
                   >
-                    <span>
+                    <span className="min-w-0 break-words">
                       {it.product?.name ?? 'Item'}
                       {' × '}
                       {it.quantity}{' '}
@@ -171,13 +171,13 @@ export default function OrderDetailModal({
                 <li className="text-sm text-gray-600">No items</li>
               )}
             </ul>
-            <div className="flex items-center justify-between border-t pt-2 font-semibold">
+            <div className="flex items-center justify-between w-full border-t pt-2 font-semibold">
               <span>Total</span>
               <span>{formatCurrency(displayTotal)}</span>
             </div>
           </>
         )}
-        <div className="flex flex-wrap items-center gap-2 pt-2">
+        <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button type="button" onClick={onClose}>
             Close
           </Button>
@@ -207,6 +207,7 @@ export default function OrderDetailModal({
             onCancel && (
               <Button
                 type="button"
+                variant="destructive"
                 contextLabel={contextLabel}
                 disabled={isMutating}
                 className="disabled:opacity-50"

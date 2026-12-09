@@ -1,66 +1,139 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
-from app import auth, models, schemas
+from app import auth, database, models, schemas
 from app.auth import get_password_hash
 from app.database import get_db
 
 router = APIRouter()
 
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
+_DEFAULT_GET_PASSWORD_HASH = get_password_hash
+
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
+AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context)]
+
+
+def _ensure_username_available(
+    request: Request,
+    auth_ctx: auth.AsyncAuthContext,
+    username: str,
+) -> None:
+    with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        if not current_user.is_manager:
+            raise HTTPException(403, "Only managers can create users")
+        if db.scalars(
+            select(models.User).where(models.User.username == username)
+        ).first():
+            raise HTTPException(400, "Username already exists")
+
+
+def _insert_created_user(
+    request: Request,
+    username: str,
+    hashed_password: str,
+    is_manager: bool,
+) -> schemas.UserOut:
+    u = models.User(
+        username=username,
+        hashed_password=hashed_password,
+        is_manager=is_manager,
+    )
+    with database.session_scope(request) as db:
+        try:
+            db.add(u)
+            db.flush()
+            user_out = schemas.UserOut.model_validate(u)
+            db.commit()
+        except IntegrityError as err:
+            db.rollback()
+            raise HTTPException(400, "Username already exists") from err
+    return user_out
 
 
 @router.post("/", response_model=schemas.UserOut)
 @router.post("", response_model=schemas.UserOut, include_in_schema=False)
-def create_user(
+async def create_user(
     user: schemas.UserCreate,
-    db: DbSession,
-    current_user: CurrentUser,
-) -> models.User:
-    try:
-        if not current_user.is_manager:
-            raise HTTPException(403, "Only managers can create users")
-        if db.scalars(
-            select(models.User).where(models.User.username == user.username)
-        ).first():
-            raise HTTPException(400, "Username already exists")
-    finally:
-        db.close()
-
-    hashed_password = get_password_hash(user.password)
-
-    u = models.User(
-        username=user.username,
-        hashed_password=hashed_password,
-        is_manager=bool(user.is_manager),
+    request: Request,
+    auth_ctx: AsyncAuth,
+) -> schemas.UserOut:
+    await run_in_threadpool(
+        _ensure_username_available,
+        request,
+        auth_ctx,
+        user.username,
     )
-    try:
-        db.add(u)
-        db.commit()
-        db.refresh(u)
-        db.expunge(u)
-    except IntegrityError as err:
-        db.rollback()
-        raise HTTPException(400, "Username already exists") from err
-    finally:
-        db.close()
-    return u
+
+    custom_hash_fn = (
+        get_password_hash
+        if get_password_hash is not _DEFAULT_GET_PASSWORD_HASH
+        else None
+    )
+    hashed_password = await auth.get_password_hash_async(
+        user.password,
+        hash_fn=custom_hash_fn,
+    )
+
+    return await run_in_threadpool(
+        _insert_created_user,
+        request,
+        user.username,
+        hashed_password,
+        bool(user.is_manager),
+    )
 
 
 @router.get("/", response_model=list[schemas.UserOut])
 @router.get("", response_model=list[schemas.UserOut], include_in_schema=False)
 def list_users(
+    response: Response,
     db: DbSession,
     current_user: CurrentUser,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=MAX_PAGE_SIZE,
+            description=f"Maximum number of users to return (1..{MAX_PAGE_SIZE})",
+        ),
+    ] = DEFAULT_PAGE_SIZE,
+    offset: Annotated[
+        int,
+        Query(
+            ge=0,
+            description="Number of users to skip (must be >= 0)",
+        ),
+    ] = 0,
 ) -> list[models.User]:
     if not current_user.is_manager:
         raise HTTPException(403, "Only managers can view users")
-    return list(db.scalars(select(models.User)).all())
+    rows = list(
+        db.scalars(
+            select(models.User)
+            .options(
+                load_only(
+                    models.User.id,
+                    models.User.username,
+                    models.User.is_manager,
+                )
+            )
+            .order_by(models.User.id.asc())
+            .offset(offset)
+            .limit(limit + 1)
+        ).all()
+    )
+    has_more = len(rows) > limit
+    response.headers["X-Has-More"] = "true" if has_more else "false"
+    return rows[:limit]
 
 
 @router.delete("/{user_id}")
@@ -76,6 +149,30 @@ def delete_user(
     if not u:
         raise HTTPException(404, "User not found")
 
-    db.delete(u)
-    db.commit()
+    if u.id == current_user.id:
+        raise HTTPException(400, "Cannot delete your own account")
+
+    if u.is_manager:
+        other_manager = db.scalars(
+            select(models.User.id)
+            .where(models.User.is_manager.is_(True), models.User.id != u.id)
+            .limit(1)
+        ).first()
+        if other_manager is None:
+            raise HTTPException(400, "Cannot delete the last remaining manager account")
+
+    has_orders = db.scalars(
+        select(models.Order.id).where(models.Order.user_id == user_id).limit(1)
+    ).first()
+    if has_orders is not None:
+        raise HTTPException(400, "Cannot delete a user who owns existing orders")
+
+    try:
+        db.delete(u)
+        db.commit()
+    except IntegrityError as err:
+        db.rollback()
+        raise HTTPException(
+            400, "Cannot delete a user who owns existing orders"
+        ) from err
     return {"detail": "User deleted"}

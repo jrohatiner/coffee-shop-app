@@ -3,7 +3,8 @@ import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
-import Button from '../components/ui/Button'
+import PaginationControls from '../components/ui/PaginationControls'
+import { formatReportDate } from '../lib/dateFormat'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/Tabs'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { getApiErrorDetail, type SalesReportOut } from '../types/api'
@@ -65,28 +66,15 @@ export const ReportsPagination = memo(function ReportsPagination({
   onNextPage: () => void
 }) {
   return (
-    <div className="flex items-center justify-between pt-2">
-      <div className="text-sm text-gray-700">
-        Page {page} · Showing {reportsCount}{' '}
-        {reportsCount === 1 ? 'report' : 'reports'}
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          disabled={page <= 1}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onPrevPage}
-        >
-          Previous
-        </Button>
-        <Button
-          disabled={!hasMore}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onNextPage}
-        >
-          Next
-        </Button>
-      </div>
-    </div>
+    <PaginationControls
+      page={page}
+      itemCount={reportsCount}
+      singularLabel="report"
+      pluralLabel="reports"
+      hasMore={hasMore}
+      onPrevPage={onPrevPage}
+      onNextPage={onNextPage}
+    />
   )
 })
 
@@ -238,7 +226,7 @@ export default function Reports() {
   if (!user || isNonManager) return null
 
   return (
-    <div className="p-6">
+    <div>
       <h1 className="text-2xl font-bold mb-4">Sales Reports</h1>
       <Tabs value={tab} onValueChange={handleTabChange}>
         <TabsList>
@@ -286,15 +274,29 @@ export default function Reports() {
                     )}
                   <ul
                     className={
-                      visibleItems.length > 0 ? 'mt-4 space-y-2' : 'hidden'
+                      visibleItems.length > 0
+                        ? 'mt-4 flex flex-col gap-2'
+                        : 'hidden'
                     }
                   >
-                    {visibleItems.map((r) => (
-                      <li key={r.id} className="border rounded p-3">
-                        <strong>{r.report_type.toUpperCase()}</strong> — $
-                        {r.total_sales?.toFixed?.(2) ?? 0}
-                      </li>
-                    ))}
+                    {visibleItems.map((r) => {
+                      const formattedPeriodDate = formatReportDate(
+                        r.created_at,
+                        r.report_type
+                      )
+                      return (
+                        <li
+                          key={r.id}
+                          className="border rounded p-3 break-words"
+                        >
+                          <strong>{r.report_type.toUpperCase()}</strong>
+                          {formattedPeriodDate
+                            ? ` — ${formattedPeriodDate}`
+                            : ''}{' '}
+                          — ${r.total_sales?.toFixed?.(2) ?? 0}
+                        </li>
+                      )
+                    })}
                   </ul>
                   <ReportsPagination
                     page={periodState.page}

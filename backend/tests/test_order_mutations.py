@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool, StaticPool
 
@@ -23,9 +24,14 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-os.environ.setdefault(
-    "DATABASE_URL", "postgresql+psycopg2://user:pass@localhost:5432/test_db"
+from tests.conftest import (  # noqa: E402
+    build_test_engine,
+    get_configured_database_url,
+    reset_test_database,
 )
+
+if get_configured_database_url() is None:
+    os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 
 from app import auth, database, models  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
@@ -131,9 +137,8 @@ class QueryTracker:
 
 @pytest.fixture()
 def test_env(monkeypatch):
-    engine = create_engine(
+    engine = build_test_engine(
         "sqlite://",
-        connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
     TestingSessionLocal = sessionmaker(
@@ -142,7 +147,7 @@ def test_env(monkeypatch):
         expire_on_commit=True,
         bind=engine,
     )
-    Base.metadata.create_all(bind=engine)
+    reset_test_database(engine)
 
     tracker = QueryTracker()
 
@@ -167,90 +172,104 @@ def test_env(monkeypatch):
     def _on_commit(session):
         tracker.commits += 1
 
-    # Seed user and 15 distinct products
-    seed_db = TestingSessionLocal()
-    user = models.User(
-        id=1, username="barista", hashed_password="hashed", is_manager=False
-    )
-    products = [
-        models.Product(name=f"Coffee #{i}", price=3.50 + i * 0.25, stock=20)
-        for i in range(1, 16)
-    ]
-    seed_db.add(user)
-    seed_db.add_all(products)
-    seed_db.commit()
-    user_id = user.id
-    product_ids = [p.id for p in products]
-    seed_db.close()
-
-    emit_events: list[tuple[str, tuple[Any, ...], dict[str, int]]] = []
-
-    async def _fake_emit(event_name: str, *args, **kwargs):
-        # Verify emit occurs only after transaction changes are committed
-        check_db = TestingSessionLocal()
+    try:
+        # Seed user and 15 distinct products
+        seed_db = TestingSessionLocal()
         try:
-            emit_events.append(
-                (
-                    event_name,
-                    args,
-                    {
-                        "commits_so_far": tracker.commits,
-                        "order_count": check_db.query(models.Order).count(),
-                    },
-                )
+            user = models.User(
+                username="barista", hashed_password="hashed", is_manager=False
             )
+            products = [
+                models.Product(name=f"Coffee #{i}", price=3.50 + i * 0.25, stock=20)
+                for i in range(1, 16)
+            ]
+            seed_db.add(user)
+            seed_db.add_all(products)
+            seed_db.commit()
+            user_id = user.id
+            product_ids = [p.id for p in products]
         finally:
-            check_db.close()
+            seed_db.close()
 
-    emit_mock = AsyncMock(side_effect=_fake_emit)
-    monkeypatch.setattr(orders_router.sio, "emit", emit_mock)
+        emit_events: list[tuple[str, tuple[Any, ...], dict[str, int]]] = []
 
-    app = FastAPI()
-    app.include_router(orders_router.router, prefix="/orders")
+        async def _fake_emit(event_name: str, *args, **kwargs):
+            # Verify emit occurs only after transaction changes are committed
+            check_db = TestingSessionLocal()
+            try:
+                emit_events.append(
+                    (
+                        event_name,
+                        args,
+                        {
+                            "commits_so_far": tracker.commits,
+                            "order_count": check_db.query(models.Order).count(),
+                        },
+                    )
+                )
+            finally:
+                check_db.close()
 
-    def _override_get_db():
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
+        emit_mock = AsyncMock(side_effect=_fake_emit)
+        monkeypatch.setattr(orders_router.sio, "emit", emit_mock)
 
-    def _override_current_user():
-        return models.User(id=user_id, username="barista", is_manager=False)
+        app = FastAPI()
+        app.include_router(orders_router.router, prefix="/orders")
 
-    app.dependency_overrides[get_db] = _override_get_db
-    app.dependency_overrides[auth.get_current_user] = _override_current_user
+        def _override_get_db():
+            db = TestingSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
 
-    client = TestClient(app)
-    tracker.reset()
+        def _override_current_user():
+            return models.User(id=user_id, username="barista", is_manager=False)
 
-    yield {
-        "app": app,
-        "client": client,
-        "SessionLocal": TestingSessionLocal,
-        "tracker": tracker,
-        "product_ids": product_ids,
-        "emit_mock": emit_mock,
-        "emit_events": emit_events,
-    }
+        app.dependency_overrides[get_db] = _override_get_db
+        app.dependency_overrides[auth.get_current_user] = _override_current_user
 
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+        client = TestClient(app)
+        tracker.reset()
+
+        yield {
+            "app": app,
+            "client": client,
+            "SessionLocal": TestingSessionLocal,
+            "tracker": tracker,
+            "product_ids": product_ids,
+            "emit_mock": emit_mock,
+            "emit_events": emit_events,
+        }
+    finally:
+        if engine.dialect.name != "postgresql":
+            Base.metadata.drop_all(bind=engine)
+        engine.dispose()
 
 
 def _resolve_reachable_postgres_url() -> str | None:
-    candidate = os.getenv(
-        "TEST_POSTGRES_URL",
-        "postgresql://postgres:postgres@127.0.0.1:5432/coffee_test",
+    configured_url = get_configured_database_url()
+    candidate = (
+        os.getenv("TEST_POSTGRES_URL")
+        or (
+            configured_url
+            if configured_url
+            and configured_url.startswith(("postgres://", "postgresql"))
+            else None
+        )
+        or "postgresql://postgres:postgres@127.0.0.1:5432/coffee_test"
     )
     normalized = database._normalize_database_url(candidate)
     if not normalized.startswith("postgresql+psycopg2://"):
         return None
+    parsed = make_url(normalized)
+    host = parsed.host or "127.0.0.1"
+    port = parsed.port or 5432
     try:
-        with socket.create_connection(("127.0.0.1", 5432), timeout=0.25):
+        with socket.create_connection((host, port), timeout=0.25):
             pass
     except OSError:
-        if "TEST_POSTGRES_URL" not in os.environ:
+        if "TEST_POSTGRES_URL" not in os.environ and configured_url is None:
             return None
     probe_engine = create_engine(
         normalized,
@@ -1122,37 +1141,38 @@ def test_large_cart_chunks_bulk_writes_at_500_rows(test_env):
 
 def test_concurrent_cancels_restock_once_and_handle_status_races(tmp_path, monkeypatch):
     db_file = tmp_path / "concurrent_cancel.db"
-    engine = create_engine(
+    engine = build_test_engine(
         f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False, "timeout": 30.0},
+        sqlite_connect_args={"timeout": 30.0},
         poolclass=QueuePool,
         pool_size=8,
         max_overflow=8,
     )
 
-    @event.listens_for(engine, "connect")
-    def _set_wal(dbapi_conn, _record):
-        cur = dbapi_conn.cursor()
-        cur.execute("PRAGMA journal_mode=WAL")
-        cur.execute("PRAGMA synchronous=NORMAL")
-        cur.close()
+    if engine.dialect.name == "sqlite":
 
-    Base.metadata.create_all(bind=engine)
+        @event.listens_for(engine, "connect")
+        def _set_wal(dbapi_conn, _record):
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.close()
+
+    reset_test_database(engine)
     ConcurrentSessionLocal = sessionmaker(
         autocommit=False, autoflush=False, expire_on_commit=True, bind=engine
     )
 
     seed_db = ConcurrentSessionLocal()
     try:
-        user = models.User(
-            id=1, username="barista", hashed_password="h", is_manager=False
-        )
+        user = models.User(username="barista", hashed_password="h", is_manager=False)
         products = [
             models.Product(name=f"Concurrent Coffee #{i}", price=4.0, stock=20)
             for i in range(1, 6)
         ]
         seed_db.add_all([user, *products])
         seed_db.commit()
+        user_id = user.id
         product_ids = [p.id for p in products]
     finally:
         seed_db.close()
@@ -1178,7 +1198,7 @@ def test_concurrent_cancels_restock_once_and_handle_status_races(tmp_path, monke
 
     local_app.dependency_overrides[get_db] = _override_db
     local_app.dependency_overrides[auth.get_current_user] = lambda: models.User(
-        id=1, username="barista", is_manager=False
+        id=user_id, username="barista", is_manager=False
     )
 
     try:

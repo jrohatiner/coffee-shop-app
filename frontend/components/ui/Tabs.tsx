@@ -141,7 +141,7 @@ export const TabsList = ({
     <div
       {...props}
       role="tablist"
-      className={twMerge('flex gap-2', className)}
+      className={twMerge('flex flex-wrap gap-2', className)}
       onKeyDown={handleKeyDown}
     >
       {children}
@@ -203,9 +203,9 @@ export const TabsTrigger = React.forwardRef<
         data-value={value}
         disabled={disabled}
         className={twMerge(
-          'px-2 py-1 border border-control rounded bg-white text-gray-900 hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 disabled:cursor-not-allowed',
+          'px-2 py-1 border border-control rounded bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 disabled:cursor-not-allowed',
           isSelected &&
-            'border-2 bg-gray-100 font-semibold forced-colors:border-[Highlight]',
+            'border-2 bg-surface-hover font-semibold forced-colors:border-[Highlight]',
           className
         )}
         onClick={handleClick}

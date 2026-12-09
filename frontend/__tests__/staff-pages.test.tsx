@@ -1,5 +1,6 @@
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import { formatReportDate } from '../lib/dateFormat'
 import type { InputProps } from '../components/ui/Input'
 import type { ButtonProps } from '../components/ui/Button'
 import type OrderDetailModalComponent from '../components/OrderDetailModal'
@@ -55,6 +56,7 @@ let currentAuthUser: {
 jest.mock('../hooks/useAuth', () => ({
   useAuth: () => currentAuthUser,
   useAuthUser: () => currentAuthUser,
+  clearAuthToken: jest.fn(),
 }))
 
 type Listener = (...args: unknown[]) => void
@@ -270,7 +272,8 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.post).toHaveBeenLastCalledWith('/inventory', {
+      expect(mockApi.get).toHaveBeenCalledWith('/inventory/')
+      expect(mockApi.post).toHaveBeenLastCalledWith('/inventory/', {
         name: 'Flat White',
         price: 4.75,
         stock: 30,
@@ -373,7 +376,7 @@ describe('Staff pages state isolation and row memoization', () => {
       )[0].findAllByType('input')
       expect(updatedFirstRowInputs[2].props.value).toBe('6')
 
-      // Deleting a row invokes DELETE /inventory/:id
+      // Deleting a row opens confirmation dialog and invokes DELETE /inventory/:id after confirm
       const secondRowDelete = findButtonByText(
         findAllMemo(renderer.root, ProductRow)[1],
         'Delete'
@@ -382,7 +385,12 @@ describe('Staff pages state isolation and row memoization', () => {
         data: initialProducts.filter((p) => p.id !== 2),
       })
       await act(async () => {
-        await secondRowDelete.props.onClick()
+        secondRowDelete.props.onClick()
+      })
+      expect(mockApi.delete).not.toHaveBeenCalled()
+      const confirmDeleteBtn = findButtonByText(renderer.root, 'Delete Product')
+      await act(async () => {
+        await confirmDeleteBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.delete).toHaveBeenCalledWith('/inventory/2')
@@ -499,7 +507,14 @@ describe('Staff pages state isolation and row memoization', () => {
         'Delete'
       )
       await act(async () => {
-        await row4Delete.props.onClick()
+        row4Delete.props.onClick()
+      })
+      const confirmRow4Delete = findButtonByText(
+        renderer.root,
+        'Delete Product'
+      )
+      await act(async () => {
+        await confirmRow4Delete.props.onClick()
         await flushPromises()
       })
 
@@ -550,6 +565,48 @@ describe('Staff pages state isolation and row memoization', () => {
         'Cappuccino',
         'Matcha Latte',
       ])
+
+      renderer.unmount()
+    })
+
+    test('standalone CreateProductForm fallback posts to canonical /inventory/', async () => {
+      const onCreated = jest.fn()
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 9, name: 'Cortado', price: 4.25, stock: 12 },
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <CreateProductForm onCreated={onCreated} />
+        )
+      })
+
+      const [nameInput, priceInput, stockInput] =
+        renderer.root.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Cortado' } })
+        priceInput.props.onChange({ target: { value: '4.25' } })
+        stockInput.props.onChange({ target: { value: '12' } })
+      })
+
+      const addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.post).toHaveBeenCalledWith('/inventory/', {
+        name: 'Cortado',
+        price: 4.25,
+        stock: 12,
+      })
+      expect(onCreated).toHaveBeenCalledWith({
+        id: 9,
+        name: 'Cortado',
+        price: 4.25,
+        stock: 12,
+      })
 
       renderer.unmount()
     })
@@ -612,7 +669,10 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.post).toHaveBeenLastCalledWith('/users', {
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(mockApi.post).toHaveBeenLastCalledWith('/users/', {
         username: 'dave',
         password: 'secret123',
         is_manager: true,
@@ -625,14 +685,257 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(afterSuccessUserInputs[1].props.value).toBe('')
       expect(afterSuccessUserInputs[2].props.checked).toBe(false)
 
-      // Delete user via memoized UserRow callback
+      // Delete user via memoized UserRow callback after confirming modal
       const userRows = findAllMemo(renderer.root, UserRow)
       const secondDeleteBtn = findButtonByText(userRows[1], 'Delete')
       await act(async () => {
-        await secondDeleteBtn.props.onClick()
+        secondDeleteBtn.props.onClick()
+      })
+      expect(mockApi.delete).not.toHaveBeenCalled()
+      const confirmUserDeleteBtn = findButtonByText(
+        renderer.root,
+        'Delete User'
+      )
+      await act(async () => {
+        await confirmUserDeleteBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.delete).toHaveBeenCalledWith('/users/2')
+
+      renderer.unmount()
+    })
+
+    test('reconciles POST and DELETE mutations locally with zero GET /users refetches and zero unchanged UserRow renders', async () => {
+      const seedRows = [
+        { id: 1, username: 'alice', is_manager: true },
+        { id: 2, username: 'bob', is_manager: false },
+        { id: 3, username: 'carol', is_manager: false },
+      ]
+      mockApi.get.mockResolvedValueOnce({
+        data: seedRows,
+        headers: { 'x-has-more': 'false' },
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Users />)
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(3)
+
+      // 1. Authoritative POST /users appends UserOut in place with zero GET /users refetches and zero sibling UserRow renders
+      const createUserForm = findAllMemo(renderer.root, CreateUserForm)[0]
+      const [usernameInput, passwordInput, managerCheckbox] =
+        createUserForm.findAllByType('input')
+      await act(async () => {
+        usernameInput.props.onChange({ target: { value: 'dave' } })
+        passwordInput.props.onChange({ target: { value: 'secret123' } })
+        managerCheckbox.props.onChange({ target: { checked: true } })
+      })
+
+      mockApi.get.mockClear()
+      resetAllSpies()
+
+      const createdUser = { id: 4, username: 'dave', is_manager: true }
+      mockApi.post.mockResolvedValueOnce({ data: createdUser })
+      const createBtn = findButtonByText(renderer.root, 'Create User')
+      await act(async () => {
+        await createBtn.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      const rowsAfterCreate = findAllMemo(renderer.root, UserRow)
+      expect(rowsAfterCreate).toHaveLength(4)
+      expect(rowsAfterCreate[0].props.user).toBe(seedRows[0])
+      expect(rowsAfterCreate[1].props.user).toBe(seedRows[1])
+      expect(rowsAfterCreate[2].props.user).toBe(seedRows[2])
+      expect(rowsAfterCreate[3].props.user).toEqual(createdUser)
+
+      // Only the newly appended UserRow ('user dave') rendered its Delete button; unchanged rows rendered 0 times
+      const createDeleteButtonRenders = buttonRenderSpy.mock.calls.filter(
+        ([props]) => props.children === 'Delete'
+      )
+      expect(createDeleteButtonRenders).toHaveLength(1)
+      expect(createDeleteButtonRenders[0][0].contextLabel).toBe('user dave')
+
+      // 2. DELETE /users/2 filters deleted ID locally with zero GET /users refetches and zero remaining UserRow renders
+      mockApi.get.mockClear()
+      resetAllSpies()
+      mockApi.delete.mockResolvedValueOnce({
+        data: { detail: 'User deleted' },
+      })
+
+      const bobDeleteBtn = findButtonByText(rowsAfterCreate[1], 'Delete')
+      await act(async () => {
+        bobDeleteBtn.props.onClick()
+      })
+      const confirmBobDeleteBtn = findButtonByText(renderer.root, 'Delete User')
+      await act(async () => {
+        await confirmBobDeleteBtn.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.delete).toHaveBeenCalledWith('/users/2')
+      expect(mockApi.get).not.toHaveBeenCalled()
+
+      const rowsAfterDelete = findAllMemo(renderer.root, UserRow)
+      expect(rowsAfterDelete.map((r) => r.props.user.id)).toEqual([1, 3, 4])
+      expect(rowsAfterDelete[0].props.user).toBe(seedRows[0])
+      expect(rowsAfterDelete[1].props.user).toBe(seedRows[2])
+
+      const deleteButtonRendersAfterDelete = buttonRenderSpy.mock.calls.filter(
+        ([props]) => props.children === 'Delete'
+      )
+      expect(deleteButtonRendersAfterDelete).toHaveLength(0)
+
+      renderer.unmount()
+    })
+
+    test('paginates with Previous/Next and x-has-more, sets hasMore when creating on a full page, and decrements page on deleting last row of later page', async () => {
+      const page1Users = Array.from({ length: 20 }, (_, idx) => ({
+        id: idx + 1,
+        username: `user_${idx + 1}`,
+        is_manager: idx === 0,
+      }))
+      const user21 = { id: 21, username: 'user_21', is_manager: false }
+      let serverHasMoreOnPage1 = false
+      let page2Users = [user21]
+
+      mockApi.get.mockImplementation(
+        (
+          url: string,
+          cfg?: { params?: { limit?: number; offset?: number } }
+        ) => {
+          if (url === '/users/') {
+            if (cfg?.params?.offset === 20) {
+              return Promise.resolve({
+                data: page2Users,
+                headers: { 'x-has-more': 'false' },
+              })
+            }
+            return Promise.resolve({
+              data: page1Users,
+              headers: { 'x-has-more': String(serverHasMoreOnPage1) },
+            })
+          }
+          return Promise.resolve({ data: [] })
+        }
+      )
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Users />)
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+        true
+      )
+      expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+
+      // Creating user_21 when page 1 is already full (20 rows) keeps page 1 rows intact, skips refetch, and flips hasMore to true
+      const createUserForm = findAllMemo(renderer.root, CreateUserForm)[0]
+      const [usernameInput, passwordInput] =
+        createUserForm.findAllByType('input')
+      await act(async () => {
+        usernameInput.props.onChange({ target: { value: 'user_21' } })
+        passwordInput.props.onChange({ target: { value: 'pass123' } })
+      })
+
+      mockApi.get.mockClear()
+      resetAllSpies()
+      serverHasMoreOnPage1 = true
+      mockApi.post.mockResolvedValueOnce({ data: user21 })
+
+      await act(async () => {
+        await findButtonByText(renderer.root, 'Create User').props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
+      expect(
+        buttonRenderSpy.mock.calls.filter(
+          ([props]) => props.children === 'Delete'
+        )
+      ).toHaveLength(0)
+      expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
+
+      // Navigate Next -> loads page 2 (offset: 20)
+      await act(async () => {
+        findButtonByText(renderer.root, 'Next').props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
+        params: { limit: 20, offset: 20 },
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
+      expect(findAllMemo(renderer.root, UserRow)[0].props.user.id).toBe(21)
+      expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+        false
+      )
+      expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+
+      // Navigate Previous -> loads page 1 (offset: 0), then Next back to page 2
+      await act(async () => {
+        findButtonByText(renderer.root, 'Previous').props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
+
+      await act(async () => {
+        findButtonByText(renderer.root, 'Next').props.onClick()
+        await flushPromises()
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
+
+      // Deleting the final row on page 2 decrements page to 1 and loads page 1
+      mockApi.get.mockClear()
+      page2Users = []
+      serverHasMoreOnPage1 = false
+      mockApi.delete.mockResolvedValueOnce({
+        data: { detail: 'User deleted' },
+      })
+
+      const lastPageDeleteBtn = findButtonByText(
+        findAllMemo(renderer.root, UserRow)[0],
+        'Delete'
+      )
+      await act(async () => {
+        lastPageDeleteBtn.props.onClick()
+      })
+      const confirmLastPageDeleteBtn = findButtonByText(
+        renderer.root,
+        'Delete User'
+      )
+      await act(async () => {
+        await confirmLastPageDeleteBtn.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.delete).toHaveBeenCalledWith('/users/21')
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      expect(mockApi.get).toHaveBeenCalledWith('/users/', {
+        params: { limit: 20, offset: 0 },
+      })
+      expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
+      expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+        true
+      )
+      expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
       renderer.unmount()
     })
@@ -667,14 +970,14 @@ describe('Staff pages state isolation and row memoization', () => {
 
     function setupOrdersApi() {
       mockApi.get.mockImplementation((url: string) => {
-        if (url === '/orders') return Promise.resolve({ data: sampleOrders })
+        if (url === '/orders/') return Promise.resolve({ data: sampleOrders })
         if (url.startsWith('/orders/')) {
           const id = Number(url.split('/').pop())
           return Promise.resolve({
             data: sampleOrders.find((o) => o.id === id) ?? sampleOrders[0],
           })
         }
-        if (url === '/inventory')
+        if (url === '/inventory/')
           return Promise.resolve({ data: sampleProducts })
         return Promise.resolve({ data: [] })
       })
@@ -739,7 +1042,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.post).toHaveBeenLastCalledWith('/orders', {
+      expect(mockApi.post).toHaveBeenLastCalledWith('/orders/', {
         status: 'pending',
         items: [{ product_id: 1, quantity: 4 }],
       })
@@ -802,13 +1105,18 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(buttonRenderSpy).toHaveBeenCalledTimes(0)
       expect(findAllMemo(renderer.root, OrderCreator)).toHaveLength(1)
 
-      // Cancel action on active order still works via memoized callback
+      // Cancel action on active order opens confirmation modal and executes after confirm
       const cancelButtons = renderer.root
         .findAllByType('button')
         .filter((b) => getVisibleButtonText(b) === 'Cancel')
       expect(cancelButtons).toHaveLength(2) // pending + in_progress (completed has no Cancel button)
       await act(async () => {
-        await cancelButtons[0].props.onClick()
+        cancelButtons[0].props.onClick()
+      })
+      expect(mockApi.post).not.toHaveBeenCalledWith('/orders/101/cancel')
+      const confirmCancelBtn = findButtonByText(renderer.root, 'Cancel Order')
+      await act(async () => {
+        await confirmCancelBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.post).toHaveBeenCalledWith('/orders/101/cancel')
@@ -818,13 +1126,13 @@ describe('Staff pages state isolation and row memoization', () => {
 
     test('preserves pagination/filtering params and local socket echo deduplication without re-rendering OrderCreator', async () => {
       mockApi.get.mockImplementation((url: string) => {
-        if (url === '/orders') {
+        if (url === '/orders/') {
           return Promise.resolve({
             data: sampleOrders,
             headers: { 'x-has-more': 'true' },
           })
         }
-        if (url === '/inventory')
+        if (url === '/inventory/')
           return Promise.resolve({ data: sampleProducts })
         return Promise.resolve({ data: [] })
       })
@@ -842,7 +1150,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/orders', {
+      expect(mockApi.get).toHaveBeenCalledWith('/orders/', {
         params: { limit: 20, offset: 0 },
       })
 
@@ -857,7 +1165,7 @@ describe('Staff pages state isolation and row memoization', () => {
         nextBtn.props.onClick()
         await flushPromises()
       })
-      expect(mockApi.get).toHaveBeenLastCalledWith('/orders', {
+      expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
         params: { limit: 20, offset: 20 },
       })
 
@@ -865,7 +1173,7 @@ describe('Staff pages state isolation and row memoization', () => {
         statusFilterSelect.props.onChange({ target: { value: 'pending' } })
         await flushPromises()
       })
-      expect(mockApi.get).toHaveBeenLastCalledWith('/orders', {
+      expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
         params: { limit: 20, offset: 0, status: 'pending' },
       })
 
@@ -960,7 +1268,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).not.toHaveBeenCalledWith('/inventory')
+      expect(mockApi.get).not.toHaveBeenCalledWith('/inventory/')
       expect(
         findAllMemo(renderer.root, ProductPickerRow)[0].props.product.stock
       ).toBe(8)
@@ -999,12 +1307,19 @@ describe('Staff pages state isolation and row memoization', () => {
         .findAllByType('button')
         .filter((b) => getVisibleButtonText(b) === 'Cancel')
       await act(async () => {
-        await cancelButtons[0].props.onClick()
+        cancelButtons[0].props.onClick()
+      })
+      const confirmCancelOrderBtn = findButtonByText(
+        renderer.root,
+        'Cancel Order'
+      )
+      await act(async () => {
+        await confirmCancelOrderBtn.props.onClick()
         await flushPromises()
       })
 
       expect(mockApi.post).toHaveBeenLastCalledWith('/orders/110/cancel')
-      expect(mockApi.get).not.toHaveBeenCalledWith('/inventory')
+      expect(mockApi.get).not.toHaveBeenCalledWith('/inventory/')
       expect(
         findAllMemo(renderer.root, ProductPickerRow)[0].props.product.stock
       ).toBe(10)
@@ -1041,7 +1356,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).not.toHaveBeenCalledWith('/inventory')
+      expect(mockApi.get).not.toHaveBeenCalledWith('/inventory/')
       const updatedPickerRows = findAllMemo(renderer.root, ProductPickerRow)
       expect(updatedPickerRows.map((r) => r.props.product.id)).toEqual([
         1, 2, 4,
@@ -1053,13 +1368,49 @@ describe('Staff pages state isolation and row memoization', () => {
       )
       expect(remoteDeltaInputRenders).toHaveLength(2)
 
-      // 4. Legacy payload-less stock_update falls back to GET /inventory
+      // 4. Legacy payload-less stock_update falls back to GET /inventory/
       mockApi.get.mockClear()
       await act(async () => {
         socketListeners['stock_update']?.forEach((cb) => cb())
         await flushPromises()
       })
-      expect(mockApi.get).toHaveBeenCalledWith('/inventory')
+      expect(mockApi.get).toHaveBeenCalledWith('/inventory/')
+
+      renderer.unmount()
+    })
+
+    test('standalone OrderCreator fallback posts to canonical /orders/', async () => {
+      const onOrderCreated = jest.fn()
+      mockApi.post.mockResolvedValueOnce({ data: { id: 120 } })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <OrderCreator
+            products={sampleProducts}
+            onOrderCreated={onOrderCreated}
+          />
+        )
+      })
+
+      const pickerRows = findAllMemo(renderer.root, ProductPickerRow)
+      await act(async () => {
+        pickerRows[0]
+          .findByType('input')
+          .props.onChange({ target: { value: '2' } })
+      })
+
+      const createOrderBtn = findButtonByText(renderer.root, 'Create Order')
+      await act(async () => {
+        await createOrderBtn.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.post).toHaveBeenCalledWith('/orders/', {
+        status: 'pending',
+        items: [{ product_id: 1, quantity: 2 }],
+      })
+      expect(onOrderCreated).toHaveBeenCalledTimes(1)
 
       renderer.unmount()
     })
@@ -1266,7 +1617,9 @@ describe('Staff pages state isolation and row memoization', () => {
       // Active panel keeps <ul> and <li> markup and enables Next when x-has-more is true
       const dailyItems = renderer.root.findByType('ul').findAllByType('li')
       expect(dailyItems).toHaveLength(20)
-      expect(getTextContent(dailyItems[0])).toBe('DAILY — $150.00')
+      expect(getTextContent(dailyItems[0])).toBe(
+        `DAILY — ${formatReportDate(dailyPage1[0].created_at, 'daily')} — $150.00`
+      )
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         true
       )
@@ -1289,7 +1642,9 @@ describe('Staff pages state isolation and row memoization', () => {
       )
       const weeklyItems = renderer.root.findByType('ul').findAllByType('li')
       expect(weeklyItems).toHaveLength(3)
-      expect(getTextContent(weeklyItems[0])).toBe('WEEKLY — $900.00')
+      expect(getTextContent(weeklyItems[0])).toBe(
+        `WEEKLY — ${formatReportDate(weeklyPage1[0].created_at, 'weekly')} — $900.00`
+      )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
       // Switch back to Daily -> skips network request and restores cached Daily slice
@@ -1304,7 +1659,9 @@ describe('Staff pages state isolation and row memoization', () => {
         .findByType('ul')
         .findAllByType('li')
       expect(restoredDailyItems).toHaveLength(20)
-      expect(getTextContent(restoredDailyItems[0])).toBe('DAILY — $150.00')
+      expect(getTextContent(restoredDailyItems[0])).toBe(
+        `DAILY — ${formatReportDate(dailyPage1[0].created_at, 'daily')} — $150.00`
+      )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
 
       renderer.unmount()
@@ -1364,7 +1721,9 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(renderer.root.findByType('ul').findAllByType('li')).toHaveLength(5)
       expect(
         getTextContent(renderer.root.findByType('ul').findAllByType('li')[0])
-      ).toBe('DAILY — $400.00')
+      ).toBe(
+        `DAILY — ${formatReportDate(dailyPage2[0].created_at, 'daily')} — $400.00`
+      )
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         false
       )
@@ -1496,7 +1855,14 @@ describe('Staff pages state isolation and row memoization', () => {
       // Final in-flight Monthly request resolves cleanly
       await act(async () => {
         pendingCalls[4].resolve({
-          data: [{ id: 501, report_type: 'monthly', total_sales: 3600 }],
+          data: [
+            {
+              id: 501,
+              report_type: 'monthly',
+              total_sales: 3600,
+              created_at: '2026-11-01T00:00:00Z',
+            },
+          ],
           headers: { 'x-has-more': 'false' },
         })
         await flushPromises()
@@ -1506,7 +1872,9 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(pendingCalls[4].signal.aborted).toBe(false)
       const items = renderer.root.findByType('ul').findAllByType('li')
       expect(items).toHaveLength(1)
-      expect(getTextContent(items[0])).toBe('MONTHLY — $3600.00')
+      expect(getTextContent(items[0])).toBe(
+        `MONTHLY — ${formatReportDate('2026-11-01T00:00:00Z', 'monthly')} — $3600.00`
+      )
 
       renderer.unmount()
     })
@@ -1548,7 +1916,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
 
-      expect(mockApi.get).toHaveBeenCalledWith('/inventory')
+      expect(mockApi.get).toHaveBeenCalledWith('/inventory/')
       expect(findAllMemo(renderer.root, CreateProductForm)).toHaveLength(0)
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(0)
       expect(renderer.root.findAllByType('input')).toHaveLength(0)

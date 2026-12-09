@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React, { Profiler } from 'react'
 import { renderToString } from 'react-dom/server'
 import TestRenderer, { act } from 'react-test-renderer'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
 import Navbar from '../components/Navbar'
 import {
   AuthProvider,
@@ -13,6 +22,7 @@ import {
   useAuth,
 } from '../hooks/useAuth'
 import api from '../lib/api'
+import { ROUTE_TITLES } from '../pages/_app'
 import type {
   DashboardSummary,
   OrderOut,
@@ -28,34 +38,11 @@ import Login from '../pages/login'
 import Orders from '../pages/orders'
 import Reports from '../pages/reports'
 import Users from '../pages/users'
-
-const requireModule = createRequire(__filename)
-requireModule.extensions['.css'] = () => {}
-const { ROUTE_TITLES } = requireModule(
-  '../pages/_app'
-) as typeof import('../pages/_app')
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
-
-function makeJwt(
-  sub = 'manager@coffee.test',
-  expOffsetSeconds = 3600,
-  is_manager = true,
-  user_id = 1
-): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub,
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + expOffsetSeconds,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+} from './test-helpers'
 
 function makeLegacyJwt(
   sub = 'legacy@coffee.test',
@@ -71,27 +58,6 @@ function makeLegacyJwt(
     })
   ).toString('base64url')
   return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const map = new Map<string, string>()
-  return {
-    getItem: (key: string) => (map.has(key) ? map.get(key)! : null),
-    setItem: (key: string, value: string) => {
-      map.set(key, String(value))
-    },
-    removeItem: (key: string) => {
-      map.delete(key)
-    },
-    clear: () => {
-      map.clear()
-    },
-  }
-}
-
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
 }
 
 interface StorageEventLike {
@@ -122,8 +88,6 @@ interface TestGlobal {
 const testGlobal = globalThis as unknown as TestGlobal
 
 describe('AuthProvider and cached token store', () => {
-  let prevUseRouter: typeof routerModule.useRouter
-  let prevIo: typeof socketIoModule.io
   let prevApiGet: typeof api.get
   let prevApiPost: typeof api.post
   let prevLocalStorage: TestGlobal['localStorage']
@@ -146,8 +110,6 @@ describe('AuthProvider and cached token store', () => {
   beforeEach(() => {
     testGlobal.IS_REACT_ACT_ENVIRONMENT = true
 
-    prevUseRouter = routerModule.useRouter
-    prevIo = socketIoModule.io
     prevApiGet = api.get
     prevApiPost = api.post
 
@@ -173,14 +135,14 @@ describe('AuthProvider and cached token store', () => {
       },
     }
 
-    routerModule.useRouter = () => currentRouter
-    socketIoModule.io = () => {
+    mockUseRouter.mockImplementation(() => currentRouter)
+    mockIo.mockImplementation(() => {
       socketConnections += 1
       return {
         on: () => {},
         disconnect: () => {},
       }
-    }
+    })
 
     api.get = (async (url: string) => {
       apiGetCalls.push(url)
@@ -189,19 +151,19 @@ describe('AuthProvider and cached token store', () => {
           data: { totalSales: 42, recentOrders: [] } satisfies DashboardSummary,
         }
       }
-      if (url === '/orders') {
+      if (url === '/orders/') {
         return {
           data: [] satisfies OrderOut[],
           headers: { 'x-has-more': 'false' },
         }
       }
-      if (url === '/inventory') {
+      if (url === '/inventory/') {
         return { data: [] satisfies ProductOut[] }
       }
       if (url.startsWith('/reports/')) {
         return { data: [] satisfies SalesReportOut[] }
       }
-      if (url === '/users') {
+      if (url === '/users/') {
         return { data: [] satisfies UserOut[] }
       }
       return { data: [] }
@@ -212,8 +174,7 @@ describe('AuthProvider and cached token store', () => {
 
   afterEach(() => {
     clearAuthToken()
-    routerModule.useRouter = prevUseRouter
-    socketIoModule.io = prevIo
+    jest.clearAllMocks()
     api.get = prevApiGet
     api.post = prevApiPost
 
@@ -237,7 +198,7 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('returns null during initial client hydration before mount effects, then restores user', async () => {
-    storage.setItem('token', makeJwt('barista@coffee.test'))
+    storage.setItem('token', createTestJwt({ sub: 'barista@coffee.test' }))
     currentRouter.pathname = '/orders'
 
     const renderSnapshots: Array<Decoded | null> = []
@@ -267,7 +228,7 @@ describe('AuthProvider and cached token store', () => {
       renderSnapshots[renderSnapshots.length - 1]?.sub,
       'barista@coffee.test'
     )
-    assert.deepEqual(apiGetCalls, ['/orders', '/inventory'])
+    assert.deepEqual(apiGetCalls, ['/orders/', '/inventory/'])
     assert.equal(socketConnections, 1)
 
     await act(async () => {
@@ -276,7 +237,7 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('supplies user synchronously on commit one across all 5 protected pages and starts 6 GETs + 2 sockets on commit one', async () => {
-    storage.setItem('token', makeJwt('staff@coffee.test'))
+    storage.setItem('token', createTestJwt({ sub: 'staff@coffee.test' }))
 
     const routes: Array<{ path: string; Comp: React.ComponentType }> = [
       { path: '/dashboard', Comp: Dashboard },
@@ -358,7 +319,7 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('reuses cached Decoded reference and triggers zero duplicate api.get calls across 3 useRouter() updates per page', async () => {
-    storage.setItem('token', makeJwt('manager@coffee.test'))
+    storage.setItem('token', createTestJwt({ sub: 'manager@coffee.test' }))
 
     const capturedUsers: Array<Decoded | null> = []
     function UserSpy({ children }: { children: React.ReactNode }) {
@@ -466,7 +427,7 @@ describe('AuthProvider and cached token store', () => {
     testGlobal.window = mockWin
     testGlobal.self = mockWin
 
-    const signedInToken = makeJwt('alice@coffee.test')
+    const signedInToken = createTestJwt({ sub: 'alice@coffee.test' })
     api.post = (async (url: string) => {
       assert.equal(url, '/auth/token')
       return {
@@ -527,7 +488,7 @@ describe('AuthProvider and cached token store', () => {
     assert.ok(pushedRoutes.includes('/login'))
 
     // Re-seed via setAuthToken, then clear in another tab via window storage event
-    const secondToken = makeJwt('bob@coffee.test')
+    const secondToken = createTestJwt({ sub: 'bob@coffee.test' })
     await act(async () => {
       setAuthToken(secondToken)
     })
@@ -563,7 +524,13 @@ describe('AuthProvider and cached token store', () => {
   it('clears localStorage and redirects to /login once without loops for missing, expired, or malformed tokens', async () => {
     const cases: Array<{ label: string; token: string | null }> = [
       { label: 'missing', token: null },
-      { label: 'expired', token: makeJwt('expired@coffee.test', -60) },
+      {
+        label: 'expired',
+        token: createTestJwt({
+          sub: 'expired@coffee.test',
+          expOffsetSeconds: -60,
+        }),
+      },
       { label: 'malformed', token: 'not.a.valid-jwt' },
     ]
 
@@ -633,7 +600,7 @@ describe('AuthProvider and cached token store', () => {
 
   it('reconciles localStorage into the token store when pages mount standalone outside AuthProvider without window', async () => {
     delete testGlobal.window
-    storage.setItem('token', makeJwt('standalone@coffee.test'))
+    storage.setItem('token', createTestJwt({ sub: 'standalone@coffee.test' }))
     currentRouter.pathname = '/dashboard'
 
     let renderer!: TestRenderer.ReactTestRenderer
@@ -648,7 +615,13 @@ describe('AuthProvider and cached token store', () => {
     renderer.unmount()
 
     // Now test standalone mount with an expired token invokes fakeRouter.push via ref
-    storage.setItem('token', makeJwt('expired-standalone@coffee.test', -120))
+    storage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'expired-standalone@coffee.test',
+        expOffsetSeconds: -120,
+      })
+    )
     pushedRoutes = []
     apiGetCalls = []
 
@@ -712,7 +685,12 @@ describe('AuthProvider and cached token store', () => {
     assert.equal(apiGetCalls.length, 0)
 
     // 2. Staff sign-in routes directly to /orders without calling /auth/me
-    const staffToken = makeJwt('barista@coffee.test', 3600, false, 42)
+    const staffToken = createTestJwt({
+      sub: 'barista@coffee.test',
+      expOffsetSeconds: 3600,
+      is_manager: false,
+      user_id: 42,
+    })
     api.post = (async (url: string) => {
       assert.equal(url, '/auth/token')
       return {

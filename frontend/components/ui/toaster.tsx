@@ -59,7 +59,7 @@ const ToastCard = ({ item, onDismiss, onPause, onResume }: ToastCardProps) => {
       className={`pointer-events-auto flex items-start justify-between gap-3 rounded-md border border-control border-l-4 p-4 shadow-lg transition-opacity ${
         isDestructive
           ? 'border-l-red-700 bg-red-50 text-red-900'
-          : 'border-l-emerald-700 bg-white text-slate-900'
+          : 'border-l-emerald-700 bg-surface-card text-ink-primary'
       }`}
     >
       <div className="flex items-start gap-2.5 min-w-0">
@@ -71,7 +71,7 @@ const ToastCard = ({ item, onDismiss, onPause, onResume }: ToastCardProps) => {
           {item.description && (
             <div
               className={`mt-1 text-sm leading-5 break-words ${
-                isDestructive ? 'text-red-900' : 'text-slate-800'
+                isDestructive ? 'text-red-900' : 'text-ink-secondary'
               }`}
             >
               {item.description}
@@ -86,8 +86,8 @@ const ToastCard = ({ item, onDismiss, onPause, onResume }: ToastCardProps) => {
         onClick={() => onDismiss(item.id)}
         className={`shrink-0 border-control px-2 py-1 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${
           isDestructive
-            ? 'bg-white text-red-900 hover:bg-red-100 focus-visible:outline-red-800'
-            : 'bg-white text-slate-900 hover:bg-slate-100 focus-visible:outline-slate-900'
+            ? 'bg-surface-card text-red-900 hover:bg-red-100 focus-visible:outline-red-800'
+            : 'bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline-ink-primary'
         }`}
       >
         <span aria-hidden="true">✕</span>
@@ -117,7 +117,7 @@ export const ToasterView = ({
   return (
     <section
       aria-label="Notifications"
-      className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2 px-4 sm:px-0"
+      className="pointer-events-none fixed bottom-4 inset-x-4 z-50 flex flex-col gap-2 sm:left-auto sm:right-4 sm:w-full sm:max-w-sm"
     >
       <div
         role="alert"

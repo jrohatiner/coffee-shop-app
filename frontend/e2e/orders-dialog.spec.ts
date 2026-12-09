@@ -50,6 +50,23 @@ function createMockJwt(): string {
   return `${header}.${payload}.mock-signature`
 }
 
+const API_PREFIXES = ['/orders', '/inventory']
+
+function getApiPath(url: URL): string | null {
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 async function setupOrdersPage(
   page: Page,
   initialOrders: MockOrder[] = INITIAL_ORDERS
@@ -66,9 +83,12 @@ async function setupOrdersPage(
   })
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+    (url) => getApiPath(url) === '/inventory',
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -78,9 +98,12 @@ async function setupOrdersPage(
   )
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+    (url) => getApiPath(url) === '/orders',
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
       if (route.request().method() === 'POST') {
         const body = route.request().postDataJSON()
         const created: MockOrder = {
@@ -118,10 +141,12 @@ async function setupOrdersPage(
   )
 
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' &&
-      /^\/orders\/\d+$/.test(url.pathname),
+    (url) => /^\/orders\/\d+$/.test(getApiPath(url) ?? ''),
     async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
       const orderId = Number(route.request().url().split('/').pop())
       const found = currentOrders.find((o) => o.id === orderId)
       if (!found) {
@@ -140,21 +165,28 @@ async function setupOrdersPage(
     }
   )
 
-  await page.route('http://localhost:8000/orders/*/cancel', async (route) => {
-    const match = route
-      .request()
-      .url()
-      .match(/\/orders\/(\d+)\/cancel$/)
-    const orderId = match ? Number(match[1]) : -1
-    currentOrders = currentOrders.map((o) =>
-      o.id === orderId ? { ...o, status: 'cancelled' } : o
-    )
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ ok: true }),
-    })
-  })
+  await page.route(
+    (url) => /^\/orders\/\d+\/cancel$/.test(getApiPath(url) ?? ''),
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
+      const match = route
+        .request()
+        .url()
+        .match(/\/orders\/(\d+)\/cancel$/)
+      const orderId = match ? Number(match[1]) : -1
+      currentOrders = currentOrders.map((o) =>
+        o.id === orderId ? { ...o, status: 'cancelled' } : o
+      )
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true }),
+      })
+    }
+  )
 
   await page.goto('/orders')
   await expect(
@@ -196,7 +228,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
 
     const closeButton = dialog.getByRole('button', { name: 'Close' })
     await expect(closeButton).toBeFocused()
-    await expect(closeButton).toHaveClass(/hover:bg-gray-100/)
+    await expect(closeButton).toHaveClass(/hover:bg-surface-hover/)
 
     // Verify p-0 on <dialog> and backdrop:bg-black/30 on ::backdrop
     const styles = await dialog.evaluate((el) => {
@@ -357,9 +389,83 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
 
-    // Cancel an order
+    // Cancel an order via confirmation dialog
     const pendingRow = page.locator('tbody tr', { hasText: '101' })
     await pendingRow.getByRole('button', { name: 'Cancel' }).click()
+    const cancelDialog = page.getByRole('dialog', {
+      name: 'Cancel order #101?',
+    })
+    await expect(cancelDialog).toBeVisible()
+    await expect(
+      cancelDialog.getByRole('button', { name: 'Keep Order' })
+    ).toBeFocused()
+    await cancelDialog.getByRole('button', { name: 'Cancel Order' }).click()
     await expect(pendingRow).toContainText('cancelled')
+  })
+
+  test('fits 320x640 viewport without horizontal overflow, preserves 12px Close separation, and shows native 2px skip-link outline', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    await setupOrdersPage(page)
+
+    // Keyboard focus on skip link shows native 2px solid outline
+    await page.keyboard.press('Tab')
+    const skipLinkStyle = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null
+      const cs = el ? window.getComputedStyle(el) : null
+      return {
+        text: el?.textContent?.trim(),
+        outlineStyle: cs?.outlineStyle,
+        outlineWidth: cs?.outlineWidth,
+        outlineOffset: cs?.outlineOffset,
+      }
+    })
+    expect(skipLinkStyle).toEqual({
+      text: 'Skip to main content',
+      outlineStyle: 'solid',
+      outlineWidth: '2px',
+      outlineOffset: '2px',
+    })
+
+    // Open OrderDetailModal and verify 320px containment + 12px Close button separation
+    const row = page.locator('tbody tr', { hasText: '101' })
+    await row.getByRole('button', { name: 'View' }).click()
+
+    const dialog = page.getByRole('dialog', { name: 'Order #101' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByText('Espresso × 2')).toBeVisible()
+
+    const metrics = await page.evaluate(() => {
+      const main = document.getElementById('main-content')
+      const routeRoot = main?.firstElementChild as HTMLElement | null
+      const dlg = document.querySelector('dialog')
+      const card = dlg?.firstElementChild as HTMLElement | null
+      const ul = dlg?.querySelector('ul')
+      const contentBottomEl =
+        (ul?.nextElementSibling as HTMLElement | null) ?? ul
+      const closeBtn = dlg?.querySelector('button')
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        routeContentWidth: routeRoot
+          ? Math.round(routeRoot.getBoundingClientRect().width)
+          : null,
+        closeButtonGap:
+          closeBtn && contentBottomEl
+            ? Math.round(
+                closeBtn.getBoundingClientRect().top -
+                  contentBottomEl.getBoundingClientRect().bottom
+              )
+            : null,
+        closeButtonWidth: closeBtn?.getBoundingClientRect().width ?? 0,
+        cardInnerWidth: card ? card.clientWidth - 32 : 0,
+      }
+    })
+
+    expect(metrics.scrollWidth).toBeLessThanOrEqual(320)
+    expect(metrics.routeContentWidth).toBe(288)
+    expect(metrics.closeButtonGap).toBe(12)
+    expect(metrics.closeButtonWidth).toBeGreaterThan(0)
+    expect(metrics.closeButtonWidth).toBeLessThan(metrics.cardInnerWidth)
   })
 })
