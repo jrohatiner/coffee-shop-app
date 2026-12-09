@@ -7,7 +7,8 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
-import type { Token } from '../types/api'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
+import { getApiErrorDetail, type Token } from '../types/api'
 
 export default function Login() {
   const r = useRouter()
@@ -18,48 +19,52 @@ export default function Login() {
     password?: string
   }>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
 
-  const submit = async (e?: React.FormEvent) => {
+  const submit = (e?: React.FormEvent) => {
     e?.preventDefault()
-    setFormError(null)
-    try {
-      const form = new URLSearchParams({ username, password })
-      const res = await api.post<Token>('/auth/token', form, {
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      })
-      setErrors({})
-      const decoded = setAuthToken(res.data.access_token)
-      let isManager = decoded?.is_manager
-      if (decoded && typeof isManager !== 'boolean') {
-        const resolved = await resolveLegacyTokenClaims(res.data.access_token)
-        isManager = resolved?.is_manager
-      }
-      r.push(isManager ? '/dashboard' : '/orders')
-    } catch {
-      const missingUsername = !username.trim()
-      const missingPassword = !password.trim()
-      toast({
-        title: 'Login failed',
-        description: 'Invalid credentials',
-        variant: 'destructive',
-      })
-      if (missingUsername || missingPassword) {
-        setErrors({
-          username: missingUsername ? 'Username is required.' : undefined,
-          password: missingPassword ? 'Password is required.' : undefined,
+    return run(async () => {
+      setFormError(null)
+      try {
+        const form = new URLSearchParams({ username, password })
+        const res = await api.post<Token>('/auth/token', form, {
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         })
-        return
+        setErrors({})
+        const decoded = setAuthToken(res.data.access_token)
+        let isManager = decoded?.is_manager
+        if (decoded && typeof isManager !== 'boolean') {
+          const resolved = await resolveLegacyTokenClaims(res.data.access_token)
+          isManager = resolved?.is_manager
+        }
+        r.push(isManager ? '/dashboard' : '/orders')
+      } catch (err: unknown) {
+        const missingUsername = !username.trim()
+        const missingPassword = !password.trim()
+        const detail = getApiErrorDetail(err, '')
+        toast({
+          title: 'Login failed',
+          description: detail || 'Invalid credentials',
+          variant: 'destructive',
+        })
+        if (missingUsername || missingPassword) {
+          setErrors({
+            username: missingUsername ? 'Username is required.' : undefined,
+            password: missingPassword ? 'Password is required.' : undefined,
+          })
+          return
+        }
+        setErrors({})
+        setFormError(
+          detail ||
+            'Login failed: Invalid credentials. Check your username and password and try again.'
+        )
       }
-      setErrors({})
-      setFormError(
-        'Login failed: Invalid credentials. Check your username and password and try again.'
-      )
-    }
+    })
   }
 
   return (
-    <div className="px-4 py-6 sm:p-6 max-w-md mx-auto space-y-3">
-    <div className="p-6 max-w-md mx-auto flex flex-col gap-3">
+    <div className="px-4 py-6 sm:p-6 max-w-md mx-auto flex flex-col gap-3">
       <h1 className="text-2xl font-bold">Login</h1>
       <form onSubmit={submit} className="flex flex-col gap-3" noValidate>
         <Input
@@ -104,7 +109,12 @@ export default function Login() {
           }}
         />
         <FormErrorBanner id="login-form-error" message={formError} />
-        <Button type="submit" className="self-start">
+        <Button
+          type="submit"
+          className="self-start"
+          isLoading={isSubmitting}
+          loadingText="Signing in..."
+        >
           Sign in
         </Button>
       </form>

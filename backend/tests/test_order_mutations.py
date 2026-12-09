@@ -621,7 +621,7 @@ def test_http_400_failures_leave_zero_orphan_orders_and_unchanged_stock(test_env
     assert tracker.commits == 0
     assert emit_events == []
 
-    # 2. Non-positive quantity
+    # 2. Non-positive quantity rejected by Pydantic schema bounds (Field(ge=1))
     tracker.reset()
     r_zero = client.post(
         "/orders/",
@@ -632,8 +632,8 @@ def test_http_400_failures_leave_zero_orphan_orders_and_unchanged_stock(test_env
             ]
         },
     )
-    assert r_zero.status_code == 400
-    assert r_zero.json()["detail"] == "Invalid quantity for product Coffee #2"
+    assert r_zero.status_code == 422
+    assert any("quantity" in err.get("loc", []) for err in r_zero.json()["detail"])
     assert tracker.commits == 0
     assert emit_events == []
 

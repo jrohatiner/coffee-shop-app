@@ -3,17 +3,11 @@ import { useRouter } from 'next/router'
 import { clearAuthToken, useAuth } from '../hooks/useAuth'
 import {
   memo,
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-import { useAuth } from '../hooks/useAuth'
-import {
-  memo,
   RefObject,
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -23,14 +17,13 @@ import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
-import { useFocusHandoff } from '../hooks/useFocusHandoff'
+import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   getApiErrorDetail,
   getApiErrorStatus,
   type UserOut,
 } from '../types/api'
-import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
-import { getApiErrorDetail, type UserOut } from '../types/api'
 
 export type UserItem = UserOut
 
@@ -65,9 +58,8 @@ export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
   onUnauthorized,
 }: {
-  onCreated: () => void
-  onUnauthorized?: (err: unknown) => void
   onCreated: (created?: unknown) => void
+  onUnauthorized?: (err: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -80,52 +72,53 @@ export const CreateUserForm = memo(function CreateUserForm({
     password?: string
   }>({})
   const [createError, setCreateError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
 
-  const create = async () => {
-    setCreateError(null)
-    const missingUsername = !form.username.trim()
-    const missingPassword = !form.password.trim()
-    if (missingUsername || missingPassword) {
-      setErrors({
-        username: missingUsername ? 'Username is required.' : undefined,
-        password: missingPassword ? 'Password is required.' : undefined,
-      })
-      toast({
-        title: 'Error',
-        description: 'Username and password are required',
-        variant: 'destructive',
-      })
-      return
-    }
-
-    setErrors({})
-    try {
-      await api.post('/users/', form)
-      const res = await api.post('/users', form)
+  const create = () => {
+    return run(async () => {
       setCreateError(null)
-      toast({ title: 'User created', description: form.username })
-      setForm({ username: '', password: '', is_manager: false })
-      onCreated(res?.data)
-    } catch (e: unknown) {
-      if (getApiErrorStatus(e) === 401 && onUnauthorized) {
-        onUnauthorized(e)
+      const missingUsername = !form.username.trim()
+      const missingPassword = !form.password.trim()
+      if (missingUsername || missingPassword) {
+        setErrors({
+          username: missingUsername ? 'Username is required.' : undefined,
+          password: missingPassword ? 'Password is required.' : undefined,
+        })
+        toast({
+          title: 'Error',
+          description: 'Username and password are required',
+          variant: 'destructive',
+        })
         return
       }
-      const detail = getApiErrorDetail(e, '')
-      setCreateError(
-        detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
-      )
-      toast({
-        title: 'Error',
-        description: detail || 'Failed to create',
-        variant: 'destructive',
-      })
-    }
+
+      setErrors({})
+      try {
+        const res = await api.post('/users/', form)
+        setCreateError(null)
+        toast({ title: 'User created', description: form.username })
+        setForm({ username: '', password: '', is_manager: false })
+        onCreated(res?.data)
+      } catch (e: unknown) {
+        if (getApiErrorStatus(e) === 401 && onUnauthorized) {
+          onUnauthorized(e)
+          return
+        }
+        const detail = getApiErrorDetail(e, '')
+        setCreateError(
+          detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
+        )
+        toast({
+          title: 'Error',
+          description: detail || 'Failed to create',
+          variant: 'destructive',
+        })
+      }
+    })
   }
 
   return (
-    <div className="border rounded p-3 sm:p-4 space-y-3 max-w-lg">
-    <div className="border rounded p-4 flex flex-col gap-3 max-w-lg">
+    <div className="border rounded p-3 sm:p-4 flex flex-col gap-3 max-w-lg">
       <h2 className="font-semibold">Create</h2>
       <Input
         label="Username"
@@ -182,8 +175,13 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
-      <Button className="self-start" onClick={create}>
-      <Button variant="primary" onClick={create}>
+      <Button
+        variant="primary"
+        className="self-start"
+        isLoading={isSubmitting}
+        loadingText="Creating User..."
+        onClick={create}
+      >
         Create User
       </Button>
     </div>
@@ -344,7 +342,6 @@ export default function Users() {
       offset: (page - 1) * pageSize,
     }
     return api
-      .get('/users/')
       .get('/users', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return
@@ -400,7 +397,6 @@ export default function Users() {
         setLoadError(detail)
         viewStateRef.current = { page, pageSize, hasMore: false }
         setHasMore(false)
-        setLoadError(detail.trim() || fallback)
         setIsLoading(false)
         if (paginationHandoffRef.current) {
           paginationHandoffRef.current.commit()
@@ -412,8 +408,7 @@ export default function Users() {
           variant: 'destructive',
         })
       })
-  }, [handleUnauthorized])
-  }, [page, pageSize])
+  }, [handleUnauthorized, page, pageSize])
 
   const loadRef = useRef(load)
   loadRef.current = load
@@ -443,6 +438,9 @@ export default function Users() {
   const handleDismissDeleteModal = useCallback(() => {
     if (!isDeletingRef.current) {
       setPendingDeleteUser(null)
+    }
+  }, [])
+
   useEffect(() => {
     return () => {
       paginationHandoffRef.current?.cancel()
@@ -603,7 +601,6 @@ export default function Users() {
   const managerCount = useMemo(
     () => users.filter((u) => Boolean(u.is_manager)).length,
     [users]
-    [prepareFocusHandoff]
   )
 
   const handlePrevPage = useCallback(() => {
@@ -645,19 +642,15 @@ export default function Users() {
   if (!user || isNonManager) return null
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold">User Management</h1>
-      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
-      <div className="border rounded p-3 sm:p-4 space-y-2">
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">User Management</h1>
-      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
-      <div className="border rounded p-4 flex flex-col gap-2">
       {user.is_manager !== false && (
-        <CreateUserForm onCreated={load} onUnauthorized={handleUnauthorized} />
-        <CreateUserForm onCreated={handleCreated} />
+        <CreateUserForm
+          onCreated={handleCreated}
+          onUnauthorized={handleUnauthorized}
+        />
       )}
-      <div className="border rounded p-4 space-y-2">
+      <div className="border rounded p-3 sm:p-4 flex flex-col gap-2">
         <h2
           id="existing-users-heading"
           ref={existingUsersHeadingRef}
@@ -692,15 +685,6 @@ export default function Users() {
             aria-labelledby="existing-users-heading"
             className="flex flex-col gap-2"
           >
-            {users.map((u) => (
-              <UserRow
-                key={u.id}
-                user={u}
-                onDelete={del}
-                onRegisterDeleteButton={registerDeleteButton}
-              />
-            ))}
-          <ul aria-labelledby="existing-users-heading" className="space-y-2">
             {users.map((u) => {
               const isSelf =
                 (typeof user.user_id === 'number' && u.id === user.user_id) ||
