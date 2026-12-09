@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import React from 'react'
+import React, { memo } from 'react'
 import {
   Table,
   TableHeader,
@@ -15,6 +15,97 @@ import { ToasterView } from '../components/ui/toaster'
 import { render, fireClick } from './test-dom'
 
 describe('Reflow UI primitives', () => {
+  it('Table stabilizes context values on unchanged stackOnMobile and updates cells when stackOnMobile toggles', () => {
+    let memoRowRenders = 0
+    let contextRowRenders = 0
+    let contextCellRenders = 0
+
+    const SpyRow = ({ children }: { children: React.ReactNode }) => {
+      contextRowRenders += 1
+      return TableRow({ children })
+    }
+
+    const SpyCell = ({
+      mobileLabel,
+      children,
+    }: {
+      mobileLabel: string
+      children: React.ReactNode
+    }) => {
+      contextCellRenders += 1
+      return TableCell({ mobileLabel, children })
+    }
+
+    const MemoizedBodyRow = memo(function MemoizedBodyRow({
+      id,
+      status,
+    }: {
+      id: string
+      status: string
+    }) {
+      memoRowRenders += 1
+      return (
+        <SpyRow>
+          <TableRowHeader mobileLabel="ID">{id}</TableRowHeader>
+          <SpyCell mobileLabel="Status">{status}</SpyCell>
+        </SpyRow>
+      )
+    })
+
+    const renderTable = (stackOnMobile: boolean, className: string) => (
+      <Table
+        caption="Orders"
+        hideCaption
+        stackOnMobile={stackOnMobile}
+        className={className}
+      >
+        <TableHeader>
+          <TableRow>
+            <TableHead>ID</TableHead>
+            <TableHead>Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <MemoizedBodyRow id="101" status="pending" />
+        </TableBody>
+      </Table>
+    )
+
+    const { container, rerender, unmount } = render(renderTable(true, 'v1'))
+    try {
+      assert.equal(memoRowRenders, 1)
+      assert.equal(contextRowRenders, 1)
+      assert.equal(contextCellRenders, 1)
+
+      // Re-render Table with unchanged stackOnMobile=true
+      rerender(renderTable(true, 'v2'))
+      assert.equal(memoRowRenders, 1)
+      assert.equal(contextRowRenders, 1)
+      assert.equal(contextCellRenders, 1)
+
+      // Toggle stackOnMobile dynamically to false: context updates and mobile classes/ARIA roles clear
+      rerender(renderTable(false, 'v2'))
+      assert.equal(contextRowRenders, 2)
+      assert.equal(contextCellRenders, 2)
+      const table = container.querySelector('table')
+      const td = container.querySelector('td')
+      assert.ok(table)
+      assert.ok(td)
+      assert.equal(table.getAttribute('role'), null)
+      assert.equal(td.getAttribute('role'), null)
+      assert.ok(!td.className.includes('before:content-[attr(data-label)]'))
+
+      // Toggle stackOnMobile dynamically back to true: mobile classes/ARIA roles restored
+      rerender(renderTable(true, 'v2'))
+      assert.equal(contextRowRenders, 3)
+      assert.equal(contextCellRenders, 3)
+      assert.equal(table.getAttribute('role'), 'table')
+      assert.equal(td.getAttribute('role'), 'cell')
+      assert.ok(td.className.includes('before:content-[attr(data-label)]'))
+    } finally {
+      unmount()
+    }
+  })
   it('Table stackOnMobile exposes explicit ARIA roles, sr-only mobile headers, and data-label attributes', () => {
     const { container } = render(
       <Table caption="Orders" hideCaption stackOnMobile>

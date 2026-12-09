@@ -5,6 +5,12 @@ import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
 import api from '../lib/api'
 import { clearToasts } from '../components/ui/use-toast'
 import { fireClick, render } from './test-dom'
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  getText,
+} from './test-helpers'
 import Inventory, { ProductRow, ReadOnlyProductRow } from '../pages/inventory'
 import Orders, {
   OrderCreator,
@@ -20,37 +26,6 @@ const jsxRuntimeModule = requireModule('react/jsx-runtime')
 
 type SocketHandler = (...args: unknown[]) => void
 
-function makeValidJwt(is_manager = true, user_id = 1): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: is_manager ? 'manager@coffee.test' : 'barista@coffee.test',
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
 function makeCatalog(count: number) {
   return Array.from({ length: count }, (_, idx) => ({
     id: idx + 1,
@@ -58,12 +33,6 @@ function makeCatalog(count: number) {
     price: Number((3 + (idx % 10) * 0.25).toFixed(2)),
     stock: 20 + (idx % 30),
   }))
-}
-
-function getText(node: ReactTestInstance): string {
-  return node.children
-    .map((child) => (typeof child === 'string' ? child : getText(child)))
-    .join('')
 }
 
 function findButtonByLabel(
@@ -79,12 +48,6 @@ function findButtonByLabel(
   })
   assert.ok(btn, `Expected button "${label}"`)
   return btn
-}
-
-async function flushPromises() {
-  for (let i = 0; i < 4; i++) {
-    await Promise.resolve()
-  }
 }
 
 describe('Catalog virtualization, pagination, and state isolation at 500 products', () => {
@@ -119,7 +82,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
 
     clearToasts()
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt(true))
+    storage.setItem('token', createTestJwt({ is_manager: true }))
     ;(globalThis as Record<string, unknown>).localStorage = storage
   })
 
@@ -165,17 +128,11 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
 
   it('paginates 500 inventory products to 20 ProductRow fieldsets, preserves unsaved drafts across pages, and refreshes clean fields on stock_update', async () => {
     const catalog = makeCatalog(500)
-    api.get = (async (
-      url: string,
-      config?: { params?: { limit?: number; offset?: number } }
-    ) => {
+    api.get = (async (url: string) => {
+      assert.ok(url === '/inventory/' || url === '/inventory')
       assert.ok(url === '/inventory' || url === '/inventory/')
-      const limit = config?.params?.limit ?? 20
-      const offset = config?.params?.offset ?? 0
-      return {
-        data: catalog.slice(offset, offset + limit),
-        headers: { 'x-has-more': String(offset + limit < catalog.length) },
-      }
+      assert.equal(url, '/inventory/')
+      return { data: catalog }
     }) as typeof api.get
 
     const RowType =
@@ -316,12 +273,17 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         .find((b) => b.textContent === 'Previous')!
       assert.equal(view.document.activeElement, prevBtn)
 
-      // Delete sole product (#21) on Page 2 -> clamps back to Page 1 (20 items) and moves focus without dropping to body
+      // Delete sole product (#21) on Page 2 -> confirm modal -> clamps back to Page 1 (20 items) and moves focus without dropping to body
       const delete21 = view.container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete Drink #21')!
+      fireClick(delete21)
+      const confirmDelete21 = view.container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
-        fireClick(delete21)
+        fireClick(confirmDelete21)
         await flushPromises()
       })
       const confirmDelete21 = view.container
@@ -343,7 +305,14 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
 
     // Also verify read-only staff persona paginates 500 items to 20 ReadOnlyProductRow elements
     const staffStorage = createMemoryStorage()
-    staffStorage.setItem('token', makeValidJwt(false, 2))
+    staffStorage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'barista@coffee.test',
+        is_manager: false,
+        user_id: 2,
+      })
+    )
     ;(globalThis as Record<string, unknown>).localStorage = staffStorage
     const fiveHundredProducts = makeCatalog(500)
     api.get = (async (
@@ -380,9 +349,11 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('windows 500 products in OrderCreator to <= 15 ProductPickerRow subtrees with full scroll height and allocates zero ProductPickerRow elements on status changes', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
-      if (url === '/inventory' || url === '/inventory/') {
-        return { data: catalog, headers: { 'x-has-more': 'false' } }
-      }
+      if (url === '/inventory/' || url === '/inventory')
+        return { data: catalog }
+      if (url === '/orders/' || url === '/orders') {
+      if (url === '/inventory' || url === '/inventory/')
+        return { data: catalog }
       if (url === '/orders' || url === '/orders/') {
         return { data: [], headers: { 'x-has-more': 'false' } }
       }

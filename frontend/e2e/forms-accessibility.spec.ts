@@ -70,12 +70,10 @@ async function assertEveryControlHasUniqueIdAndAccessibleName(page: Page) {
 const API_PREFIXES = ['/auth', '/orders', '/inventory', '/users']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
-  const raw =
-    pathname === '/api' || pathname.startsWith('/api/')
-      ? pathname.slice(4) || '/'
-      : pathname
-  const normalized = raw.length > 1 ? raw.replace(/\/+$/, '') : raw
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
   if (
     API_PREFIXES.some(
       (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
@@ -145,6 +143,8 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
 
     await page.route('**/ws/**', (route) => route.abort())
     await page.route(
+      (url) =>
+        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
       (url) => getApiPath(url) === '/inventory',
       async (route) => {
         if (route.request().resourceType() === 'document') {
@@ -170,6 +170,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
       }
     )
     await page.route(
+      (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
       (url) => getApiPath(url) === '/orders',
       async (route) => {
         if (route.request().resourceType() === 'document') {
@@ -192,6 +193,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
       }
     )
     await page.route(
+      (url) => getApiPath(url) === '/users' || getApiPath(url) === '/users/',
       (url) => getApiPath(url) === '/users',
       async (route) => {
         if (route.request().resourceType() === 'document') {
