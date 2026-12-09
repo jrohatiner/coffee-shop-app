@@ -25,8 +25,13 @@ import {
   TableRowHeader,
   TableCell,
 } from '../components/ui/Table'
+import LiveSyncBanner from '../components/LiveSyncBanner'
 import OrderDetailModal from '../components/OrderDetailModal'
-import { useSocket } from '../hooks/useSocket'
+import {
+  SocketConnectionStatus,
+  useSocket,
+  useSocketStatus,
+} from '../hooks/useSocket'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -382,8 +387,11 @@ export const OrderCreator = memo(function OrderCreator({
           <CartSummary cart={cart} productById={productById} />
 
           <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button className="self-start" onClick={createOrder}>
-          <Button variant="primary" onClick={createOrder}>
+          <Button
+            variant="primary"
+            className="self-start"
+            onClick={createOrder}
+          >
             Create Order
           </Button>
         </div>
@@ -431,8 +439,6 @@ export const OrderRow = memo(function OrderRow({
         <div className="flex flex-wrap gap-2">
           <Button
             ref={setViewButtonRef}
-            ref={setCancelButtonRef}
-            variant="destructive"
             contextLabel={contextLabel}
             onClick={() => onSelect(order)}
           >
@@ -441,6 +447,7 @@ export const OrderRow = memo(function OrderRow({
           {order.status !== 'cancelled' && order.status !== 'completed' && (
             <Button
               ref={setCancelButtonRef}
+              variant="destructive"
               contextLabel={contextLabel}
               onClick={() => onCancel(order.id)}
             >
@@ -476,30 +483,8 @@ export const OrdersTable = memo(function OrdersTable({
   )
 
   return (
-    <Table caption="Orders" hideCaption stackOnMobile>
-      <TableHeader>
-        <TableRow>
-          <TableHead>ID</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Created</TableHead>
-          <TableHead>Actions</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {orderRows.map(({ order: o, formattedCreatedAt }) => (
-          <OrderRow
-            key={o.id}
-            order={o}
-            formattedCreatedAt={formattedCreatedAt}
-            onSelect={onSelect}
-            onCancel={onCancel}
-            onRegisterViewButton={onRegisterViewButton}
-            onRegisterCancelButton={onRegisterCancelButton}
-          />
-        ))}
-        {orders.length === 0 && (
     <div className="relative overflow-x-auto">
-      <Table caption="Orders" hideCaption>
+      <Table caption="Orders" hideCaption stackOnMobile>
         <TableHeader>
           <TableRow>
             <TableHead>ID</TableHead>
@@ -1025,6 +1010,29 @@ export default function Orders() {
   }, [])
 
   useSocket(handleSocketReady, Boolean(username), 'orders')
+  const { status: socketStatus } = useSocketStatus()
+  const prevSocketStatusRef = useRef<SocketConnectionStatus>(socketStatus)
+  const hasConnectedOnceRef = useRef(socketStatus === 'connected')
+
+  useEffect(() => {
+    const prev = prevSocketStatusRef.current
+    prevSocketStatusRef.current = socketStatus
+    if (socketStatus === 'connected') {
+      const wasDisconnected =
+        hasConnectedOnceRef.current &&
+        (prev === 'disconnected' || prev === 'reconnecting')
+      hasConnectedOnceRef.current = true
+      if (username && wasDisconnected) {
+        fetchOrders()
+        loadProducts()
+      }
+    }
+  }, [socketStatus, username, fetchOrders, loadProducts])
+
+  const handleRefreshLiveSync = useCallback(() => {
+    fetchOrders()
+    loadProducts()
+  }, [fetchOrders, loadProducts])
 
   const submitOrder = useCallback(
     async ({
@@ -1277,16 +1285,17 @@ export default function Orders() {
   if (!user) return null
 
   return (
-    <div className="space-y-8">
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-6">
       <h1
         id="orders-heading"
         ref={ordersHeadingRef}
         tabIndex={-1}
-        className="text-2xl font-bold mb-4"
+        className="text-2xl font-bold"
       >
         Orders
       </h1>
+
+      <LiveSyncBanner onRefresh={handleRefreshLiveSync} />
 
       {/* Create New Order */}
       <OrderCreator

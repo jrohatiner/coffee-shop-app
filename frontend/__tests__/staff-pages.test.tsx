@@ -80,6 +80,10 @@ const mockUseSocket = jest.fn(
 jest.mock('../hooks/useSocket', () => ({
   useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
     mockUseSocket(onReady, enabled),
+  useSocketStatus: () => ({
+    status: 'connected',
+    reconnectNow: jest.fn(),
+  }),
 }))
 
 const inputRenderSpy = jest.fn()

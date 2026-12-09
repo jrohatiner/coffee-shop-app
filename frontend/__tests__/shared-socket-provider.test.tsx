@@ -323,7 +323,8 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
   })
 
   it('keeps 1 WebSocket-first session across 6 route steps, cleans up page listeners, and fires each toast once', async () => {
-    storage.setItem('token', makeJwt('manager@coffee.test', 3600, true, 1))
+    const initialToken = makeJwt('manager@coffee.test', 3600, true, 1)
+    storage.setItem('token', initialToken)
 
     const routeSteps: Array<{ path: string; Comp: PageWithTitle }> = [
       { path: '/orders', Comp: Orders },
@@ -357,6 +358,7 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
       path: '/ws/socket.io',
       transports: ['websocket', 'polling'],
       tryAllTransports: true,
+      auth: { token: initialToken },
     })
     const sharedSocket = createdSockets[0]
     assert.equal(sharedSocket.disconnectCount, 0)
