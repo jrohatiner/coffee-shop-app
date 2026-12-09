@@ -67,6 +67,8 @@ def reset_db(monkeypatch):
     finally:
         if prev_bind is not None:
             database.SessionLocal.configure(bind=prev_bind)
+    yield
+    test_engine.dispose()
 
 
 @pytest.fixture

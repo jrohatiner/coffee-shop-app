@@ -70,7 +70,7 @@ async function assertEveryControlHasUniqueIdAndAccessibleName(page: Page) {
 const API_PREFIXES = ['/auth', '/orders', '/inventory', '/users']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     return pathname.slice(4) || '/'
   }
@@ -144,6 +144,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     await page.route('**/ws/**', (route) => route.abort())
     await page.route(
       (url) => getApiPath(url) === '/inventory/',
+      (url) => getApiPath(url) === '/inventory',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -169,6 +170,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     )
     await page.route(
       (url) => getApiPath(url) === '/orders/',
+      (url) => getApiPath(url) === '/orders',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -191,6 +193,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     )
     await page.route(
       (url) => getApiPath(url) === '/users/',
+      (url) => getApiPath(url) === '/users',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()

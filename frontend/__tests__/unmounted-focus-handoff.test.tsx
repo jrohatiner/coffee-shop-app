@@ -17,6 +17,12 @@ import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { useFocusHandoff } from '../hooks/useFocusHandoff'
 import type { ProductOut, UserOut } from '../types/api'
 import { fireClick, render, TestElement, TestEvent } from './test-dom'
+import {
+  createDeferred,
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+} from './test-helpers'
 import Orders from '../pages/orders'
 import Users from '../pages/users'
 import Inventory from '../pages/inventory'
@@ -89,47 +95,6 @@ if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'value')) {
   })
 }
 
-function makeValidJwt(
-  sub = 'manager@coffee.test',
-  is_manager = true,
-  user_id = 1
-): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub,
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-async function flushAsync() {
-  for (let i = 0; i < 6; i++) {
-    await Promise.resolve()
-  }
-}
-
 function fireChange(element: TestElement, value: string) {
   act(() => {
     ;(element as TestControlElement).value = value
@@ -146,16 +111,6 @@ function clickWithoutFocusing(element: TestElement) {
       new TestEvent('click', { bubbles: true, cancelable: true })
     )
   })
-}
-
-function createDeferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
 }
 
 describe('useFocusHandoff hook unit behavior', () => {
@@ -278,7 +233,7 @@ describe('useFocusHandoff hook unit behavior', () => {
 
       await act(async () => {
         deferred.resolve()
-        await flushAsync()
+        await flushPromises()
       })
 
       assert.equal(container.querySelector('#async-remove'), null)
@@ -308,7 +263,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
   beforeEach(() => {
     clearToasts()
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt())
     testGlobal.localStorage = storage
 
     mockUseRouter.mockImplementation(() => fakeRouter)
@@ -344,7 +299,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     const { container, document, unmount } = render(<Orders />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       const cancel101 = container
@@ -363,7 +318,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Cancel Order')!
       await act(async () => {
         fireClick(confirmCancel101)
-        await flushAsync()
+        await flushPromises()
       })
 
       assert.equal(
@@ -411,13 +366,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     const { container, document, unmount } = render(<Orders />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       const statusFilter = container.querySelector('#orders-status-filter')!
       await act(async () => {
         fireChange(statusFilter, 'pending')
-        await flushAsync()
+        await flushPromises()
       })
 
       // 1. Cancel first row (#101) -> focus moves to next row (#102)'s View button
@@ -433,7 +388,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
           .querySelectorAll('button')
           .find((b) => b.textContent === 'Cancel Order')!
         fireClick(confirmBtn)
-        await flushAsync()
+        await flushPromises()
       })
       const view102 = container
         .querySelectorAll('button')
@@ -453,7 +408,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
           .querySelectorAll('button')
           .find((b) => b.textContent === 'Cancel Order')!
         fireClick(confirmBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(document.activeElement, view102)
 
@@ -470,7 +425,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
           .querySelectorAll('button')
           .find((b) => b.textContent === 'Cancel Order')!
         fireClick(confirmBtn)
-        await flushAsync()
+        await flushPromises()
       })
       const ordersHeading = container.querySelector('#orders-heading')!
       assert.equal(ordersHeading.getAttribute('tabindex'), '-1')
@@ -513,14 +468,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     const { container, document, unmount } = render(<Orders />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       // Activate filter, then Clear Filters -> focus moves directly to #orders-status-filter
       const statusSelect = container.querySelector('#orders-status-filter')!
       await act(async () => {
         fireChange(statusSelect, 'pending')
-        await flushAsync()
+        await flushPromises()
       })
 
       const clearBtn = container
@@ -528,7 +483,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Clear Filters')!
       await act(async () => {
         fireClick(clearBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(
         container
@@ -549,7 +504,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
 
       await act(async () => {
         fireClick(nextBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(nextBtn.disabled, false)
       assert.equal(document.activeElement, nextBtn)
@@ -558,7 +513,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       page2HasMore = false
       await act(async () => {
         fireClick(nextBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(nextBtn.disabled, true)
       assert.equal(prevBtn.disabled, false)
@@ -568,7 +523,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       page2HasMore = true
       await act(async () => {
         fireClick(prevBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(prevBtn.disabled, false)
       assert.equal(document.activeElement, prevBtn)
@@ -577,7 +532,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       page1HasMore = true
       await act(async () => {
         fireClick(prevBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(prevBtn.disabled, true)
       assert.equal(nextBtn.disabled, false)
@@ -587,14 +542,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       page2HasMore = false
       await act(async () => {
         fireClick(nextBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(document.activeElement, prevBtn)
 
       page1HasMore = false
       await act(async () => {
         fireClick(prevBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(prevBtn.disabled, true)
       assert.equal(nextBtn.disabled, true)
@@ -639,7 +594,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     const { container, document, unmount } = render(<Users />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(getCalls, 1)
 
@@ -656,7 +611,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Delete User')!
       await act(async () => {
         fireClick(confirmBobDelete)
-        await flushAsync()
+        await flushPromises()
       })
       // Delete has not resolved yet: dialog stays open with confirm disabled and bob row is still mounted
       assert.equal(confirmBobDelete.disabled, true)
@@ -665,11 +620,13 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
           .querySelectorAll('button')
           .some((b) => b.textContent === 'Delete user bob')
       )
+      // Delete has not resolved yet: dialog stays open with confirm disabled and focus hasn't prematurely jumped
+      assert.equal(confirmBobDelete.disabled, true)
 
       await act(async () => {
         deleteGate!.resolve()
         deleteGate = null
-        await flushAsync()
+        await flushPromises()
       })
 
       assert.equal(getCalls, 1)
@@ -679,6 +636,12 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       assert.equal(document.activeElement, carolDelete)
 
       // 2. Delete last deletable user (carol) -> alice is disabled (self/sole manager), so focus falls back to #existing-users-heading
+      // 2. Delete last user (carol) -> focus moves to previous user (alice)'s Delete button with 0 GET /users refetches
+      await act(async () => {
+        fireClick(carolDelete)
+        await flushPromises()
+      })
+      assert.equal(getCalls, 1)
       const aliceDelete = container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete user alice')!
@@ -691,7 +654,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Delete User')!
       await act(async () => {
         fireClick(confirmCarolDelete)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(getCalls, 1)
       const heading = container.querySelector('#existing-users-heading')!
@@ -730,7 +693,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     const { container, document, unmount } = render(<Inventory />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       // 1. Delete middle product (Latte) via authoritative delta response -> focuses Mocha's Delete
@@ -744,7 +707,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
         fireClick(confirmLatteDelete)
-        await flushAsync()
+        await flushPromises()
       })
 
       const mochaDelete = container
@@ -762,14 +725,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
         fireClick(confirmMochaDelete)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(confirmMochaDelete.disabled, true)
 
       await act(async () => {
         reloadGate!.resolve()
         reloadGate = null
-        await flushAsync()
+        await flushPromises()
       })
       const espressoDelete = container
         .querySelectorAll('button')
@@ -785,7 +748,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
         fireClick(confirmEspressoDelete)
-        await flushAsync()
+        await flushPromises()
       })
       const productsHeading = container.querySelector('#products-heading')!
       assert.equal(productsHeading.getAttribute('tabindex'), '-1')

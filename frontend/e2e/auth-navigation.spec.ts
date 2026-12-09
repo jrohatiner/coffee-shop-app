@@ -30,7 +30,7 @@ const API_PREFIXES = [
 ]
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     return pathname.slice(4) || '/'
   }
@@ -451,6 +451,28 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           return
         }
         if (apiPath === '/inventory/' && req.method() === 'POST') {
+      (url) => getApiPath(url) !== null,
+      async (route) => {
+        const req = route.request()
+        if (req.resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        const url = new URL(req.url())
+        const apiPathname = url.pathname.startsWith('/api/')
+          ? url.pathname.slice(4)
+          : url.pathname
+        recordedCalls.push({ method: req.method(), pathname: apiPathname })
+
+        if (apiPathname === '/inventory/' && req.method() === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(products),
+          })
+          return
+        }
+        if (apiPathname === '/inventory/' && req.method() === 'POST') {
           const body = req.postDataJSON()
           const created = {
             id: 2,
@@ -467,6 +489,7 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           return
         }
         if (apiPath === '/orders/' && req.method() === 'GET') {
+        if (apiPathname === '/orders/' && req.method() === 'GET') {
           await route.fulfill({
             status: 200,
             contentType: 'application/json',
@@ -476,6 +499,7 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           return
         }
         if (apiPath === '/orders/' && req.method() === 'POST') {
+        if (apiPathname === '/orders/' && req.method() === 'POST') {
           const body = req.postDataJSON()
           const created = {
             id: 102,
@@ -514,12 +538,37 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
           })
           return
         }
+        }
+        if (apiPathname === '/users/' && req.method() === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(users),
+          })
+          return
+        }
+        if (apiPathname === '/users/' && req.method() === 'POST') {
+          const body = req.postDataJSON()
+          const created = {
+            id: 2,
+            username: body.username,
+            is_manager: Boolean(body.is_manager),
+          }
+          users = [...users, created]
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(created),
+          })
+          return
+        }
 
         await route.fulfill({
           status: 404,
           contentType: 'application/json',
           body: JSON.stringify({
             detail: `Unexpected request ${req.method()} ${apiPath}`,
+            detail: `Unexpected request ${req.method()} ${apiPathname}`,
           }),
         })
       }

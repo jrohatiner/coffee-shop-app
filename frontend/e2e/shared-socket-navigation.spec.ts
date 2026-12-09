@@ -29,6 +29,28 @@ function createJwt(
 
 function getApiPath(url: URL): string {
   return url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname
+const API_PREFIXES = [
+  '/auth',
+  '/dashboard',
+  '/orders',
+  '/inventory',
+  '/reports',
+  '/users',
+]
+
+function getApiPath(url: URL): string | null {
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
 }
 
 async function mockRestApi(page: Page, validJwt: string) {
@@ -48,6 +70,10 @@ async function mockRestApi(page: Page, validJwt: string) {
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.continue()
+    (url) => getApiPath(url) !== null,
+    async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
         return
       }
       const apiPath = getApiPath(new URL(route.request().url()))
@@ -86,6 +112,7 @@ async function mockRestApi(page: Page, validJwt: string) {
         return
       }
       if (apiPath === '/orders/') {
+      if (apiPath === '/orders') {
         await route.fulfill({
           status: 200,
           headers: { ...CORS_HEADERS, 'x-has-more': 'false' },
@@ -96,11 +123,13 @@ async function mockRestApi(page: Page, validJwt: string) {
               status: 'pending',
               created_at: '2026-12-07T15:30:00Z',
             },
+            { id: 101, status: 'pending', created_at: '2026-12-07T15:30:00Z' },
           ]),
         })
         return
       }
       if (apiPath === '/inventory/') {
+      if (apiPath === '/inventory') {
         await route.fulfill({
           status: 200,
           headers: CORS_HEADERS,
@@ -144,6 +173,7 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
     })
 
     await page.routeWebSocket('**/ws/socket.io/**', (wsRoute) => {
+    await page.routeWebSocket(/\/ws\/socket\.io\//, (wsRoute) => {
       const idx = wsConnections.length + 1
       const entry = {
         url: wsRoute.url(),
@@ -225,6 +255,7 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })
     ).toBeVisible()
+    await expect(page.getByRole('rowheader', { name: '101' })).toBeVisible()
 
     const politeRegion = page.getByTestId('toast-live-polite')
     wsConnections[0].route.send(

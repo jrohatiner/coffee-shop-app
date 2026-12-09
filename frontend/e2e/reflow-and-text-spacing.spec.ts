@@ -68,6 +68,7 @@ async function mockAllApis(page: Page) {
 
   await page.route(
     (url) => getApiPath(url) === '/inventory/',
+    /\/inventory\/?(\?.*)?$/,
     fulfillJson([
       {
         id: 1,
@@ -103,6 +104,7 @@ async function mockAllApis(page: Page) {
 
   await page.route(
     (url) => getApiPath(url) === '/orders/',
+    /\/orders\/?(\?.*)?$/,
     fulfillJson(
       [
         {
@@ -133,6 +135,7 @@ async function mockAllApis(page: Page) {
 
   await page.route(
     (url) => getApiPath(url) === '/users/',
+    /\/users\/?(\?.*)?$/,
     fulfillJson([
       {
         id: 1,
