@@ -27,56 +27,41 @@ function createJwt(
   return `${header}.${payload}.sig`
 }
 
-const API_PREFIXES = [
-  '/auth',
-  '/dashboard',
-  '/orders',
-  '/inventory',
-  '/reports',
-  '/users',
-]
-
 function getApiPath(url: URL): string | null {
-  const pathname = url.pathname.replace(/\/+$/, '') || '/'
-  if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return pathname.slice(4) || '/'
+  if (url.pathname.startsWith('/api/')) {
+    return url.pathname.slice(4).replace(/\/+$/, '') || '/'
   }
   if (
-    API_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
-    )
+    url.origin === 'http://localhost:8000' &&
+    !url.pathname.startsWith('/ws/')
   ) {
-    return pathname
+    return url.pathname.replace(/\/+$/, '') || '/'
   }
   return null
 }
 
-async function mockRestApi(page: Page, validJwt: string) {
+async function mockRestApi(
+  page: Page,
+  validJwt: string,
+  capturedSocketHeaders?: Array<{ path: string; socketId: string | null }>
+) {
   await page.route(
-    (url) => !url.pathname.startsWith('/ws/') && getApiPath(url) !== null,
-    (url) => {
-      const p = url.pathname.replace(/^\/api/, '')
-      return [
-        '/auth',
-        '/dashboard',
-        '/orders',
-        '/inventory',
-        '/reports',
-        '/users',
-      ].some((prefix) => p === prefix || p.startsWith(`${prefix}/`))
-    },
     (url) => getApiPath(url) !== null,
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
         return
       }
-      const url = new URL(route.request().url())
-      const apiPath = url.pathname.replace(/^\/api/, '')
-      const apiPath = getApiPath(new URL(route.request().url()))
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return
+      }
+      const apiPath = getApiPath(new URL(route.request().url()))
+      if (apiPath && capturedSocketHeaders) {
+        capturedSocketHeaders.push({
+          path: apiPath,
+          socketId: route.request().headers()['x-socket-id'] ?? null,
+        })
       }
       if (apiPath === '/auth/token') {
         await route.fulfill({
@@ -108,24 +93,17 @@ async function mockRestApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/orders' || apiPath === '/orders/') {
       if (apiPath === '/orders') {
         await route.fulfill({
           status: 200,
           headers: { ...CORS_HEADERS, 'x-has-more': 'false' },
           contentType: 'application/json',
           body: JSON.stringify([
-            {
-              id: 101,
-              status: 'pending',
-              created_at: '2026-12-07T15:30:00Z',
-            },
             { id: 101, status: 'pending', created_at: '2026-12-07T15:30:00Z' },
           ]),
         })
         return
       }
-      if (apiPath === '/inventory' || apiPath === '/inventory/') {
       if (apiPath === '/inventory') {
         await route.fulfill({
           status: 200,
@@ -173,17 +151,7 @@ test.describe('Route-gated dynamic Socket.IO loading, shared realtime session, a
       await route.abort()
     })
 
-    await page.routeWebSocket(
-      (url) => url.pathname.startsWith('/ws/socket.io/'),
-      (wsRoute) => {
-        const idx = wsConnections.length + 1
-        const entry = {
-          url: wsRoute.url(),
-          route: wsRoute,
-          closed: false,
-          clientFrames: [] as string[],
     await page.routeWebSocket('**/ws/socket.io/**', (wsRoute) => {
-    await page.routeWebSocket(/\/ws\/socket\.io\//, (wsRoute) => {
       const idx = wsConnections.length + 1
       const entry = {
         url: wsRoute.url(),
@@ -218,6 +186,20 @@ test.describe('Route-gated dynamic Socket.IO loading, shared realtime session, a
         }).replace(/^/, '0')
       )
     })
+    await mockRestApi(page, validJwt, capturedSocketHeaders)
+
+    // Non-realtime route (/dashboard) opens 0 Socket.IO connections and omits X-Socket-Id
+    await page.goto('/dashboard')
+    await expect(
+      page.getByRole('heading', { name: 'Dashboard', level: 1 })
+    ).toBeVisible()
+    await page.waitForTimeout(250)
+    expect(wsConnections).toHaveLength(0)
+    expect(pollingRequests).toEqual([])
+    const dashboardReq = capturedSocketHeaders.find(
+      (r) => r.path === '/dashboard/summary'
+    )
+    expect(dashboardReq?.socketId ?? null).toBeNull()
 
     const nav = page.getByRole('navigation', { name: 'Primary' })
 
@@ -271,6 +253,12 @@ test.describe('Route-gated dynamic Socket.IO loading, shared realtime session, a
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })
     ).toBeVisible()
+    await expect.poll(() => wsConnections.length).toBe(2)
+    await expect
+      .poll(() =>
+        wsConnections[1]?.clientFrames.some((f) => f.startsWith('40'))
+      )
+      .toBe(true)
     await expect(page.getByRole('rowheader', { name: '101' })).toBeVisible()
 
     const politeRegion = page.getByTestId('toast-live-polite')

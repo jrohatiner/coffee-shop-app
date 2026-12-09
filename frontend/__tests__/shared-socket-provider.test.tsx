@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import TestRenderer, { act } from 'react-test-renderer'
@@ -46,18 +45,6 @@ interface FakeSocket {
   listenerCount: (event: string) => number
 }
 
-const routerModule = requireModule('next/router') as {
-  useRouter: () => FakeRouter
-}
-const socketIoModule = requireModule('socket.io-client') as {
-  io: (origin: unknown, options: Record<string, unknown>) => FakeSocket
-}
-
-import App, { PageWithTitle } from '../pages/_app'
-import Dashboard from '../pages/dashboard'
-import Inventory from '../pages/inventory'
-import Login from '../pages/login'
-import Orders from '../pages/orders'
 import {
   createMemoryStorage,
   createTestJwt,
@@ -286,7 +273,7 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     }
   })
 
-  it('keeps 1 WebSocket-first session across 6 route steps, cleans up page listeners, and fires each toast once', async () => {
+  it('keeps 1 WebSocket-first session across /orders <-> /inventory transitions, disconnects on /dashboard, reconnects on return, and fires each toast once', async () => {
     storage.setItem(
       'token',
       createTestJwt({
@@ -483,7 +470,15 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
   })
 
   it('opens zero Socket.IO connections on non-realtime routes (/, /login, /dashboard, /reports, /users)', async () => {
-    storage.setItem('token', makeJwt('manager@coffee.test', 3600, true, 1))
+    storage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'manager@coffee.test',
+        expOffsetSeconds: 3600,
+        is_manager: true,
+        user_id: 1,
+      })
+    )
 
     const nonRealtimeRoutes = [
       '/',
@@ -717,7 +712,15 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
   })
 
   it('does not leak a socket when unmounted immediately before async Socket.IO import resolves', async () => {
-    storage.setItem('token', makeJwt('barista@coffee.test', 3600, false, 6))
+    storage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'barista@coffee.test',
+        expOffsetSeconds: 3600,
+        is_manager: false,
+        user_id: 6,
+      })
+    )
     currentRouter = {
       ...currentRouter,
       pathname: '/orders',

@@ -47,13 +47,20 @@ import {
   StockDelta,
   toOrderSummary,
 } from '../lib/orderState'
-import { getApiErrorDetail, OrderItemOut, OrderStatus } from '../types/api'
+import {
+  getApiErrorDetail,
+  OrderItemOut,
+  OrderStatus,
+  unrefTimer,
+} from '../types/api'
 
 export type Product = ProductItem
 export type Order = OrderSummary & { items?: OrderItemOut[] }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
 const DEFAULT_PAGE_SIZE = 20
+const PRODUCTS_PAGE_SIZE = 20
+const PRODUCT_SEARCH_DEBOUNCE_MS = 250
 const PICKER_ROW_STRIDE_PX = 70
 const PICKER_DEFAULT_VIEWPORT_PX = 320
 const PICKER_OVERSCAN = 3
@@ -597,9 +604,6 @@ export const OrdersTable = memo(function OrdersTable({
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
   return (
-    <div className="relative overflow-x-auto">
-      <Table caption="Orders" hideCaption stackOnMobile>
-        <TableHeader>
     <Table caption="Orders" hideCaption stackOnMobile>
       <TableHeader>
         <TableRow>
