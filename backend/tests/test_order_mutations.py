@@ -226,21 +226,26 @@ def test_env(monkeypatch):
         def _override_current_user():
             return models.User(id=user_id, username="barista", is_manager=False)
 
+        previous_overrides = dict(app.dependency_overrides)
         app.dependency_overrides[get_db] = _override_get_db
         app.dependency_overrides[auth.get_current_user] = _override_current_user
 
         client = TestClient(app)
         tracker.reset()
 
-        yield {
-            "app": app,
-            "client": client,
-            "SessionLocal": TestingSessionLocal,
-            "tracker": tracker,
-            "product_ids": product_ids,
-            "emit_mock": emit_mock,
-            "emit_events": emit_events,
-        }
+        try:
+            yield {
+                "app": app,
+                "client": client,
+                "SessionLocal": TestingSessionLocal,
+                "tracker": tracker,
+                "product_ids": product_ids,
+                "emit_mock": emit_mock,
+                "emit_events": emit_events,
+            }
+        finally:
+            app.dependency_overrides.clear()
+            app.dependency_overrides.update(previous_overrides)
     finally:
         if engine.dialect.name != "postgresql":
             Base.metadata.drop_all(bind=engine)
@@ -367,6 +372,7 @@ def pg_test_env(monkeypatch):
     def _override_current_user():
         return models.User(id=user_id, username="barista", is_manager=False)
 
+    previous_overrides = dict(app.dependency_overrides)
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[auth.get_current_user] = _override_current_user
 
@@ -386,6 +392,8 @@ def pg_test_env(monkeypatch):
             "emit_events": emit_events,
         }
     finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous_overrides)
         engine.dispose()
         with admin_engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
@@ -978,6 +986,10 @@ def test_database_engine_executemany_mode_setup():
     assert pg_kwargs == {
         "pool_pre_ping": True,
         "connect_args": {},
+        "pool_size": database.DEFAULT_DB_POOL_SIZE,
+        "max_overflow": database.DEFAULT_DB_MAX_OVERFLOW,
+        "pool_timeout": database.DEFAULT_DB_POOL_TIMEOUT,
+        "pool_recycle": database.DEFAULT_DB_POOL_RECYCLE,
         "executemany_mode": "values_plus_batch",
     }
     pg_engine = create_engine(pg_short, **pg_kwargs)

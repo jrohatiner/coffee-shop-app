@@ -5,6 +5,12 @@ import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
 import api from '../lib/api'
 import { clearToasts } from '../components/ui/use-toast'
 import { fireClick, render } from './test-dom'
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  getText,
+} from './test-helpers'
 import Inventory, { ProductRow, ReadOnlyProductRow } from '../pages/inventory'
 import Orders, {
   OrderCreator,
@@ -20,37 +26,6 @@ const jsxRuntimeModule = requireModule('react/jsx-runtime')
 
 type SocketHandler = (...args: unknown[]) => void
 
-function makeValidJwt(is_manager = true, user_id = 1): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: is_manager ? 'manager@coffee.test' : 'barista@coffee.test',
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
 function makeCatalog(count: number) {
   return Array.from({ length: count }, (_, idx) => ({
     id: idx + 1,
@@ -58,12 +33,6 @@ function makeCatalog(count: number) {
     price: Number((3 + (idx % 10) * 0.25).toFixed(2)),
     stock: 20 + (idx % 30),
   }))
-}
-
-function getText(node: ReactTestInstance): string {
-  return node.children
-    .map((child) => (typeof child === 'string' ? child : getText(child)))
-    .join('')
 }
 
 function findButtonByLabel(
@@ -79,12 +48,6 @@ function findButtonByLabel(
   })
   assert.ok(btn, `Expected button "${label}"`)
   return btn
-}
-
-async function flushPromises() {
-  for (let i = 0; i < 4; i++) {
-    await Promise.resolve()
-  }
 }
 
 describe('Catalog virtualization, pagination, and state isolation at 500 products', () => {
@@ -119,7 +82,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
 
     clearToasts()
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt(true))
+    storage.setItem('token', createTestJwt({ is_manager: true }))
     ;(globalThis as Record<string, unknown>).localStorage = storage
   })
 
@@ -165,9 +128,19 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
 
   it('paginates 500 inventory products to 20 ProductRow fieldsets, preserves unsaved drafts across pages, and refreshes clean fields on stock_update', async () => {
     const catalog = makeCatalog(500)
-    api.get = (async (url: string) => {
+    api.get = (async (
+      url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
       assert.ok(url === '/inventory' || url === '/inventory/')
-      return { data: catalog }
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: catalog.slice(offset, offset + limit),
+        headers: {
+          'x-has-more': String(offset + limit < catalog.length),
+        },
+      }
     }) as typeof api.get
 
     const RowType =
@@ -205,6 +178,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       // Navigate to Page 2 (items 21..40)
       await act(async () => {
         nextBtn.props.onClick()
+        await flushPromises()
       })
 
       const rowsPage2 = renderer.root.findAllByType(RowType)
@@ -224,6 +198,8 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       })
 
       // Live stock_update arrives for Drink #1 (off-page) and Drink #21 (on-page)
+      catalog[0] = { ...catalog[0], stock: 11 }
+      catalog[20] = { ...catalog[20], stock: 7 }
       await act(async () => {
         for (const cb of socketListeners['stock_update'] || []) {
           cb({
@@ -247,6 +223,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       // Return to Page 1 -> Drink #1 retains unsaved Name draft AND reflects updated clean Stock ('11')
       await act(async () => {
         findButtonByLabel(renderer.root, 'Previous').props.onClick()
+        await flushPromises()
       })
 
       const restoredRow1Inputs = renderer.root
@@ -260,11 +237,27 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   })
 
   it('clamps Inventory page and hands off focus cleanly when deleting the sole product on the final page or paginating read-only catalog', async () => {
-    const twentyOneProducts = makeCatalog(21)
-    api.get = (async () => ({ data: twentyOneProducts })) as typeof api.get
-    api.delete = (async () => ({
-      data: { detail: 'Product deleted' },
-    })) as typeof api.delete
+    let twentyOneProducts = makeCatalog(21)
+    api.get = (async (
+      _url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: twentyOneProducts.slice(offset, offset + limit),
+        headers: {
+          'x-has-more': String(offset + limit < twentyOneProducts.length),
+        },
+      }
+    }) as typeof api.get
+    api.delete = (async (url: string) => {
+      const id = Number(url.split('/').pop())
+      twentyOneProducts = twentyOneProducts.filter((p) => p.id !== id)
+      return {
+        data: { detail: 'Product deleted' },
+      }
+    }) as typeof api.delete
 
     const view = render(<Inventory />)
     try {
@@ -276,7 +269,10 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       const nextBtn = view.container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Next')!
-      fireClick(nextBtn)
+      await act(async () => {
+        fireClick(nextBtn)
+        await flushPromises()
+      })
 
       // Page 2 mounts only item #21, and Next became disabled so focus moved to Previous
       assert.equal(view.container.querySelectorAll('fieldset').length, 1)
@@ -285,7 +281,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         .find((b) => b.textContent === 'Previous')!
       assert.equal(view.document.activeElement, prevBtn)
 
-      // Delete sole product (#21) on Page 2 -> clamps back to Page 1 (20 items) and moves focus without dropping to body
+      // Delete sole product (#21) on Page 2 -> confirm modal -> clamps back to Page 1 (20 items) and moves focus without dropping to body
       const delete21 = view.container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete Drink #21')!
@@ -307,9 +303,29 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
 
     // Also verify read-only staff persona paginates 500 items to 20 ReadOnlyProductRow elements
     const staffStorage = createMemoryStorage()
-    staffStorage.setItem('token', makeValidJwt(false, 2))
+    staffStorage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'barista@coffee.test',
+        is_manager: false,
+        user_id: 2,
+      })
+    )
     ;(globalThis as Record<string, unknown>).localStorage = staffStorage
-    api.get = (async () => ({ data: makeCatalog(500) })) as typeof api.get
+    const fiveHundredProducts = makeCatalog(500)
+    api.get = (async (
+      _url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: fiveHundredProducts.slice(offset, offset + limit),
+        headers: {
+          'x-has-more': String(offset + limit < fiveHundredProducts.length),
+        },
+      }
+    }) as typeof api.get
 
     const ReadOnlyType =
       (ReadOnlyProductRow as unknown as { type?: React.ElementType }).type ??
