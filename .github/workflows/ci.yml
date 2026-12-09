@@ -169,6 +169,7 @@ jobs:
           set -euo pipefail
           npm run typecheck
           npm run lint
+          npm run lint:tokens
           npm run format:check
           npm run test:unit
 
