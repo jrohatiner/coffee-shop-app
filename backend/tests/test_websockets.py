@@ -75,7 +75,10 @@ def reset_db(monkeypatch):
         db.commit()
     finally:
         db.close()
-    yield
+    try:
+        yield
+    finally:
+        database.SessionLocal.configure(bind=prev_bind)
 
 
 @pytest.fixture

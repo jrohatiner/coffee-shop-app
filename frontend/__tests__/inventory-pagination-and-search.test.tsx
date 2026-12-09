@@ -66,6 +66,13 @@ const mockSocket = {
 }
 
 jest.mock('../hooks/useSocket', () => ({
+  detachSocketListener: (
+    socket: typeof mockSocket | null | undefined,
+    event: string,
+    handler: Listener
+  ) => {
+    socket?.off(event, handler)
+  },
   useSocket: (onReady?: (s: typeof mockSocket) => (() => void) | void) => {
     React.useEffect(() => {
       if (onReady) return onReady(mockSocket)

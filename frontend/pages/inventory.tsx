@@ -7,6 +7,7 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import { detachSocketListener, useSocket } from '../hooks/useSocket'
 import {
   shouldTrackLocalEcho,
@@ -34,6 +35,17 @@ export type ProductDraft = {
 const DEFAULT_INVENTORY_PAGE_SIZE = 20
 const SEARCH_DEBOUNCE_MS = 250
 const EMPTY_DIRTY_DRAFT: Partial<ProductDraft> = {}
+
+const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
+  if (
+    timer &&
+    typeof timer === 'object' &&
+    'unref' in timer &&
+    typeof (timer as { unref?: unknown }).unref === 'function'
+  ) {
+    ;(timer as { unref: () => void }).unref()
+  }
+}
 
 export const CreateProductForm = memo(function CreateProductForm({
   onCreated,
@@ -717,8 +729,9 @@ export default function Inventory() {
         draftsRef.current.delete(id)
         if (hasDeleteDetail(res?.data)) {
           stockEcho.arm(stockEchoToken)
-          setProducts((prev) => {
-            const next = reconcileProductsDelta(prev, {
+          const next = reconcileProductsDelta(
+            productsRef.current,
+            {
               updated: [],
               deleted_ids: [id],
             },

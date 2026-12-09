@@ -54,11 +54,24 @@ export type Order = OrderSummary & { items?: OrderItemOut[] }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
 const DEFAULT_PAGE_SIZE = 20
+const PRODUCTS_PAGE_SIZE = 20
+const PRODUCT_SEARCH_DEBOUNCE_MS = 250
 const PICKER_ROW_STRIDE_PX = 70
 const PICKER_DEFAULT_VIEWPORT_PX = 320
 const PICKER_OVERSCAN = 3
 const PICKER_DEFAULT_VISIBLE_ROWS =
   Math.ceil(PICKER_DEFAULT_VIEWPORT_PX / PICKER_ROW_STRIDE_PX) + 1
+
+const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
+  if (
+    timer &&
+    typeof timer === 'object' &&
+    'unref' in timer &&
+    typeof (timer as { unref?: unknown }).unref === 'function'
+  ) {
+    ;(timer as { unref: () => void }).unref()
+  }
+}
 
 export const ProductOrderRow = memo(function ProductOrderRow({
   product,
@@ -597,9 +610,6 @@ export const OrdersTable = memo(function OrdersTable({
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
   return (
-    <div className="relative overflow-x-auto">
-      <Table caption="Orders" hideCaption stackOnMobile>
-        <TableHeader>
     <Table caption="Orders" hideCaption stackOnMobile>
       <TableHeader>
         <TableRow>
