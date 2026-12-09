@@ -114,7 +114,7 @@ export const CreateUserForm = memo(function CreateUserForm({
   }
 
   return (
-    <div className="border rounded p-4 flex flex-col gap-3 max-w-lg">
+    <div className="border rounded p-3 sm:p-4 flex flex-col gap-3 max-w-lg">
       <h2 className="font-semibold">Create</h2>
       <Input
         label="Username"
@@ -384,10 +384,9 @@ export default function Users() {
         const detail = getApiErrorDetail(err, fallback).trim() || fallback
         usersRef.current = []
         setUsers([])
-        setLoadError(detail)
         viewStateRef.current = { page, pageSize, hasMore: false }
         setHasMore(false)
-        setLoadError(detail.trim() || fallback)
+        setLoadError(detail)
         setIsLoading(false)
         if (paginationHandoffRef.current) {
           paginationHandoffRef.current.commit()
@@ -640,7 +639,7 @@ export default function Users() {
           onUnauthorized={handleUnauthorized}
         />
       )}
-      <div className="border rounded p-4 flex flex-col gap-2">
+      <div className="border rounded p-3 sm:p-4 flex flex-col gap-2">
         <h2
           id="existing-users-heading"
           ref={existingUsersHeadingRef}

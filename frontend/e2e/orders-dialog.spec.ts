@@ -53,18 +53,16 @@ function createMockJwt(): string {
 const API_PREFIXES = ['/orders', '/inventory']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
-  const normalize = (p: string) =>
-    p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p
-  if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return normalize(pathname.slice(4) || '/')
+  const normalized = url.pathname.replace(/\/+$/, '') || '/'
+  if (normalized === '/api' || normalized.startsWith('/api/')) {
+    return normalized.slice(4) || '/'
   }
   if (
     API_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
     )
   ) {
-    return normalize(pathname)
+    return normalized
   }
   return null
 }

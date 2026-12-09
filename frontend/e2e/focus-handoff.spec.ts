@@ -11,7 +11,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': '*',
   'Access-Control-Allow-Methods': '*',
-  'Access-Control-Expose-Headers': 'x-has-more',
+  'Access-Control-Expose-Headers': 'x-has-more, x-next-cursor',
 }
 
 const API_PREFIXES = ['/orders', '/inventory', '/users']
@@ -23,12 +23,13 @@ function getApiPath(url: URL): string | null {
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     return normalize(pathname.slice(4) || '/')
   }
+  const normalized = normalize(pathname)
   if (
     API_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
     )
   ) {
-    return normalize(pathname)
+    return normalized
   }
   return null
 }

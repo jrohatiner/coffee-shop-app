@@ -26,7 +26,11 @@ import {
   TableCell,
 } from '../components/ui/Table'
 import OrderDetailModal from '../components/OrderDetailModal'
-import { useSocket } from '../hooks/useSocket'
+import { detachSocketListener, useSocket } from '../hooks/useSocket'
+import {
+  shouldTrackLocalEcho,
+  useLocalEchoSuppression,
+} from '../hooks/useLocalEchoSuppression'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -55,7 +59,8 @@ export type Order = OrderSummary & { items?: OrderItemOut[] }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
 const DEFAULT_PAGE_SIZE = 20
-const LOCAL_SOCKET_ECHO_TTL_MS = 1500
+const PRODUCTS_PAGE_SIZE = 20
+const PRODUCT_SEARCH_DEBOUNCE_MS = 250
 const PICKER_ROW_STRIDE_PX = 70
 const PICKER_DEFAULT_VIEWPORT_PX = 320
 const PICKER_OVERSCAN = 3
@@ -248,12 +253,26 @@ export const OrderCreator = memo(function OrderCreator({
   products,
   isProductsLoading = false,
   productsError = null,
+  productSearch = '',
+  onProductSearchChange,
+  productsHasMore = false,
+  isLoadingMoreProducts = false,
+  onLoadMoreProducts,
+  lastStockDelta = null,
+  authoritativeCatalogIds = null,
   onOrderCreated,
   onSubmitOrder,
 }: {
   products: Product[]
   isProductsLoading?: boolean
   productsError?: string | null
+  productSearch?: string
+  onProductSearchChange?: (value: string) => void
+  productsHasMore?: boolean
+  isLoadingMoreProducts?: boolean
+  onLoadMoreProducts?: () => void
+  lastStockDelta?: StockDelta | null
+  authoritativeCatalogIds?: Set<number> | null
   onOrderCreated: () => void | Promise<unknown>
   onSubmitOrder?: (payload: {
     status: OrderStatus
@@ -261,6 +280,7 @@ export const OrderCreator = memo(function OrderCreator({
   }) => Promise<boolean | void>
 }) {
   const [cart, setCart] = useState<Record<number, number>>({})
+  const [cartProducts, setCartProducts] = useState<Record<number, Product>>({})
   const [status, setStatus] = useState<OrderStatus>('pending')
   const [orderError, setOrderError] = useState<string | null>(null)
 
@@ -269,10 +289,87 @@ export const OrderCreator = memo(function OrderCreator({
   const statusRef = useRef(status)
   statusRef.current = status
 
-  const productById = useMemo(
-    () => new Map<number, Product>(products.map((p) => [p.id, p])),
-    [products]
-  )
+  useEffect(() => {
+    if (!lastStockDelta) return
+    const deletedSet = new Set<number>(lastStockDelta.deleted_ids)
+    const updatedById = new Map<number, Product>(
+      lastStockDelta.updated
+        .filter((p) => !deletedSet.has(p.id))
+        .map((p) => [p.id, p])
+    )
+    if (deletedSet.size > 0) {
+      setCart((prev) => {
+        let changed = false
+        const next: Record<number, number> = {}
+        for (const [pidStr, qty] of Object.entries(prev)) {
+          const pid = Number(pidStr)
+          if (deletedSet.has(pid)) {
+            changed = true
+          } else {
+            next[pid] = qty
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+    if (deletedSet.size > 0 || updatedById.size > 0) {
+      setCartProducts((prev) => {
+        let changed = false
+        const next: Record<number, Product> = {}
+        for (const [pidStr, existing] of Object.entries(prev)) {
+          const pid = Number(pidStr)
+          if (deletedSet.has(pid)) {
+            changed = true
+            continue
+          }
+          const incoming = updatedById.get(pid)
+          if (
+            incoming &&
+            (incoming.name !== existing.name ||
+              incoming.price !== existing.price ||
+              incoming.stock !== existing.stock)
+          ) {
+            next[pid] = incoming
+            changed = true
+          } else {
+            next[pid] = existing
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+  }, [lastStockDelta])
+
+  useEffect(() => {
+    if (!authoritativeCatalogIds) return
+    setCartProducts((prev) => {
+      let changed = false
+      const next: Record<number, Product> = {}
+      for (const [pidStr, prod] of Object.entries(prev)) {
+        const pid = Number(pidStr)
+        if (authoritativeCatalogIds.has(pid)) {
+          next[pid] = prod
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [authoritativeCatalogIds])
+
+  const productById = useMemo(() => {
+    const map = new Map<number, Product>()
+    for (const [idStr, prod] of Object.entries(cartProducts)) {
+      map.set(Number(idStr), prod)
+    }
+    for (const p of products) {
+      map.set(p.id, p)
+    }
+    return map
+  }, [cartProducts, products])
+
+  const productByIdRef = useRef(productById)
+  productByIdRef.current = productById
 
   const setQty = useCallback((pid: number, qty: number) => {
     const normalizedQty = Number.isNaN(qty) ? 0 : qty
@@ -288,6 +385,17 @@ export const OrderCreator = memo(function OrderCreator({
       }
       if (prev[pid] === normalizedQty) return prev
       return { ...prev, [pid]: normalizedQty }
+    })
+    setCartProducts((prev) => {
+      if (normalizedQty <= 0) {
+        if (!(pid in prev)) return prev
+        const next = { ...prev }
+        delete next[pid]
+        return next
+      }
+      const match = productByIdRef.current.get(pid)
+      if (!match || prev[pid] === match) return prev
+      return { ...prev, [pid]: match }
     })
   }, [])
 
@@ -321,6 +429,7 @@ export const OrderCreator = memo(function OrderCreator({
       setOrderError(null)
       toast({ title: 'Order created' })
       setCart({})
+      setCartProducts({})
       setStatus('pending')
       if (!reconciledInPlace) {
         await onOrderCreated()
@@ -342,6 +451,18 @@ export const OrderCreator = memo(function OrderCreator({
       <div className="grid md:grid-cols-2 gap-4">
         <div className="flex flex-col gap-2">
           <div className="font-medium">Pick Products</div>
+          {onProductSearchChange && (
+            <Input
+              id="order-product-search"
+              label="Search products"
+              type="search"
+              placeholder="Filter products by name..."
+              value={productSearch}
+              onChange={(e) =>
+                onProductSearchChange((e.target as HTMLInputElement).value)
+              }
+            />
+          )}
           {isProductsLoading && (
             <div
               role="status"
@@ -360,7 +481,9 @@ export const OrderCreator = memo(function OrderCreator({
               aria-live="polite"
               className="text-sm text-gray-700"
             >
-              No products available.
+              {productSearch.trim()
+                ? 'No matching products.'
+                : 'No products available.'}
             </div>
           )}
           {!productsError && (
@@ -369,6 +492,16 @@ export const OrderCreator = memo(function OrderCreator({
               cart={cart}
               onChangeQty={setQty}
             />
+          )}
+          {!productsError && productsHasMore && onLoadMoreProducts && (
+            <Button
+              type="button"
+              disabled={isLoadingMoreProducts}
+              className="self-start disabled:opacity-50 disabled:pointer-events-none"
+              onClick={onLoadMoreProducts}
+            >
+              {isLoadingMoreProducts ? 'Loading more...' : 'Load more products'}
+            </Button>
           )}
         </div>
 
@@ -410,7 +543,10 @@ export const OrderRow = memo(function OrderRow({
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
   const contextLabel = `order #${order.id}`
-  const displayDate = formattedCreatedAt ?? formatOrderDate(order.created_at)
+  const displayDate = useMemo(
+    () => formattedCreatedAt ?? formatOrderDate(order.created_at),
+    [formattedCreatedAt, order.created_at]
+  )
   const setViewButtonRef = useCallback(
     (el: HTMLButtonElement | null) => {
       onRegisterViewButton?.(order.id, el)
@@ -467,15 +603,6 @@ export const OrdersTable = memo(function OrdersTable({
   onRegisterViewButton?: (id: number, el: HTMLButtonElement | null) => void
   onRegisterCancelButton?: (id: number, el: HTMLButtonElement | null) => void
 }) {
-  const orderRows = useMemo(
-    () =>
-      orders.map((order) => ({
-        order,
-        formattedCreatedAt: formatOrderDate(order.created_at),
-      })),
-    [orders]
-  )
-
   return (
     <Table caption="Orders" hideCaption stackOnMobile>
       <TableHeader>
@@ -487,11 +614,10 @@ export const OrdersTable = memo(function OrdersTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {orderRows.map(({ order: o, formattedCreatedAt }) => (
+        {orders.map((o) => (
           <OrderRow
             key={o.id}
             order={o}
-            formattedCreatedAt={formattedCreatedAt}
             onSelect={onSelect}
             onCancel={onCancel}
             onRegisterViewButton={onRegisterViewButton}
@@ -627,7 +753,19 @@ export default function Orders() {
   const [isCancelling, setIsCancelling] = useState<boolean>(false)
   const [products, setProducts] = useState<Product[]>([])
   const [isProductsLoading, setIsProductsLoading] = useState<boolean>(true)
+  const [isLoadingMoreProducts, setIsLoadingMoreProducts] =
+    useState<boolean>(false)
+  const [productsHasMore, setProductsHasMore] = useState<boolean>(false)
   const [productsError, setProductsError] = useState<string | null>(null)
+  const [productSearchInput, setProductSearchInput] = useState<string>('')
+  const [productSearchQuery, setProductSearchQuery] = useState<string>('')
+  const [lastStockDelta, setLastStockDelta] = useState<StockDelta | null>(null)
+  const [authoritativeCatalogIds, setAuthoritativeCatalogIds] =
+    useState<Set<number> | null>(null)
+  const productsRef = useRef<Product[]>(products)
+  productsRef.current = products
+  const productSearchQueryRef = useRef<string>(productSearchQuery)
+  productSearchQueryRef.current = productSearchQuery
 
   const [pagination, setPagination] = useState<{
     page: number
@@ -711,11 +849,10 @@ export default function Orders() {
   const requestSeqRef = useRef(0)
   const productsSeqRef = useRef(0)
   const socketInstanceRef = useRef<Socket | null>(null)
-  const pendingLocalCreatesRef = useRef<ReturnType<typeof setTimeout>[]>([])
-  const pendingLocalCancelsRef = useRef<
-    Map<number, ReturnType<typeof setTimeout> | null>
-  >(new Map())
-  const pendingLocalStockRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const echoSuppression = useLocalEchoSuppression()
+  const createEcho = echoSuppression.queue('new_order')
+  const cancelEcho = echoSuppression.keyed<number>('order_cancelled')
+  const stockEcho = echoSuppression.queue('stock_update')
 
   const ordersRef = useRef(orders)
   ordersRef.current = orders
@@ -795,7 +932,12 @@ export default function Orders() {
 
   const applyStockDelta = useCallback((delta: StockDelta) => {
     setProductsError(null)
-    setProducts((prev) => reconcileProductsDelta(prev, delta))
+    setProducts((prev) => {
+      const next = reconcileProductsDelta(prev, delta, { appendUnseen: false })
+      productsRef.current = next
+      return next
+    })
+    setLastStockDelta(delta)
   }, [])
 
   const fetchOrders = useCallback(() => {
@@ -874,33 +1016,91 @@ export default function Orders() {
       })
   }, [currentCursor, pageSize, statusFilter, dateFilter])
 
-  const loadProducts = useCallback(() => {
+  const loadProducts = useCallback((options?: { append?: boolean }) => {
+    const append = Boolean(options?.append)
     const seq = ++productsSeqRef.current
-    setIsProductsLoading(true)
+    if (append) {
+      setIsLoadingMoreProducts(true)
+    } else {
+      setIsProductsLoading(true)
+    }
     setProductsError(null)
+    const params: Record<string, string | number> = {
+      limit: PRODUCTS_PAGE_SIZE,
+      offset: append ? productsRef.current.length : 0,
+    }
+    const query = productSearchQueryRef.current
+    if (query) {
+      params.q = query
+    }
     return api
-      .get('/inventory/')
+      .get('/inventory/', { params })
       .then((r) => {
         if (seq !== productsSeqRef.current) return
         if (!Array.isArray(r?.data)) {
-          setProducts([])
+          if (!append) {
+            productsRef.current = []
+            setProducts([])
+          }
+          setProductsHasMore(false)
           setProductsError('Invalid products response from server')
           setIsProductsLoading(false)
+          setIsLoadingMoreProducts(false)
           return
         }
-        setProducts(r.data)
+        const loaded: Product[] = r.data
+        const headerHasMore = r.headers?.['x-has-more']
+        const more =
+          headerHasMore !== undefined
+            ? String(headerHasMore).toLowerCase() === 'true'
+            : loaded.length === PRODUCTS_PAGE_SIZE
+        if (append) {
+          setProducts((prev) => {
+            const seenIds = new Set(prev.map((p) => p.id))
+            const next = [...prev, ...loaded.filter((p) => !seenIds.has(p.id))]
+            productsRef.current = next
+            return next
+          })
+        } else {
+          productsRef.current = loaded
+          setProducts(loaded)
+        }
+        setProductsHasMore(more)
+        setAuthoritativeCatalogIds(
+          !append && !query && !more ? new Set(loaded.map((p) => p.id)) : null
+        )
         setProductsError(null)
         setIsProductsLoading(false)
+        setIsLoadingMoreProducts(false)
       })
       .catch((err: unknown) => {
         if (seq !== productsSeqRef.current) return
         const fallback = 'Failed to load products'
         const detail = getApiErrorDetail(err, fallback)
-        setProducts([])
+        if (!append) {
+          productsRef.current = []
+          setProducts([])
+          setProductsHasMore(false)
+        }
         setProductsError(detail.trim() || fallback)
         setIsProductsLoading(false)
+        setIsLoadingMoreProducts(false)
       })
   }, [])
+
+  const handleLoadMoreProducts = useCallback(() => {
+    loadProducts({ append: true })
+  }, [loadProducts])
+
+  useEffect(() => {
+    const trimmed = productSearchInput.trim()
+    if (trimmed === productSearchQuery) return
+    const timer = setTimeout(() => {
+      setProductSearchQuery(trimmed)
+    }, PRODUCT_SEARCH_DEBOUNCE_MS)
+    unrefTimer(timer)
+    return () => clearTimeout(timer)
+  }, [productSearchInput, productSearchQuery])
 
   const loadProductsRef = useRef(loadProducts)
   loadProductsRef.current = loadProducts
@@ -919,113 +1119,76 @@ export default function Orders() {
 
   useEffect(() => {
     if (username) {
-      loadProducts()
+      loadProducts({ append: false })
     }
-  }, [username, loadProducts])
+  }, [username, productSearchQuery, loadProducts])
 
   useEffect(() => {
-    const pendingCancels = pendingLocalCancelsRef.current
     const activeCancels = activeCancelHandoffIdsRef.current
     return () => {
       paginationHandoffRef.current?.cancel()
       paginationHandoffRef.current = null
       activeCancels.clear()
-      pendingLocalCreatesRef.current.forEach((t) => clearTimeout(t))
-      pendingLocalCreatesRef.current = []
-      pendingCancels.forEach((t) => {
-        if (t) clearTimeout(t)
-      })
-      pendingCancels.clear()
-      pendingLocalStockRef.current.forEach((t) => clearTimeout(t))
-      pendingLocalStockRef.current = []
     }
   }, [])
 
-  const handleSocketReady = useCallback((s: Socket) => {
-    socketInstanceRef.current = s
-    const handleNewOrder = (payload: unknown) => {
-      applyCreatedOrderRef.current(payload)
-      if (pendingLocalCreatesRef.current.length > 0) {
-        const timer = pendingLocalCreatesRef.current.shift()
-        if (timer) clearTimeout(timer)
-        return
-      }
-      toast({ title: 'New Order' })
-    }
-    const handleOrderCancelled = (payload: unknown) => {
-      applyCancelledOrderRef.current(payload)
-      const record =
-        payload && typeof payload === 'object'
-          ? (payload as Record<string, unknown>)
-          : null
-      const cancelledId =
-        typeof record?.order_id === 'number'
-          ? record.order_id
-          : typeof record?.id === 'number'
-            ? record.id
-            : undefined
-      if (
-        cancelledId != null &&
-        pendingLocalCancelsRef.current.has(cancelledId)
-      ) {
-        const timer = pendingLocalCancelsRef.current.get(cancelledId)
-        if (timer) clearTimeout(timer)
-        pendingLocalCancelsRef.current.delete(cancelledId)
-        return
-      }
-      if (cancelledId == null && pendingLocalCancelsRef.current.size > 0) {
-        const firstEntry = pendingLocalCancelsRef.current.entries().next().value
-        if (firstEntry) {
-          const [id, timer] = firstEntry
-          if (timer) clearTimeout(timer)
-          pendingLocalCancelsRef.current.delete(id)
+  const handleSocketReady = useCallback(
+    (s: Socket) => {
+      socketInstanceRef.current = s
+      const handleNewOrder = (payload: unknown) => {
+        applyCreatedOrderRef.current(payload)
+        if (createEcho.consume()) {
           return
         }
+        toast({ title: 'New Order' })
       }
-      toast({ title: 'Order cancelled' })
-    }
-    const handleStockUpdate = (payload?: unknown) => {
-      const delta = parseStockDelta(payload)
-      if (pendingLocalStockRef.current.length > 0) {
-        const timer = pendingLocalStockRef.current.shift()
-        if (timer) clearTimeout(timer)
+      const handleOrderCancelled = (payload: unknown) => {
+        applyCancelledOrderRef.current(payload)
+        const record =
+          payload && typeof payload === 'object'
+            ? (payload as Record<string, unknown>)
+            : null
+        const cancelledId =
+          typeof record?.order_id === 'number'
+            ? record.order_id
+            : typeof record?.id === 'number'
+              ? record.id
+              : undefined
+        if (cancelEcho.consume(cancelledId)) {
+          return
+        }
+        toast({ title: 'Order cancelled' })
+      }
+      const handleStockUpdate = (payload?: unknown) => {
+        const delta = parseStockDelta(payload)
+        if (stockEcho.consume()) {
+          if (delta) {
+            applyStockDeltaRef.current(delta)
+          }
+          return
+        }
         if (delta) {
           applyStockDeltaRef.current(delta)
+          return
         }
-        return
+        loadProductsRef.current()
       }
-      if (delta) {
-        applyStockDeltaRef.current(delta)
-        return
-      }
-      loadProductsRef.current()
-    }
 
-    s.on('new_order', handleNewOrder)
-    s.on('order_cancelled', handleOrderCancelled)
-    s.on('stock_update', handleStockUpdate)
+      s.on('new_order', handleNewOrder)
+      s.on('order_cancelled', handleOrderCancelled)
+      s.on('stock_update', handleStockUpdate)
 
-    return () => {
-      if (typeof s.off === 'function') {
-        s.off('new_order', handleNewOrder)
-        s.off('order_cancelled', handleOrderCancelled)
-        s.off('stock_update', handleStockUpdate)
-      } else if (
-        typeof (s as unknown as { removeListener?: unknown }).removeListener ===
-        'function'
-      ) {
-        const emitter = s as unknown as {
-          removeListener: (ev: string, fn: (...args: unknown[]) => void) => void
+      return () => {
+        detachSocketListener(s, 'new_order', handleNewOrder)
+        detachSocketListener(s, 'order_cancelled', handleOrderCancelled)
+        detachSocketListener(s, 'stock_update', handleStockUpdate)
+        if (socketInstanceRef.current === s) {
+          socketInstanceRef.current = null
         }
-        emitter.removeListener('new_order', handleNewOrder)
-        emitter.removeListener('order_cancelled', handleOrderCancelled)
-        emitter.removeListener('stock_update', handleStockUpdate)
       }
-      if (socketInstanceRef.current === s) {
-        socketInstanceRef.current = null
-      }
-    }
-  }, [])
+    },
+    [cancelEcho, createEcho, stockEcho]
+  )
 
   useSocket(handleSocketReady, Boolean(username), 'orders')
 
@@ -1037,20 +1200,9 @@ export default function Orders() {
       status: OrderStatus
       items: { product_id: number; quantity: number }[]
     }): Promise<boolean> => {
-      const trackLocalEcho = !(
-        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-      )
-      let createEchoToken: ReturnType<typeof setTimeout> | null = null
-      let stockEchoToken: ReturnType<typeof setTimeout> | null = null
-      if (trackLocalEcho) {
-        createEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(createEchoToken)
-        pendingLocalCreatesRef.current.push(createEchoToken)
-
-        stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(stockEchoToken)
-        pendingLocalStockRef.current.push(stockEchoToken)
-      }
+      const trackLocalEcho = shouldTrackLocalEcho(socketInstanceRef.current)
+      const createEchoToken = trackLocalEcho ? createEcho.reserve() : null
+      const stockEchoToken = trackLocalEcho ? stockEcho.reserve() : null
 
       try {
         const res = await api.post('/orders/', { status, items })
@@ -1060,47 +1212,17 @@ export default function Orders() {
           applyStockDeltaRef.current(stockDelta)
         }
 
-        if (createEchoToken !== null) {
-          const createIdx =
-            pendingLocalCreatesRef.current.indexOf(createEchoToken)
-          if (createIdx !== -1) {
-            const expiry = setTimeout(() => {
-              const idx = pendingLocalCreatesRef.current.indexOf(expiry)
-              if (idx !== -1) pendingLocalCreatesRef.current.splice(idx, 1)
-            }, LOCAL_SOCKET_ECHO_TTL_MS)
-            unrefTimer(expiry)
-            pendingLocalCreatesRef.current[createIdx] = expiry
-          }
-        }
-
-        if (stockEchoToken !== null) {
-          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-          if (stockIdx !== -1) {
-            const expiry = setTimeout(() => {
-              const idx = pendingLocalStockRef.current.indexOf(expiry)
-              if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
-            }, LOCAL_SOCKET_ECHO_TTL_MS)
-            unrefTimer(expiry)
-            pendingLocalStockRef.current[stockIdx] = expiry
-          }
-        }
+        createEcho.arm(createEchoToken)
+        stockEcho.arm(stockEchoToken)
 
         return stockDelta !== null
       } catch (e) {
-        if (createEchoToken !== null) {
-          const createIdx =
-            pendingLocalCreatesRef.current.indexOf(createEchoToken)
-          if (createIdx !== -1)
-            pendingLocalCreatesRef.current.splice(createIdx, 1)
-        }
-        if (stockEchoToken !== null) {
-          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-          if (stockIdx !== -1) pendingLocalStockRef.current.splice(stockIdx, 1)
-        }
+        createEcho.disarm(createEchoToken)
+        stockEcho.disarm(stockEchoToken)
         throw e
       }
     },
-    []
+    [createEcho, stockEcho]
   )
 
   const handleOrderCreated = useCallback(() => loadProductsRef.current(), [])
@@ -1125,15 +1247,11 @@ export default function Orders() {
         buildCancelFocusTargets(id, ordersRef.current)
       )
       activeCancelHandoffIdsRef.current.add(id)
-      const trackLocalEcho = !(
-        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-      )
-      let stockEchoToken: ReturnType<typeof setTimeout> | null = null
+      const trackLocalEcho = shouldTrackLocalEcho(socketInstanceRef.current)
+      let stockEchoToken = null
       if (trackLocalEcho) {
-        pendingLocalCancelsRef.current.set(id, null)
-        stockEchoToken = setTimeout(() => {}, LOCAL_SOCKET_ECHO_TTL_MS)
-        clearTimeout(stockEchoToken)
-        pendingLocalStockRef.current.push(stockEchoToken)
+        cancelEcho.reserve(id)
+        stockEchoToken = stockEcho.reserve()
       }
 
       try {
@@ -1150,25 +1268,10 @@ export default function Orders() {
         handoff.commit()
         toast({ title: 'Order cancelled' })
 
-        if (trackLocalEcho && pendingLocalCancelsRef.current.has(id)) {
-          const expiry = setTimeout(() => {
-            pendingLocalCancelsRef.current.delete(id)
-          }, LOCAL_SOCKET_ECHO_TTL_MS)
-          unrefTimer(expiry)
-          pendingLocalCancelsRef.current.set(id, expiry)
+        if (trackLocalEcho) {
+          cancelEcho.arm(id)
         }
-
-        if (stockEchoToken !== null) {
-          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-          if (stockIdx !== -1) {
-            const expiry = setTimeout(() => {
-              const idx = pendingLocalStockRef.current.indexOf(expiry)
-              if (idx !== -1) pendingLocalStockRef.current.splice(idx, 1)
-            }, LOCAL_SOCKET_ECHO_TTL_MS)
-            unrefTimer(expiry)
-            pendingLocalStockRef.current[stockIdx] = expiry
-          }
-        }
+        stockEcho.arm(stockEchoToken)
 
         const stockDelta = extractOrderStockDelta(res?.data)
         if (stockDelta) {
@@ -1181,14 +1284,9 @@ export default function Orders() {
         handoff.cancel()
         setPendingCancelOrder(null)
         if (trackLocalEcho) {
-          const existing = pendingLocalCancelsRef.current.get(id)
-          if (existing) clearTimeout(existing)
-          pendingLocalCancelsRef.current.delete(id)
+          cancelEcho.disarm(id)
         }
-        if (stockEchoToken !== null) {
-          const stockIdx = pendingLocalStockRef.current.indexOf(stockEchoToken)
-          if (stockIdx !== -1) pendingLocalStockRef.current.splice(stockIdx, 1)
-        }
+        stockEcho.disarm(stockEchoToken)
         toast({
           title: 'Error',
           description: getApiErrorDetail(e, 'Failed to cancel order'),
@@ -1196,7 +1294,7 @@ export default function Orders() {
         })
       }
     },
-    [buildCancelFocusTargets, prepareFocusHandoff]
+    [buildCancelFocusTargets, cancelEcho, prepareFocusHandoff, stockEcho]
   )
 
   const handleConfirmCancelOrder = useCallback(async () => {
@@ -1309,6 +1407,13 @@ export default function Orders() {
         products={products}
         isProductsLoading={isProductsLoading}
         productsError={productsError}
+        productSearch={productSearchInput}
+        onProductSearchChange={setProductSearchInput}
+        productsHasMore={productsHasMore}
+        isLoadingMoreProducts={isLoadingMoreProducts}
+        onLoadMoreProducts={handleLoadMoreProducts}
+        lastStockDelta={lastStockDelta}
+        authoritativeCatalogIds={authoritativeCatalogIds}
         onOrderCreated={handleOrderCreated}
         onSubmitOrder={submitOrder}
       />

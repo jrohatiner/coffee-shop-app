@@ -31,7 +31,11 @@ function buildCatalog(count: number) {
   }))
 }
 
-async function setupLargeCatalogRoutes(page: Page, count = 500) {
+async function setupLargeCatalogRoutes(
+  page: Page,
+  count = 500,
+  paginateInventory = true
+) {
   const catalog = buildCatalog(count)
   const token = createMockJwt()
 
@@ -43,30 +47,44 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
     await route.abort()
   })
 
+  const getApiPath = (url: URL): string => {
+    const pathname = url.pathname.replace(/\/+$/, '') || '/'
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
+      return pathname.slice(4) || '/'
+    }
+    return pathname
+  }
+
   await page.route(
-    (url) => {
-      const p = url.pathname.startsWith('/api/')
-        ? url.pathname.slice(4)
-        : url.pathname
-      return (
-        (p === '/inventory' || p === '/inventory/') &&
-        (url.origin === 'http://localhost:8000' ||
-          url.pathname.startsWith('/api/') ||
-          p === '/inventory/')
-      )
-    },
+    (url) => getApiPath(url) === '/inventory',
     async (route) => {
       if (route.request().resourceType() === 'document') {
-        await route.continue()
+        await route.fallback()
         return
       }
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return
       }
+      const reqUrl = new URL(route.request().url())
+      if (paginateInventory) {
+        const limit = Number(reqUrl.searchParams.get('limit') ?? '20')
+        const offset = Number(reqUrl.searchParams.get('offset') ?? '0')
+        const pageItems = catalog.slice(offset, offset + limit)
+        await route.fulfill({
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'x-has-more': String(offset + limit < catalog.length),
+          },
+          contentType: 'application/json',
+          body: JSON.stringify(pageItems),
+        })
+        return
+      }
       await route.fulfill({
         status: 200,
-        headers: CORS_HEADERS,
+        headers: { ...CORS_HEADERS, 'x-has-more': 'false' },
         contentType: 'application/json',
         body: JSON.stringify(catalog),
       })
@@ -74,20 +92,10 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   )
 
   await page.route(
-    (url) => {
-      const p = url.pathname.startsWith('/api/')
-        ? url.pathname.slice(4)
-        : url.pathname
-      return (
-        (p === '/orders' || p === '/orders/') &&
-        (url.origin === 'http://localhost:8000' ||
-          url.pathname.startsWith('/api/') ||
-          p === '/orders/')
-      )
-    },
+    (url) => getApiPath(url) === '/orders',
     async (route) => {
       if (route.request().resourceType() === 'document') {
-        await route.continue()
+        await route.fallback()
         return
       }
       if (route.request().method() === 'OPTIONS') {
@@ -139,7 +147,7 @@ test.describe('500-product catalog pagination and windowing', () => {
     await expect(page.locator('fieldset')).toHaveCount(20)
     await expect(
       page.locator('main [role="status"]', {
-        hasText: 'Page 1 of 25 · Showing 1–20 of 500 products',
+        hasText: 'Page 1 · Showing 20 products',
       })
     ).toBeVisible()
 
@@ -163,7 +171,7 @@ test.describe('500-product catalog pagination and windowing', () => {
     )
     await expect(
       page.locator('main [role="status"]', {
-        hasText: 'Page 2 of 25 · Showing 21–40 of 500 products',
+        hasText: 'Page 2 · Showing 20 products',
       })
     ).toBeVisible()
 
@@ -179,7 +187,7 @@ test.describe('500-product catalog pagination and windowing', () => {
   test('/orders mounts <= 15 ProductPickerRow subtrees inside max-h-80 at 500 products while preserving full scroll height and off-screen cart selections', async ({
     page,
   }) => {
-    await setupLargeCatalogRoutes(page, 500)
+    await setupLargeCatalogRoutes(page, 500, false)
     await page.goto('/orders', { waitUntil: 'domcontentloaded' })
 
     const pickerScroller = page.locator('div.max-h-80')

@@ -27,34 +27,39 @@ function createJwt(
   return `${header}.${payload}.sig`
 }
 
+const API_PREFIXES = [
+  '/auth',
+  '/dashboard',
+  '/orders',
+  '/inventory',
+  '/reports',
+  '/users',
+]
+
+function getApiPath(url: URL): string | null {
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return pathname.slice(4) || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 async function mockRestApi(page: Page, validJwt: string) {
   await page.route(
-    (url) =>
-      url.origin === 'http://localhost:8000' ||
-      url.pathname.startsWith('/api/') ||
-      [
-        '/auth/',
-        '/dashboard/',
-        '/orders',
-        '/inventory',
-        '/reports/',
-        '/users',
-      ].some(
-        (prefix) => url.pathname === prefix || url.pathname.startsWith(prefix)
-      ),
+    (url) => !url.pathname.startsWith('/ws/') && getApiPath(url) !== null,
     async (route) => {
       if (route.request().resourceType() === 'document') {
-        await route.continue()
-        return
-      }
-      const url = new URL(route.request().url())
-      const apiPath = url.pathname.startsWith('/api/')
-        ? url.pathname.slice(4)
-        : url.pathname
-      if (url.pathname.startsWith('/ws/')) {
         await route.fallback()
         return
       }
+      const apiPath = getApiPath(new URL(route.request().url()))
       if (route.request().method() === 'OPTIONS') {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return
@@ -95,7 +100,11 @@ async function mockRestApi(page: Page, validJwt: string) {
           headers: { ...CORS_HEADERS, 'x-has-more': 'false' },
           contentType: 'application/json',
           body: JSON.stringify([
-            { id: 101, status: 'pending', created_at: '2026-12-07T15:30:00Z' },
+            {
+              id: 101,
+              status: 'pending',
+              created_at: '2026-12-07T15:30:00Z',
+            },
           ]),
         })
         return
@@ -225,6 +234,7 @@ test.describe('Shared Socket.IO session across routes, auth teardown, and pollin
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })
     ).toBeVisible()
+    await expect(page.getByRole('rowheader', { name: '101' })).toBeVisible()
 
     const politeRegion = page.getByTestId('toast-live-polite')
     wsConnections[0].route.send(

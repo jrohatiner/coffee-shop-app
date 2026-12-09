@@ -9,8 +9,7 @@ import React, {
   useState,
 } from 'react'
 import { io, Socket } from 'socket.io-client'
-import { useAuthToken } from './useAuth'
-import { clearAuthToken, useAuthUser } from './useAuth'
+import { clearAuthToken, useAuthToken, useAuthUser } from './useAuth'
 
 export type SocketView = 'orders' | 'inventory'
 export type SocketCleanup = void | (() => void)
@@ -30,11 +29,14 @@ const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
   }
 }
 
-const detachListener = (
-  socket: Socket,
+export const detachSocketListener = (
+  socket: Socket | null | undefined,
   event: string,
   handler: (...args: unknown[]) => void
 ): void => {
+  if (!socket) {
+    return
+  }
   if (typeof socket.off === 'function') {
     socket.off(event, handler)
   } else if (
@@ -240,7 +242,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
 
     return () => {
       disposed = true
-      detachListener(s, 'connect', handleConnect)
+      detachSocketListener(s, 'connect', handleConnect)
       if (typeof s.disconnect === 'function') {
         s.disconnect()
       }
@@ -303,7 +305,10 @@ export const useSocket = (
       return
     }
     let disposed = false
-    const auth: Record<string, string> = { token }
+    const auth: Record<string, string> = {}
+    if (token) {
+      auth.token = token
+    }
     if (view) {
       auth.view = view
     }
@@ -311,7 +316,7 @@ export const useSocket = (
       getSocketOrigin(),
       view
         ? { path: '/ws/socket.io', auth, query: { view } }
-        : { path: '/ws/socket.io', auth }
+        : { ...createSharedSocketOptions(), auth }
     )
     ref.current = s
     activeSocket = s
@@ -329,7 +334,7 @@ export const useSocket = (
       if (typeof cleanup === 'function') {
         cleanup()
       }
-      detachListener(s, 'connect', handleConnect)
+      detachSocketListener(s, 'connect', handleConnect)
       if (typeof s.disconnect === 'function') {
         s.disconnect()
       }
