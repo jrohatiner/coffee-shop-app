@@ -305,7 +305,10 @@ export const useSocket = (
       return
     }
     let disposed = false
-    const auth: Record<string, string> = { token }
+    const auth: Record<string, string> = {}
+    if (token) {
+      auth.token = token
+    }
     if (view) {
       auth.view = view
     }

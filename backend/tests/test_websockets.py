@@ -60,6 +60,7 @@ def _dispose_ws_test_engine():
 
 @pytest.fixture(autouse=True)
 def reset_db(monkeypatch):
+    prev_bind = database.SessionLocal.kw.get("bind")
     monkeypatch.setattr(database, "engine", test_engine)
     database.SessionLocal.configure(bind=test_engine)
     reset_test_database(test_engine)

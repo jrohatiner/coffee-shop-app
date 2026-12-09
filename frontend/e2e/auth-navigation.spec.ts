@@ -36,10 +36,10 @@ function getApiPath(url: URL): string | null {
   }
   if (
     API_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname
+    return normalized
   }
   return null
 }
@@ -132,6 +132,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
+          headers: { 'x-has-more': 'false' },
           body: JSON.stringify([
             { id: 1, username: 'manager@coffeeshop.example', is_manager: true },
           ]),

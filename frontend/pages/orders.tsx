@@ -246,12 +246,26 @@ export const OrderCreator = memo(function OrderCreator({
   products,
   isProductsLoading = false,
   productsError = null,
+  productSearch = '',
+  onProductSearchChange,
+  productsHasMore = false,
+  isLoadingMoreProducts = false,
+  onLoadMoreProducts,
+  lastStockDelta = null,
+  authoritativeCatalogIds = null,
   onOrderCreated,
   onSubmitOrder,
 }: {
   products: Product[]
   isProductsLoading?: boolean
   productsError?: string | null
+  productSearch?: string
+  onProductSearchChange?: (value: string) => void
+  productsHasMore?: boolean
+  isLoadingMoreProducts?: boolean
+  onLoadMoreProducts?: () => void
+  lastStockDelta?: StockDelta | null
+  authoritativeCatalogIds?: Set<number> | null
   onOrderCreated: () => void | Promise<unknown>
   onSubmitOrder?: (payload: {
     status: OrderStatus
@@ -259,6 +273,7 @@ export const OrderCreator = memo(function OrderCreator({
   }) => Promise<boolean | void>
 }) {
   const [cart, setCart] = useState<Record<number, number>>({})
+  const [cartProducts, setCartProducts] = useState<Record<number, Product>>({})
   const [status, setStatus] = useState<OrderStatus>('pending')
   const [orderError, setOrderError] = useState<string | null>(null)
 
@@ -267,10 +282,87 @@ export const OrderCreator = memo(function OrderCreator({
   const statusRef = useRef(status)
   statusRef.current = status
 
-  const productById = useMemo(
-    () => new Map<number, Product>(products.map((p) => [p.id, p])),
-    [products]
-  )
+  useEffect(() => {
+    if (!lastStockDelta) return
+    const deletedSet = new Set<number>(lastStockDelta.deleted_ids)
+    const updatedById = new Map<number, Product>(
+      lastStockDelta.updated
+        .filter((p) => !deletedSet.has(p.id))
+        .map((p) => [p.id, p])
+    )
+    if (deletedSet.size > 0) {
+      setCart((prev) => {
+        let changed = false
+        const next: Record<number, number> = {}
+        for (const [pidStr, qty] of Object.entries(prev)) {
+          const pid = Number(pidStr)
+          if (deletedSet.has(pid)) {
+            changed = true
+          } else {
+            next[pid] = qty
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+    if (deletedSet.size > 0 || updatedById.size > 0) {
+      setCartProducts((prev) => {
+        let changed = false
+        const next: Record<number, Product> = {}
+        for (const [pidStr, existing] of Object.entries(prev)) {
+          const pid = Number(pidStr)
+          if (deletedSet.has(pid)) {
+            changed = true
+            continue
+          }
+          const incoming = updatedById.get(pid)
+          if (
+            incoming &&
+            (incoming.name !== existing.name ||
+              incoming.price !== existing.price ||
+              incoming.stock !== existing.stock)
+          ) {
+            next[pid] = incoming
+            changed = true
+          } else {
+            next[pid] = existing
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+  }, [lastStockDelta])
+
+  useEffect(() => {
+    if (!authoritativeCatalogIds) return
+    setCartProducts((prev) => {
+      let changed = false
+      const next: Record<number, Product> = {}
+      for (const [pidStr, prod] of Object.entries(prev)) {
+        const pid = Number(pidStr)
+        if (authoritativeCatalogIds.has(pid)) {
+          next[pid] = prod
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [authoritativeCatalogIds])
+
+  const productById = useMemo(() => {
+    const map = new Map<number, Product>()
+    for (const [idStr, prod] of Object.entries(cartProducts)) {
+      map.set(Number(idStr), prod)
+    }
+    for (const p of products) {
+      map.set(p.id, p)
+    }
+    return map
+  }, [cartProducts, products])
+
+  const productByIdRef = useRef(productById)
+  productByIdRef.current = productById
 
   const setQty = useCallback((pid: number, qty: number) => {
     const normalizedQty = Number.isNaN(qty) ? 0 : qty
@@ -286,6 +378,17 @@ export const OrderCreator = memo(function OrderCreator({
       }
       if (prev[pid] === normalizedQty) return prev
       return { ...prev, [pid]: normalizedQty }
+    })
+    setCartProducts((prev) => {
+      if (normalizedQty <= 0) {
+        if (!(pid in prev)) return prev
+        const next = { ...prev }
+        delete next[pid]
+        return next
+      }
+      const match = productByIdRef.current.get(pid)
+      if (!match || prev[pid] === match) return prev
+      return { ...prev, [pid]: match }
     })
   }, [])
 
@@ -319,6 +422,7 @@ export const OrderCreator = memo(function OrderCreator({
       setOrderError(null)
       toast({ title: 'Order created' })
       setCart({})
+      setCartProducts({})
       setStatus('pending')
       if (!reconciledInPlace) {
         await onOrderCreated()
@@ -340,6 +444,18 @@ export const OrderCreator = memo(function OrderCreator({
       <div className="grid md:grid-cols-2 gap-4">
         <div className="flex flex-col gap-2">
           <div className="font-medium">Pick Products</div>
+          {onProductSearchChange && (
+            <Input
+              id="order-product-search"
+              label="Search products"
+              type="search"
+              placeholder="Filter products by name..."
+              value={productSearch}
+              onChange={(e) =>
+                onProductSearchChange((e.target as HTMLInputElement).value)
+              }
+            />
+          )}
           {isProductsLoading && (
             <div
               role="status"
@@ -358,7 +474,9 @@ export const OrderCreator = memo(function OrderCreator({
               aria-live="polite"
               className="text-sm text-gray-700"
             >
-              No products available.
+              {productSearch.trim()
+                ? 'No matching products.'
+                : 'No products available.'}
             </div>
           )}
           {!productsError && (
@@ -367,6 +485,16 @@ export const OrderCreator = memo(function OrderCreator({
               cart={cart}
               onChangeQty={setQty}
             />
+          )}
+          {!productsError && productsHasMore && onLoadMoreProducts && (
+            <Button
+              type="button"
+              disabled={isLoadingMoreProducts}
+              className="self-start disabled:opacity-50 disabled:pointer-events-none"
+              onClick={onLoadMoreProducts}
+            >
+              {isLoadingMoreProducts ? 'Loading more...' : 'Load more products'}
+            </Button>
           )}
         </div>
 
@@ -621,7 +749,19 @@ export default function Orders() {
   const [isCancelling, setIsCancelling] = useState<boolean>(false)
   const [products, setProducts] = useState<Product[]>([])
   const [isProductsLoading, setIsProductsLoading] = useState<boolean>(true)
+  const [isLoadingMoreProducts, setIsLoadingMoreProducts] =
+    useState<boolean>(false)
+  const [productsHasMore, setProductsHasMore] = useState<boolean>(false)
   const [productsError, setProductsError] = useState<string | null>(null)
+  const [productSearchInput, setProductSearchInput] = useState<string>('')
+  const [productSearchQuery, setProductSearchQuery] = useState<string>('')
+  const [lastStockDelta, setLastStockDelta] = useState<StockDelta | null>(null)
+  const [authoritativeCatalogIds, setAuthoritativeCatalogIds] =
+    useState<Set<number> | null>(null)
+  const productsRef = useRef<Product[]>(products)
+  productsRef.current = products
+  const productSearchQueryRef = useRef<string>(productSearchQuery)
+  productSearchQueryRef.current = productSearchQuery
 
   const [page, setPage] = useState<number>(1)
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE)
@@ -774,7 +914,12 @@ export default function Orders() {
 
   const applyStockDelta = useCallback((delta: StockDelta) => {
     setProductsError(null)
-    setProducts((prev) => reconcileProductsDelta(prev, delta))
+    setProducts((prev) => {
+      const next = reconcileProductsDelta(prev, delta, { appendUnseen: false })
+      productsRef.current = next
+      return next
+    })
+    setLastStockDelta(delta)
   }, [])
 
   const fetchOrders = useCallback(() => {
@@ -841,33 +986,91 @@ export default function Orders() {
       })
   }, [page, pageSize, statusFilter, dateFilter])
 
-  const loadProducts = useCallback(() => {
+  const loadProducts = useCallback((options?: { append?: boolean }) => {
+    const append = Boolean(options?.append)
     const seq = ++productsSeqRef.current
-    setIsProductsLoading(true)
+    if (append) {
+      setIsLoadingMoreProducts(true)
+    } else {
+      setIsProductsLoading(true)
+    }
     setProductsError(null)
+    const params: Record<string, string | number> = {
+      limit: PRODUCTS_PAGE_SIZE,
+      offset: append ? productsRef.current.length : 0,
+    }
+    const query = productSearchQueryRef.current
+    if (query) {
+      params.q = query
+    }
     return api
-      .get('/inventory/')
+      .get('/inventory/', { params })
       .then((r) => {
         if (seq !== productsSeqRef.current) return
         if (!Array.isArray(r?.data)) {
-          setProducts([])
+          if (!append) {
+            productsRef.current = []
+            setProducts([])
+          }
+          setProductsHasMore(false)
           setProductsError('Invalid products response from server')
           setIsProductsLoading(false)
+          setIsLoadingMoreProducts(false)
           return
         }
-        setProducts(r.data)
+        const loaded: Product[] = r.data
+        const headerHasMore = r.headers?.['x-has-more']
+        const more =
+          headerHasMore !== undefined
+            ? String(headerHasMore).toLowerCase() === 'true'
+            : loaded.length === PRODUCTS_PAGE_SIZE
+        if (append) {
+          setProducts((prev) => {
+            const seenIds = new Set(prev.map((p) => p.id))
+            const next = [...prev, ...loaded.filter((p) => !seenIds.has(p.id))]
+            productsRef.current = next
+            return next
+          })
+        } else {
+          productsRef.current = loaded
+          setProducts(loaded)
+        }
+        setProductsHasMore(more)
+        setAuthoritativeCatalogIds(
+          !append && !query && !more ? new Set(loaded.map((p) => p.id)) : null
+        )
         setProductsError(null)
         setIsProductsLoading(false)
+        setIsLoadingMoreProducts(false)
       })
       .catch((err: unknown) => {
         if (seq !== productsSeqRef.current) return
         const fallback = 'Failed to load products'
         const detail = getApiErrorDetail(err, fallback)
-        setProducts([])
+        if (!append) {
+          productsRef.current = []
+          setProducts([])
+          setProductsHasMore(false)
+        }
         setProductsError(detail.trim() || fallback)
         setIsProductsLoading(false)
+        setIsLoadingMoreProducts(false)
       })
   }, [])
+
+  const handleLoadMoreProducts = useCallback(() => {
+    loadProducts({ append: true })
+  }, [loadProducts])
+
+  useEffect(() => {
+    const trimmed = productSearchInput.trim()
+    if (trimmed === productSearchQuery) return
+    const timer = setTimeout(() => {
+      setProductSearchQuery(trimmed)
+    }, PRODUCT_SEARCH_DEBOUNCE_MS)
+    unrefTimer(timer)
+    return () => clearTimeout(timer)
+  }, [productSearchInput, productSearchQuery])
 
   const loadProductsRef = useRef(loadProducts)
   loadProductsRef.current = loadProducts
@@ -886,9 +1089,9 @@ export default function Orders() {
 
   useEffect(() => {
     if (username) {
-      loadProducts()
+      loadProducts({ append: false })
     }
-  }, [username, loadProducts])
+  }, [username, productSearchQuery, loadProducts])
 
   useEffect(() => {
     const activeCancels = activeCancelHandoffIdsRef.current
@@ -1160,6 +1363,13 @@ export default function Orders() {
         products={products}
         isProductsLoading={isProductsLoading}
         productsError={productsError}
+        productSearch={productSearchInput}
+        onProductSearchChange={setProductSearchInput}
+        productsHasMore={productsHasMore}
+        isLoadingMoreProducts={isLoadingMoreProducts}
+        onLoadMoreProducts={handleLoadMoreProducts}
+        lastStockDelta={lastStockDelta}
+        authoritativeCatalogIds={authoritativeCatalogIds}
         onOrderCreated={handleOrderCreated}
         onSubmitOrder={submitOrder}
       />
