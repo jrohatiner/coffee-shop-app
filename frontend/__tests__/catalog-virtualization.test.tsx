@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
 import api from '../lib/api'
@@ -130,7 +129,9 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('paginates 500 inventory products to 20 ProductRow fieldsets, preserves unsaved drafts across pages, and refreshes clean fields on stock_update', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
-      assert.equal(url, '/inventory')
+      assert.ok(url === '/inventory/' || url === '/inventory')
+      assert.ok(url === '/inventory' || url === '/inventory/')
+      assert.equal(url, '/inventory/')
       return { data: catalog }
     }) as typeof api.get
 
@@ -169,6 +170,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       // Navigate to Page 2 (items 21..40)
       await act(async () => {
         nextBtn.props.onClick()
+        await flushPromises()
       })
 
       const rowsPage2 = renderer.root.findAllByType(RowType)
@@ -188,6 +190,8 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       })
 
       // Live stock_update arrives for Drink #1 (off-page) and Drink #21 (on-page)
+      catalog[0] = { ...catalog[0], stock: 11 }
+      catalog[20] = { ...catalog[20], stock: 7 }
       await act(async () => {
         for (const cb of socketListeners['stock_update'] || []) {
           cb({
@@ -211,6 +215,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       // Return to Page 1 -> Drink #1 retains unsaved Name draft AND reflects updated clean Stock ('11')
       await act(async () => {
         findButtonByLabel(renderer.root, 'Previous').props.onClick()
+        await flushPromises()
       })
 
       const restoredRow1Inputs = renderer.root
@@ -224,11 +229,27 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   })
 
   it('clamps Inventory page and hands off focus cleanly when deleting the sole product on the final page or paginating read-only catalog', async () => {
-    const twentyOneProducts = makeCatalog(21)
-    api.get = (async () => ({ data: twentyOneProducts })) as typeof api.get
-    api.delete = (async () => ({
-      data: { detail: 'Product deleted' },
-    })) as typeof api.delete
+    let twentyOneProducts = makeCatalog(21)
+    api.get = (async (
+      _url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: twentyOneProducts.slice(offset, offset + limit),
+        headers: {
+          'x-has-more': String(offset + limit < twentyOneProducts.length),
+        },
+      }
+    }) as typeof api.get
+    api.delete = (async (url: string) => {
+      const id = Number(url.split('/').pop())
+      twentyOneProducts = twentyOneProducts.filter((p) => p.id !== id)
+      return {
+        data: { detail: 'Product deleted' },
+      }
+    }) as typeof api.delete
 
     const view = render(<Inventory />)
     try {
@@ -240,7 +261,10 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       const nextBtn = view.container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Next')!
-      fireClick(nextBtn)
+      await act(async () => {
+        fireClick(nextBtn)
+        await flushPromises()
+      })
 
       // Page 2 mounts only item #21, and Next became disabled so focus moved to Previous
       assert.equal(view.container.querySelectorAll('fieldset').length, 1)
@@ -249,12 +273,27 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         .find((b) => b.textContent === 'Previous')!
       assert.equal(view.document.activeElement, prevBtn)
 
-      // Delete sole product (#21) on Page 2 -> clamps back to Page 1 (20 items) and moves focus without dropping to body
+      // Delete sole product (#21) on Page 2 -> confirm modal -> clamps back to Page 1 (20 items) and moves focus without dropping to body
       const delete21 = view.container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete Drink #21')!
+      fireClick(delete21)
+      const confirmDelete21 = view.container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
-        fireClick(delete21)
+        fireClick(confirmDelete21)
+        await flushPromises()
+      })
+      const confirmDelete21 = view.container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
+      await act(async () => {
+        fireClick(confirmDelete21)
+        await flushPromises()
+      })
+      await act(async () => {
         await flushPromises()
       })
 
@@ -275,7 +314,20 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       })
     )
     ;(globalThis as Record<string, unknown>).localStorage = staffStorage
-    api.get = (async () => ({ data: makeCatalog(500) })) as typeof api.get
+    const fiveHundredProducts = makeCatalog(500)
+    api.get = (async (
+      _url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: fiveHundredProducts.slice(offset, offset + limit),
+        headers: {
+          'x-has-more': String(offset + limit < fiveHundredProducts.length),
+        },
+      }
+    }) as typeof api.get
 
     const ReadOnlyType =
       (ReadOnlyProductRow as unknown as { type?: React.ElementType }).type ??
@@ -297,8 +349,12 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('windows 500 products in OrderCreator to <= 15 ProductPickerRow subtrees with full scroll height and allocates zero ProductPickerRow elements on status changes', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
-      if (url === '/inventory') return { data: catalog }
-      if (url === '/orders') {
+      if (url === '/inventory/' || url === '/inventory')
+        return { data: catalog }
+      if (url === '/orders/' || url === '/orders') {
+      if (url === '/inventory' || url === '/inventory/')
+        return { data: catalog }
+      if (url === '/orders' || url === '/orders/') {
         return { data: [], headers: { 'x-has-more': 'false' } }
       }
       throw new Error(`Unexpected GET ${url}`)

@@ -51,6 +51,28 @@ const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
   }
 }
 
+export const detachSocketListener = (
+  socket: Socket | null | undefined,
+  event: string,
+  handler: (...args: unknown[]) => void
+): void => {
+  if (!socket) {
+    return
+  }
+  if (typeof socket.off === 'function') {
+    socket.off(event, handler)
+  } else if (
+    typeof (socket as unknown as { removeListener?: unknown })
+      .removeListener === 'function'
+  ) {
+    ;(
+      socket as unknown as {
+        removeListener: (ev: string, fn: (...args: unknown[]) => void) => void
+      }
+    ).removeListener(event, handler)
+  }
+}
+
 const attachListener = (
   emitter: EventEmitterLike | undefined,
   event: string,
@@ -177,6 +199,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
   const shouldConnect = isTokenValid && !isLoginRoute
   const sessionIdentity =
     shouldConnect && user ? `${user.user_id ?? ''}::${user.sub}` : null
+  const activeToken = shouldConnect ? token : null
 
   useEffect(() => {
     if (!user || typeof user.exp !== 'number' || !tokenKey) {
@@ -284,7 +307,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
   }, [shouldConnect])
 
   useEffect(() => {
-    if (!shouldConnect || !sessionIdentity || !token) {
+    if (!shouldConnect || !sessionIdentity || !activeToken) {
       socketRef.current = null
       setSocket(null)
       setStatus((prev) =>
@@ -296,7 +319,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     let disposed = false
     const s = io(
       getSocketOrigin(),
-      createSharedSocketOptions(token)
+      createSharedSocketOptions(activeToken)
     ) as SocketWithManager
     activeSocket = s
     socketRef.current = s
@@ -343,7 +366,8 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     const handleConnectError = (err?: unknown) => {
       if (disposed) return
       const exp = userExpRef.current
-      const tokenExpired = !token || (exp !== null && exp * 1000 <= Date.now())
+      const tokenExpired =
+        !activeToken || (exp !== null && exp * 1000 <= Date.now())
       if (tokenExpired || isAuthConnectError(err)) {
         if (s.io?.opts) {
           s.io.opts.reconnection = false
@@ -406,7 +430,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
       }
       setSocket((prev) => (prev === s ? null : prev))
     }
-  }, [shouldConnect, sessionIdentity, token, reconnectTick])
+  }, [shouldConnect, sessionIdentity, activeToken, reconnectTick])
 
   const reconnectNow = useCallback(() => {
     if (!shouldConnect || !token) {
@@ -503,7 +527,10 @@ export const useSocket = (
     }
 
     let disposed = false
-    const auth: Record<string, string> = { token }
+    const auth: Record<string, string> = {}
+    if (token) {
+      auth.token = token
+    }
     if (view) {
       auth.view = view
     }
@@ -527,7 +554,7 @@ export const useSocket = (
       if (typeof cleanup === 'function') {
         cleanup()
       }
-      detachListener(s, 'connect', handleConnect)
+      detachSocketListener(s, 'connect', handleConnect)
       if (typeof s.disconnect === 'function') {
         s.disconnect()
       }

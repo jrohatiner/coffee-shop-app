@@ -75,16 +75,17 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             ? twMerge('min-w-0', wrapperClassName)
             : hideLabel
               ? 'min-w-0'
-              : 'min-w-0 space-y-1'
+              : 'min-w-0 flex flex-col gap-1'
         }
-        className={wrapperClassName || (hideLabel ? '' : 'flex flex-col gap-1')}
       >
         {label && (
           <label
             id={computedLabelId}
             htmlFor={inputId}
             className={twMerge(
-              hideLabel ? 'sr-only' : 'block text-sm font-medium text-ink-secondary',
+              hideLabel
+                ? 'sr-only'
+                : 'block text-sm font-medium text-ink-secondary',
               labelClassName
             )}
           >
