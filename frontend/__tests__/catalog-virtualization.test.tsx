@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
 import api from '../lib/api'
@@ -130,7 +129,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('paginates 500 inventory products to 20 ProductRow fieldsets, preserves unsaved drafts across pages, and refreshes clean fields on stock_update', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
-      assert.equal(url, '/inventory')
+      assert.equal(url, '/inventory/')
       return { data: catalog }
     }) as typeof api.get
 
@@ -249,12 +248,17 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         .find((b) => b.textContent === 'Previous')!
       assert.equal(view.document.activeElement, prevBtn)
 
-      // Delete sole product (#21) on Page 2 -> clamps back to Page 1 (20 items) and moves focus without dropping to body
+      // Delete sole product (#21) on Page 2 -> confirm modal -> clamps back to Page 1 (20 items) and moves focus without dropping to body
       const delete21 = view.container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete Drink #21')!
+      fireClick(delete21)
+      const confirmDelete21 = view.container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
-        fireClick(delete21)
+        fireClick(confirmDelete21)
         await flushPromises()
       })
 
@@ -297,8 +301,9 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('windows 500 products in OrderCreator to <= 15 ProductPickerRow subtrees with full scroll height and allocates zero ProductPickerRow elements on status changes', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
-      if (url === '/inventory') return { data: catalog }
-      if (url === '/orders') {
+      if (url === '/inventory' || url === '/inventory/')
+        return { data: catalog }
+      if (url === '/orders' || url === '/orders/') {
         return { data: [], headers: { 'x-has-more': 'false' } }
       }
       throw new Error(`Unexpected GET ${url}`)

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import TestRenderer, { act } from 'react-test-renderer'
