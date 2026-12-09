@@ -26,7 +26,7 @@ import {
   reconcileProductsDelta,
   toProductItem,
 } from '../lib/orderState'
-import { getApiErrorDetail, unrefTimer } from '../types/api'
+import { getApiErrorDetail, getApiErrorStatus, unrefTimer } from '../types/api'
 
 export type Product = ProductItem
 
@@ -102,8 +102,7 @@ export const CreateProductForm = memo(function CreateProductForm({
   }
 
   return (
-    <section className="border rounded p-3 sm:p-4 space-y-3">
-    <section className="border rounded p-4 flex flex-col gap-3">
+    <section className="border rounded p-3 sm:p-4 flex flex-col gap-3">
       <h2 className="font-semibold text-lg">Create New Product</h2>
       <div className="grid gap-3 max-w-lg">
         <Input
@@ -258,10 +257,8 @@ export const ProductRow = memo(function ProductRow({
   const productLabel = product.name.trim() || `Product #${product.id}`
 
   return (
-    <fieldset className="min-w-0 border rounded p-3 sm:p-4 space-y-2 max-w-lg">
+    <fieldset className="min-w-0 border rounded p-3 sm:p-4 grid gap-2 max-w-lg">
       <legend id={legendId} className="px-1 font-medium break-words">
-    <fieldset className="min-w-0 border rounded p-4 grid gap-2 max-w-lg">
-      <legend id={legendId} className="px-1 font-medium">
         {productLabel}
       </legend>
       <div className="grid gap-2">
@@ -331,8 +328,6 @@ export const ProductRow = memo(function ProductRow({
         />
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" contextLabel={productLabel} onClick={handleSave}>
-      <div className="flex gap-2">
         <Button
           type="button"
           variant="primary"
@@ -512,10 +507,12 @@ export default function Inventory() {
     []
   )
 
-  const load = useCallback(() => {
+  const load = useCallback((preserveError = false) => {
     const seq = ++requestSeqRef.current
     setIsLoading(true)
-    setLoadError(null)
+    if (!preserveError) {
+      setLoadError(null)
+    }
     return api
       .get('/inventory/')
       .then((r) => {
@@ -543,6 +540,10 @@ export default function Inventory() {
       })
       .catch((err: unknown) => {
         if (seq !== requestSeqRef.current) return
+        if (getApiErrorStatus(err) === 401) {
+          setIsLoading(false)
+          return
+        }
         const fallback = 'Failed to load inventory'
         const detail = getApiErrorDetail(err, fallback)
         productsRef.current = []
@@ -551,6 +552,10 @@ export default function Inventory() {
         setIsLoading(false)
       })
   }, [])
+
+  const handleRetryLoad = useCallback(() => {
+    load(true)
+  }, [load])
 
   useEffect(() => {
     if (username) load()
@@ -920,7 +925,6 @@ export default function Inventory() {
   const endItem = pageOffset + visibleProducts.length
 
   return (
-    <div className="space-y-6">
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Inventory</h1>
 
@@ -942,7 +946,7 @@ export default function Inventory() {
         >
           Products
         </h2>
-        {isLoading && (
+        {isLoading && !loadError && (
           <div
             role="status"
             aria-live="polite"
@@ -951,7 +955,13 @@ export default function Inventory() {
             Loading inventory...
           </div>
         )}
-        {!isLoading && loadError && <FormErrorBanner message={loadError} />}
+        {loadError && (
+          <FormErrorBanner
+            message={loadError}
+            onRetry={handleRetryLoad}
+            isRetrying={isLoading}
+          />
+        )}
         {!isLoading && !loadError && products.length === 0 && (
           <div
             role="status"

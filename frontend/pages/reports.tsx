@@ -5,10 +5,13 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
 import PaginationControls from '../components/ui/PaginationControls'
 import { formatReportDate } from '../lib/dateFormat'
-import Button from '../components/ui/Button'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/Tabs'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
-import { getApiErrorDetail, type SalesReportOut } from '../types/api'
+import {
+  getApiErrorDetail,
+  getApiErrorStatus,
+  type SalesReportOut,
+} from '../types/api'
 
 type ReportTab = 'daily' | 'weekly' | 'monthly'
 
@@ -22,6 +25,7 @@ type TabPageState = {
   hasMore: boolean
   loadedPage: number | null
   error: string | null
+  isRetrying: boolean
 }
 
 const REPORT_TABS: readonly ReportTab[] = ['daily', 'weekly', 'monthly']
@@ -31,14 +35,29 @@ const isReportTab = (value: string): value is ReportTab =>
   REPORT_TABS.some((period) => period === value)
 
 const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
-  daily: { items: [], page: 1, hasMore: false, loadedPage: null, error: null },
-  weekly: { items: [], page: 1, hasMore: false, loadedPage: null, error: null },
+  daily: {
+    items: [],
+    page: 1,
+    hasMore: false,
+    loadedPage: null,
+    error: null,
+    isRetrying: false,
+  },
+  weekly: {
+    items: [],
+    page: 1,
+    hasMore: false,
+    loadedPage: null,
+    error: null,
+    isRetrying: false,
+  },
   monthly: {
     items: [],
     page: 1,
     hasMore: false,
     loadedPage: null,
     error: null,
+    isRetrying: false,
   },
 })
 
@@ -88,6 +107,7 @@ export default function Reports() {
   const isNonManager = user?.is_manager === false
   const userKey = user && !isNonManager ? (user.sub ?? true) : null
   const [tab, setTab] = useState<ReportTab>('daily')
+  const [retryCounter, setRetryCounter] = useState(0)
   const [tabStates, setTabStates] = useState<Record<ReportTab, TabPageState>>(
     createInitialTabStates
   )
@@ -120,12 +140,16 @@ export default function Reports() {
     const targetPage = activePage
     const offset = (targetPage - 1) * DEFAULT_PAGE_SIZE
 
-    if (tabStatesRef.current[targetTab].error !== null) {
+    if (
+      tabStatesRef.current[targetTab].error !== null &&
+      !tabStatesRef.current[targetTab].isRetrying
+    ) {
       setTabStates((prev) => ({
         ...prev,
         [targetTab]: {
           ...prev[targetTab],
           error: null,
+          isRetrying: false,
         },
       }))
     }
@@ -154,6 +178,7 @@ export default function Reports() {
             hasMore: more,
             loadedPage: targetPage,
             error: null,
+            isRetrying: false,
           },
         }))
       })
@@ -166,6 +191,16 @@ export default function Reports() {
         ) {
           return
         }
+        if (getApiErrorStatus(err) === 401) {
+          setTabStates((prev) => ({
+            ...prev,
+            [targetTab]: {
+              ...prev[targetTab],
+              isRetrying: false,
+            },
+          }))
+          return
+        }
         const fallback = `Failed to load ${targetTab} sales reports`
         const detail = getApiErrorDetail(err, fallback)
         setTabStates((prev) => ({
@@ -176,6 +211,7 @@ export default function Reports() {
             hasMore: false,
             loadedPage: null,
             error: detail.trim() || fallback,
+            isRetrying: false,
           },
         }))
       })
@@ -185,7 +221,19 @@ export default function Reports() {
         controller.abort()
       }
     }
-  }, [userKey, tab, activePage])
+  }, [userKey, tab, activePage, retryCounter])
+
+  const handleRetryActiveTab = useCallback(() => {
+    setTabStates((prev) => ({
+      ...prev,
+      [tab]: {
+        ...prev[tab],
+        loadedPage: null,
+        isRetrying: true,
+      },
+    }))
+    setRetryCounter((c) => c + 1)
+  }, [tab])
 
   const handleTabChange = useCallback((v: string) => {
     if (isReportTab(v)) {
@@ -256,10 +304,12 @@ export default function Reports() {
                       Loading {period} sales reports...
                     </div>
                   )}
-                  {!isLoading && periodState.error && (
+                  {periodState.error && (
                     <FormErrorBanner
                       className="mt-4"
                       message={periodState.error}
+                      onRetry={handleRetryActiveTab}
+                      isRetrying={periodState.isRetrying}
                     />
                   )}
                   {!isLoading &&
@@ -280,19 +330,16 @@ export default function Reports() {
                         : 'hidden'
                     }
                   >
-                    {visibleItems.map((r) => (
-                      <li key={r.id} className="border rounded p-3 break-words">
-                        <strong>{r.report_type.toUpperCase()}</strong> — $
-                        {r.total_sales?.toFixed?.(2) ?? 0}
-                      </li>
-                    ))}
                     {visibleItems.map((r) => {
                       const formattedPeriodDate = formatReportDate(
                         r.created_at,
                         r.report_type
                       )
                       return (
-                        <li key={r.id} className="border rounded p-3">
+                        <li
+                          key={r.id}
+                          className="border rounded p-3 break-words"
+                        >
                           <strong>{r.report_type.toUpperCase()}</strong>
                           {formattedPeriodDate
                             ? ` — ${formattedPeriodDate}`

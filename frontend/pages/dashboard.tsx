@@ -1,11 +1,15 @@
 'use client'
 import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
-import { type DashboardSummary, getApiErrorDetail } from '../types/api'
+import {
+  type DashboardSummary,
+  getApiErrorDetail,
+  getApiErrorStatus,
+} from '../types/api'
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -21,11 +25,20 @@ export default function Dashboard() {
   const routerRef = useRef(router)
   routerRef.current = router
   const hasRedirectedRef = useRef(false)
+  const requestSeqRef = useRef(0)
+  const isMountedRef = useRef(true)
   const isNonManager = user?.is_manager === false
   const username = user && !isNonManager ? (user.sub ?? null) : null
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const recentOrders = useMemo(
     () =>
@@ -49,16 +62,17 @@ export default function Dashboard() {
     }
   }, [isNonManager])
 
-  useEffect(() => {
-    if (!username) return
-    let active = true
+  const loadSummary = useCallback((preserveError = false) => {
+    const seq = ++requestSeqRef.current
     setIsLoading(true)
-    setError(null)
+    if (!preserveError) {
+      setError(null)
+    }
 
-    api
+    return api
       .get<DashboardSummary>('/dashboard/summary')
       .then((r) => {
-        if (!active) return
+        if (!isMountedRef.current || seq !== requestSeqRef.current) return
         const raw: unknown = r?.data
         if (
           !isPlainObject(raw) ||
@@ -76,31 +90,45 @@ export default function Dashboard() {
         setIsLoading(false)
       })
       .catch((err: unknown) => {
-        if (!active) return
+        if (!isMountedRef.current || seq !== requestSeqRef.current) return
+        if (getApiErrorStatus(err) === 401) {
+          setIsLoading(false)
+          return
+        }
         const fallback = 'Failed to load dashboard summary'
         const detail = getApiErrorDetail(err, fallback)
         setSummary(null)
         setError(detail.trim() || fallback)
         setIsLoading(false)
       })
+  }, [])
 
-    return () => {
-      active = false
-    }
-  }, [username])
+  const handleRetry = useCallback(() => {
+    loadSummary(true)
+  }, [loadSummary])
+
+  useEffect(() => {
+    if (!username) return
+    loadSummary(false)
+  }, [username, loadSummary])
 
   if (!user || isNonManager) return null
 
   return (
-    <div className="space-y-6">
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Dashboard</h1>
-      {isLoading && (
+      {isLoading && !error && (
         <div role="status" aria-live="polite" className="text-sm text-gray-700">
           Loading dashboard summary...
         </div>
       )}
-      {!isLoading && error && <FormErrorBanner message={error} />}
+      {error && (
+        <FormErrorBanner
+          message={error}
+          onRetry={handleRetry}
+          isRetrying={isLoading}
+        />
+      )}
       {!isLoading && !error && summary && (
         <>
           <div className="p-4 border rounded break-words">

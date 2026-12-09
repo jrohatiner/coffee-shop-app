@@ -1,12 +1,5 @@
 'use client'
 import { useRouter } from 'next/router'
-import { clearAuthToken, useAuth } from '../hooks/useAuth'
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
 import { useAuth } from '../hooks/useAuth'
 import {
   memo,
@@ -14,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -23,14 +17,12 @@ import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
-import { useFocusHandoff } from '../hooks/useFocusHandoff'
+import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import {
   getApiErrorDetail,
   getApiErrorStatus,
   type UserOut,
 } from '../types/api'
-import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
-import { getApiErrorDetail, type UserOut } from '../types/api'
 
 export type UserItem = UserOut
 
@@ -63,10 +55,7 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
-  onUnauthorized,
 }: {
-  onCreated: () => void
-  onUnauthorized?: (err: unknown) => void
   onCreated: (created?: unknown) => void
 }) {
   const managerCheckboxId = useId()
@@ -100,15 +89,13 @@ export const CreateUserForm = memo(function CreateUserForm({
 
     setErrors({})
     try {
-      await api.post('/users/', form)
-      const res = await api.post('/users', form)
+      const res = await api.post('/users/', form)
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
       setForm({ username: '', password: '', is_manager: false })
       onCreated(res?.data)
     } catch (e: unknown) {
-      if (getApiErrorStatus(e) === 401 && onUnauthorized) {
-        onUnauthorized(e)
+      if (getApiErrorStatus(e) === 401) {
         return
       }
       const detail = getApiErrorDetail(e, '')
@@ -124,8 +111,7 @@ export const CreateUserForm = memo(function CreateUserForm({
   }
 
   return (
-    <div className="border rounded p-3 sm:p-4 space-y-3 max-w-lg">
-    <div className="border rounded p-4 flex flex-col gap-3 max-w-lg">
+    <div className="border rounded p-3 sm:p-4 flex flex-col gap-3 max-w-lg">
       <h2 className="font-semibold">Create</h2>
       <Input
         label="Username"
@@ -182,8 +168,7 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
-      <Button className="self-start" onClick={create}>
-      <Button variant="primary" onClick={create}>
+      <Button variant="primary" className="self-start" onClick={create}>
         Create User
       </Button>
     </div>
@@ -309,21 +294,6 @@ export default function Users() {
   const isDeletingRef = useRef(false)
   const { prepareFocusHandoff } = useFocusHandoff()
 
-  const handleUnauthorized = useCallback((err: unknown): string => {
-    clearAuthToken()
-    const detail = getApiErrorDetail(
-      err,
-      'Your session has expired. Please sign in again.'
-    )
-    toast({
-      title: 'Session expired',
-      description: detail,
-      variant: 'destructive',
-    })
-    routerRef.current?.push('/login')
-    return detail
-  }, [])
-
   const registerDeleteButton = useCallback(
     (id: number, el: HTMLButtonElement | null) => {
       if (el) {
@@ -335,85 +305,87 @@ export default function Users() {
     []
   )
 
-  const load = useCallback(() => {
-    const seq = ++requestSeqRef.current
-    setIsLoading(true)
-    setLoadError(null)
-    const params = {
-      limit: pageSize,
-      offset: (page - 1) * pageSize,
-    }
-    return api
-      .get('/users/')
-      .get('/users', { params })
-      .then((r) => {
-        if (seq !== requestSeqRef.current) return
-        if (!Array.isArray(r?.data)) {
-          usersRef.current = []
-          setUsers([])
-          viewStateRef.current = { page, pageSize, hasMore: false }
-          setHasMore(false)
-          setLoadError('Invalid users response from server')
+  const load = useCallback(
+    (preserveError = false) => {
+      const seq = ++requestSeqRef.current
+      setIsLoading(true)
+      if (!preserveError) {
+        setLoadError(null)
+      }
+      const params = {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      }
+      return api
+        .get('/users/', { params })
+        .then((r) => {
+          if (seq !== requestSeqRef.current) return
+          if (!Array.isArray(r?.data)) {
+            usersRef.current = []
+            setUsers([])
+            viewStateRef.current = { page, pageSize, hasMore: false }
+            setHasMore(false)
+            setLoadError('Invalid users response from server')
+            setIsLoading(false)
+            if (paginationHandoffRef.current) {
+              paginationHandoffRef.current.commit()
+              paginationHandoffRef.current = null
+            }
+            return
+          }
+          const data: UserItem[] = r.data
+          usersRef.current = data
+          setUsers(data)
+          setLoadError(null)
+          const headerHasMore =
+            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
+          const more =
+            headerHasMore !== undefined
+              ? String(headerHasMore).toLowerCase() === 'true'
+              : data.length === pageSize
+          viewStateRef.current = { page, pageSize, hasMore: more }
+          setHasMore(more)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
             paginationHandoffRef.current.commit()
             paginationHandoffRef.current = null
           }
-          return
-        }
-        const data: UserItem[] = r.data
-        usersRef.current = data
-        setUsers(data)
-        setLoadError(null)
-        const headerHasMore =
-          r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : data.length === pageSize
-        viewStateRef.current = { page, pageSize, hasMore: more }
-        setHasMore(more)
-        setIsLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-      })
-      .catch((err: unknown) => {
-        if (seq !== requestSeqRef.current) return
-        if (getApiErrorStatus(err) === 401) {
-          const detail = handleUnauthorized(err)
+        })
+        .catch((err: unknown) => {
+          if (seq !== requestSeqRef.current) return
+          if (getApiErrorStatus(err) === 401) {
+            setIsLoading(false)
+            return
+          }
+          const status = getApiErrorStatus(err)
+          const fallback =
+            status === 403
+              ? 'Manager permissions are required to view and manage users.'
+              : 'Failed to load users.'
+          const detail = getApiErrorDetail(err, fallback).trim() || fallback
           usersRef.current = []
           setUsers([])
+          viewStateRef.current = { page, pageSize, hasMore: false }
+          setHasMore(false)
           setLoadError(detail)
           setIsLoading(false)
-          return
-        }
-        const status = getApiErrorStatus(err)
-        const fallback =
-          status === 403
-            ? 'Manager permissions are required to view and manage users.'
-            : 'Failed to load users.'
-        const detail = getApiErrorDetail(err, fallback).trim() || fallback
-        usersRef.current = []
-        setUsers([])
-        setLoadError(detail)
-        viewStateRef.current = { page, pageSize, hasMore: false }
-        setHasMore(false)
-        setLoadError(detail.trim() || fallback)
-        setIsLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-        toast({
-          title: 'Error',
-          description: detail,
-          variant: 'destructive',
+          if (paginationHandoffRef.current) {
+            paginationHandoffRef.current.commit()
+            paginationHandoffRef.current = null
+          }
+          toast({
+            title: 'Error',
+            description: detail,
+            variant: 'destructive',
+          })
         })
-      })
-  }, [handleUnauthorized])
-  }, [page, pageSize])
+    },
+    [page, pageSize]
+  )
+
+  const handleRetryLoad = useCallback(() => {
+    load(true)
+  }, [load])
 
   const loadRef = useRef(load)
   loadRef.current = load
@@ -443,6 +415,9 @@ export default function Users() {
   const handleDismissDeleteModal = useCallback(() => {
     if (!isDeletingRef.current) {
       setPendingDeleteUser(null)
+    }
+  }, [])
+
   useEffect(() => {
     return () => {
       paginationHandoffRef.current?.cancel()
@@ -544,7 +519,6 @@ export default function Users() {
       try {
         await api.delete(`/users/${id}`)
         toast({ title: 'User deleted' })
-        await load()
         setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
         if (remaining.length === 0 && viewStateRef.current.page > 1) {
@@ -575,7 +549,6 @@ export default function Users() {
         handoff.cancel()
         setPendingDeleteUser(null)
         if (getApiErrorStatus(err) === 401) {
-          handleUnauthorized(err)
           return
         }
         toast({
@@ -585,7 +558,7 @@ export default function Users() {
         })
       }
     },
-    [handleUnauthorized, load, prepareFocusHandoff]
+    [prepareFocusHandoff]
   )
 
   const handleConfirmDeleteUser = useCallback(async () => {
@@ -603,7 +576,6 @@ export default function Users() {
   const managerCount = useMemo(
     () => users.filter((u) => Boolean(u.is_manager)).length,
     [users]
-    [prepareFocusHandoff]
   )
 
   const handlePrevPage = useCallback(() => {
@@ -645,19 +617,12 @@ export default function Users() {
   if (!user || isNonManager) return null
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold">User Management</h1>
-      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
-      <div className="border rounded p-3 sm:p-4 space-y-2">
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">User Management</h1>
-      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
-      <div className="border rounded p-4 flex flex-col gap-2">
       {user.is_manager !== false && (
-        <CreateUserForm onCreated={load} onUnauthorized={handleUnauthorized} />
         <CreateUserForm onCreated={handleCreated} />
       )}
-      <div className="border rounded p-4 space-y-2">
+      <div className="border rounded p-3 sm:p-4 flex flex-col gap-2">
         <h2
           id="existing-users-heading"
           ref={existingUsersHeadingRef}
@@ -666,7 +631,7 @@ export default function Users() {
         >
           Existing
         </h2>
-        {isLoading && (
+        {isLoading && !loadError && (
           <div
             role="status"
             aria-live="polite"
@@ -675,8 +640,13 @@ export default function Users() {
             Loading users...
           </div>
         )}
-        {!isLoading && loadError && (
-          <FormErrorBanner id="users-access-error" message={loadError} />
+        {loadError && (
+          <FormErrorBanner
+            id="users-access-error"
+            message={loadError}
+            onRetry={handleRetryLoad}
+            isRetrying={isLoading}
+          />
         )}
         {!isLoading && !loadError && users.length === 0 && (
           <div
@@ -692,15 +662,6 @@ export default function Users() {
             aria-labelledby="existing-users-heading"
             className="flex flex-col gap-2"
           >
-            {users.map((u) => (
-              <UserRow
-                key={u.id}
-                user={u}
-                onDelete={del}
-                onRegisterDeleteButton={registerDeleteButton}
-              />
-            ))}
-          <ul aria-labelledby="existing-users-heading" className="space-y-2">
             {users.map((u) => {
               const isSelf =
                 (typeof user.user_id === 'number' && u.id === user.user_id) ||

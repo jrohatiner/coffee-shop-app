@@ -45,6 +45,7 @@ import {
 } from '../lib/orderState'
 import {
   getApiErrorDetail,
+  getApiErrorStatus,
   OrderItemOut,
   OrderStatus,
   unrefTimer,
@@ -248,12 +249,14 @@ export const OrderCreator = memo(function OrderCreator({
   products,
   isProductsLoading = false,
   productsError = null,
+  onRetryProducts,
   onOrderCreated,
   onSubmitOrder,
 }: {
   products: Product[]
   isProductsLoading?: boolean
   productsError?: string | null
+  onRetryProducts?: () => void
   onOrderCreated: () => void | Promise<unknown>
   onSubmitOrder?: (payload: {
     status: OrderStatus
@@ -316,8 +319,7 @@ export const OrderCreator = memo(function OrderCreator({
         reconciledInPlace =
           (await onSubmitOrder({ status: currentStatus, items })) === true
       } else {
-        await api.post('/orders/', { status, items })
-        await api.post('/orders', { status: currentStatus, items })
+        await api.post('/orders/', { status: currentStatus, items })
       }
       setOrderError(null)
       toast({ title: 'Order created' })
@@ -343,7 +345,7 @@ export const OrderCreator = memo(function OrderCreator({
       <div className="grid md:grid-cols-2 gap-4">
         <div className="flex flex-col gap-2">
           <div className="font-medium">Pick Products</div>
-          {isProductsLoading && (
+          {isProductsLoading && !productsError && (
             <div
               role="status"
               aria-live="polite"
@@ -352,8 +354,12 @@ export const OrderCreator = memo(function OrderCreator({
               Loading products...
             </div>
           )}
-          {!isProductsLoading && productsError && (
-            <FormErrorBanner message={productsError} />
+          {productsError && (
+            <FormErrorBanner
+              message={productsError}
+              onRetry={onRetryProducts}
+              isRetrying={isProductsLoading}
+            />
           )}
           {!isProductsLoading && !productsError && products.length === 0 && (
             <div
@@ -382,8 +388,11 @@ export const OrderCreator = memo(function OrderCreator({
           <CartSummary cart={cart} productById={productById} />
 
           <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button className="self-start" onClick={createOrder}>
-          <Button variant="primary" onClick={createOrder}>
+          <Button
+            variant="primary"
+            className="self-start"
+            onClick={createOrder}
+          >
             Create Order
           </Button>
         </div>
@@ -431,8 +440,6 @@ export const OrderRow = memo(function OrderRow({
         <div className="flex flex-wrap gap-2">
           <Button
             ref={setViewButtonRef}
-            ref={setCancelButtonRef}
-            variant="destructive"
             contextLabel={contextLabel}
             onClick={() => onSelect(order)}
           >
@@ -441,6 +448,7 @@ export const OrderRow = memo(function OrderRow({
           {order.status !== 'cancelled' && order.status !== 'completed' && (
             <Button
               ref={setCancelButtonRef}
+              variant="destructive"
               contextLabel={contextLabel}
               onClick={() => onCancel(order.id)}
             >
@@ -498,40 +506,16 @@ export const OrdersTable = memo(function OrdersTable({
           />
         ))}
         {orders.length === 0 && (
-    <div className="relative overflow-x-auto">
-      <Table caption="Orders" hideCaption>
-        <TableHeader>
           <TableRow>
-            <TableHead>ID</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Created</TableHead>
-            <TableHead>Actions</TableHead>
+            <TableCell colSpan={4} className="p-4 text-center text-gray-700">
+              <div role="status" aria-live="polite">
+                No orders found.
+              </div>
+            </TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {orderRows.map(({ order: o, formattedCreatedAt }) => (
-            <OrderRow
-              key={o.id}
-              order={o}
-              formattedCreatedAt={formattedCreatedAt}
-              onSelect={onSelect}
-              onCancel={onCancel}
-              onRegisterViewButton={onRegisterViewButton}
-              onRegisterCancelButton={onRegisterCancelButton}
-            />
-          ))}
-          {orders.length === 0 && (
-            <TableRow>
-              <TableCell colSpan={4} className="p-4 text-center text-gray-700">
-                <div role="status" aria-live="polite">
-                  No orders found.
-                </div>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
-    </div>
+        )}
+      </TableBody>
+    </Table>
   )
 })
 
@@ -807,74 +791,89 @@ export default function Orders() {
     setProducts((prev) => reconcileProductsDelta(prev, delta))
   }, [])
 
-  const fetchOrders = useCallback(() => {
-    const seq = ++requestSeqRef.current
-    setIsOrdersLoading(true)
-    setOrdersError(null)
-    const params: Record<string, string | number> = {
-      limit: pageSize,
-      offset: (page - 1) * pageSize,
-    }
-    if (statusFilter) params.status = statusFilter
-    if (dateFilter) params.date_filter = dateFilter
+  const fetchOrders = useCallback(
+    (preserveError = false) => {
+      const seq = ++requestSeqRef.current
+      setIsOrdersLoading(true)
+      if (!preserveError) {
+        setOrdersError(null)
+      }
+      const params: Record<string, string | number> = {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      }
+      if (statusFilter) params.status = statusFilter
+      if (dateFilter) params.date_filter = dateFilter
 
-    return api
-      .get('/orders/', { params })
-      .then((r) => {
-        if (seq !== requestSeqRef.current) return
-        if (!Array.isArray(r?.data)) {
-          ordersRef.current = []
-          setOrders([])
-          setHasMore(false)
-          setOrdersError('Invalid orders response from server')
+      return api
+        .get('/orders/', { params })
+        .then((r) => {
+          if (seq !== requestSeqRef.current) return
+          if (!Array.isArray(r?.data)) {
+            ordersRef.current = []
+            setOrders([])
+            setHasMore(false)
+            setOrdersError('Invalid orders response from server')
+            setIsOrdersLoading(false)
+            if (paginationHandoffRef.current) {
+              paginationHandoffRef.current.commit()
+              paginationHandoffRef.current = null
+            }
+            return
+          }
+          const data: OrderSummary[] = r.data
+          ordersRef.current = data
+          setOrders(data)
+          setOrdersError(null)
+          const headerHasMore = r.headers?.['x-has-more']
+          const more =
+            headerHasMore !== undefined
+              ? String(headerHasMore).toLowerCase() === 'true'
+              : data.length === pageSize
+          setHasMore(more)
           setIsOrdersLoading(false)
           if (paginationHandoffRef.current) {
             paginationHandoffRef.current.commit()
             paginationHandoffRef.current = null
           }
-          return
-        }
-        const data: OrderSummary[] = r.data
-        ordersRef.current = data
-        setOrders(data)
-        setOrdersError(null)
-        const headerHasMore = r.headers?.['x-has-more']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : data.length === pageSize
-        setHasMore(more)
-        setIsOrdersLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-      })
-      .catch((err: unknown) => {
-        if (seq !== requestSeqRef.current) return
-        const fallback = 'Failed to load orders'
-        const detail = getApiErrorDetail(err, fallback)
-        ordersRef.current = []
-        setOrders([])
-        setHasMore(false)
-        setOrdersError(detail.trim() || fallback)
-        setIsOrdersLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-        toast({
-          title: 'Error',
-          description: 'Failed to load orders',
-          variant: 'destructive',
         })
-      })
-  }, [page, pageSize, statusFilter, dateFilter])
+        .catch((err: unknown) => {
+          if (seq !== requestSeqRef.current) return
+          if (getApiErrorStatus(err) === 401) {
+            setIsOrdersLoading(false)
+            return
+          }
+          const fallback = 'Failed to load orders'
+          const detail = getApiErrorDetail(err, fallback)
+          ordersRef.current = []
+          setOrders([])
+          setHasMore(false)
+          setOrdersError(detail.trim() || fallback)
+          setIsOrdersLoading(false)
+          if (paginationHandoffRef.current) {
+            paginationHandoffRef.current.commit()
+            paginationHandoffRef.current = null
+          }
+          toast({
+            title: 'Error',
+            description: 'Failed to load orders',
+            variant: 'destructive',
+          })
+        })
+    },
+    [page, pageSize, statusFilter, dateFilter]
+  )
 
-  const loadProducts = useCallback(() => {
+  const handleRetryOrders = useCallback(() => {
+    fetchOrders(true)
+  }, [fetchOrders])
+
+  const loadProducts = useCallback((preserveError = false) => {
     const seq = ++productsSeqRef.current
     setIsProductsLoading(true)
-    setProductsError(null)
+    if (!preserveError) {
+      setProductsError(null)
+    }
     return api
       .get('/inventory/')
       .then((r) => {
@@ -891,6 +890,10 @@ export default function Orders() {
       })
       .catch((err: unknown) => {
         if (seq !== productsSeqRef.current) return
+        if (getApiErrorStatus(err) === 401) {
+          setIsProductsLoading(false)
+          return
+        }
         const fallback = 'Failed to load products'
         const detail = getApiErrorDetail(err, fallback)
         setProducts([])
@@ -898,6 +901,10 @@ export default function Orders() {
         setIsProductsLoading(false)
       })
   }, [])
+
+  const handleRetryProducts = useCallback(() => {
+    loadProducts(true)
+  }, [loadProducts])
 
   const loadProductsRef = useRef(loadProducts)
   loadProductsRef.current = loadProducts
@@ -1277,7 +1284,6 @@ export default function Orders() {
   if (!user) return null
 
   return (
-    <div className="space-y-8">
     <div className="flex flex-col gap-8">
       <h1
         id="orders-heading"
@@ -1293,6 +1299,7 @@ export default function Orders() {
         products={products}
         isProductsLoading={isProductsLoading}
         productsError={productsError}
+        onRetryProducts={handleRetryProducts}
         onOrderCreated={handleOrderCreated}
         onSubmitOrder={submitOrder}
       />
@@ -1310,7 +1317,7 @@ export default function Orders() {
           clearButtonRef={clearFiltersButtonRef}
         />
 
-        {isOrdersLoading && (
+        {isOrdersLoading && !ordersError && (
           <div
             role="status"
             aria-live="polite"
@@ -1320,8 +1327,12 @@ export default function Orders() {
           </div>
         )}
 
-        {!isOrdersLoading && ordersError && (
-          <FormErrorBanner message={ordersError} />
+        {ordersError && (
+          <FormErrorBanner
+            message={ordersError}
+            onRetry={handleRetryOrders}
+            isRetrying={isOrdersLoading}
+          />
         )}
 
         {!ordersError && (!isOrdersLoading || orders.length > 0) && (
