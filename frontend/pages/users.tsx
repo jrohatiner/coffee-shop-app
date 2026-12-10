@@ -18,6 +18,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   getApiErrorDetail,
   getApiErrorStatus,
@@ -70,27 +71,10 @@ export const CreateUserForm = memo(function CreateUserForm({
     password?: string
   }>({})
   const [createError, setCreateError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
 
-  const create = async () => {
-    setCreateError(null)
-    const missingUsername = !form.username.trim()
-    const missingPassword = !form.password.trim()
-    if (missingUsername || missingPassword) {
-      setErrors({
-        username: missingUsername ? 'Username is required.' : undefined,
-        password: missingPassword ? 'Password is required.' : undefined,
-      })
-      toast({
-        title: 'Error',
-        description: 'Username and password are required',
-        variant: 'destructive',
-      })
-      return
-    }
-
-    setErrors({})
-    try {
-      const res = await api.post('/users/', form)
+  const create = () => {
+    return run(async () => {
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
       setForm({ username: '', password: '', is_manager: false })
@@ -99,16 +83,30 @@ export const CreateUserForm = memo(function CreateUserForm({
       if (getApiErrorStatus(e) === 401) {
         return
       }
-      const detail = getApiErrorDetail(e, '')
-      setCreateError(
-        detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
-      )
-      toast({
-        title: 'Error',
-        description: detail || 'Failed to create',
-        variant: 'destructive',
-      })
-    }
+
+      setErrors({})
+      try {
+        const res = await api.post('/users/', form)
+        setCreateError(null)
+        toast({ title: 'User created', description: form.username })
+        setForm({ username: '', password: '', is_manager: false })
+        onCreated(res?.data)
+      } catch (e: unknown) {
+        if (getApiErrorStatus(e) === 401 && onUnauthorized) {
+          onUnauthorized(e)
+          return
+        }
+        const detail = getApiErrorDetail(e, '')
+        setCreateError(
+          detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
+        )
+        toast({
+          title: 'Error',
+          description: detail || 'Failed to create',
+          variant: 'destructive',
+        })
+      }
+    })
   }
 
   return (
@@ -169,7 +167,13 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
-      <Button variant="primary" className="self-start" onClick={create}>
+      <Button
+        variant="primary"
+        className="self-start"
+        isLoading={isSubmitting}
+        loadingText="Creating User..."
+        onClick={create}
+      >
         Create User
       </Button>
     </div>

@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 # ---------- Users ----------
@@ -21,9 +21,9 @@ class UserOut(UserBase):
 
 # ---------- Products ----------
 class ProductBase(BaseModel):
-    name: str
-    price: float
-    stock: int
+    name: str = Field(min_length=1)
+    price: float = Field(ge=0)
+    stock: int = Field(ge=0)
 
 
 class ProductCreate(ProductBase):
@@ -57,7 +57,7 @@ CREATABLE_ORDER_STATUSES = {
 
 class OrderItemBase(BaseModel):
     product_id: int
-    quantity: int
+    quantity: int = Field(ge=1)
 
 
 class OrderItemCreate(OrderItemBase):

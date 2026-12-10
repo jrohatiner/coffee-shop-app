@@ -71,8 +71,73 @@ export interface Token {
   token_type: string
 }
 
+export interface FastApiValidationError {
+  loc?: Array<string | number>
+  msg?: string
+  type?: string
+}
+
 export interface ApiErrorPayload {
-  detail?: string
+  detail?: string | FastApiValidationError[]
+}
+
+const VALIDATION_LOC_PREFIXES = new Set([
+  'body',
+  'query',
+  'path',
+  'header',
+  'cookie',
+])
+
+function formatValidationDetail(detail: unknown): string | null {
+  if (typeof detail === 'string') {
+    const trimmed = detail.trim()
+    return trimmed.length > 0 ? detail : null
+  }
+  if (!Array.isArray(detail)) {
+    return null
+  }
+
+  const seen = new Set<string>()
+  const messages: string[] = []
+
+  for (const item of detail) {
+    if (!item || typeof item !== 'object') {
+      continue
+    }
+    const record = item as { loc?: unknown; msg?: unknown }
+    const rawMsg = typeof record.msg === 'string' ? record.msg.trim() : ''
+    if (!rawMsg) {
+      continue
+    }
+
+    let fieldPath = ''
+    if (Array.isArray(record.loc)) {
+      const segments = record.loc.filter(
+        (seg): seg is string | number =>
+          typeof seg === 'string' || typeof seg === 'number'
+      )
+      const trimmedSegments =
+        segments.length > 1 &&
+        typeof segments[0] === 'string' &&
+        VALIDATION_LOC_PREFIXES.has(segments[0])
+          ? segments.slice(1)
+          : segments.length === 1 &&
+              typeof segments[0] === 'string' &&
+              VALIDATION_LOC_PREFIXES.has(segments[0])
+            ? []
+            : segments
+      fieldPath = trimmedSegments.map(String).join('.')
+    }
+
+    const formatted = fieldPath ? `${fieldPath}: ${rawMsg}` : rawMsg
+    if (!seen.has(formatted)) {
+      seen.add(formatted)
+      messages.push(formatted)
+    }
+  }
+
+  return messages.length > 0 ? messages.join('; ') : null
 }
 
 export function getApiErrorStatus(error: unknown): number | undefined {
@@ -93,9 +158,9 @@ export function getApiErrorStatus(error: unknown): number | undefined {
 
 export function getApiErrorDetail(error: unknown, fallback: string): string {
   if (axios.isAxiosError<ApiErrorPayload>(error)) {
-    const detail = error.response?.data?.detail
-    if (typeof detail === 'string' && detail.length > 0) {
-      return detail
+    const formatted = formatValidationDetail(error.response?.data?.detail)
+    if (formatted) {
+      return formatted
     }
   }
   if (error && typeof error === 'object' && 'response' in error) {
@@ -103,9 +168,11 @@ export function getApiErrorDetail(error: unknown, fallback: string): string {
     if (response && typeof response === 'object' && 'data' in response) {
       const data = (response as { data?: unknown }).data
       if (data && typeof data === 'object' && 'detail' in data) {
-        const detail = (data as { detail?: unknown }).detail
-        if (typeof detail === 'string' && detail.length > 0) {
-          return detail
+        const formatted = formatValidationDetail(
+          (data as { detail?: unknown }).detail
+        )
+        if (formatted) {
+          return formatted
         }
       }
     }

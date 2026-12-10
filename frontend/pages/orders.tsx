@@ -37,6 +37,7 @@ import {
   shouldTrackLocalEcho,
   useLocalEchoSuppression,
 } from '../hooks/useLocalEchoSuppression'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -90,34 +91,98 @@ export const ProductOrderRow = memo(function ProductOrderRow({
   const headingId = `${baseId}-heading`
   const qtyLabelId = `${baseId}-qty-label`
   const qtyInputId = `${baseId}-qty`
+  const stockErrorId = `${baseId}-stock-error`
+
+  const isOutOfStock = product.stock <= 0
+  const exceedsStock = quantity > product.stock
+  const atMaxStock = !isOutOfStock && quantity === product.stock
+  const stockError = exceedsStock
+    ? isOutOfStock
+      ? 'Out of stock (0 available).'
+      : `Only ${product.stock} available.`
+    : undefined
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border rounded p-2">
       <div className="flex flex-col min-w-0 break-words">
-        <span id={headingId} className="font-medium break-words">
-          {product.name}
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            id={headingId}
+            className={
+              isOutOfStock
+                ? 'font-medium text-gray-600 break-words'
+                : 'font-medium break-words'
+            }
+          >
+            {product.name}
+          </span>
+          {isOutOfStock && (
+            <span className="inline-flex items-center rounded border border-gray-300 bg-surface-hover px-2 py-0.5 text-xs font-medium text-gray-700">
+              Out of stock
+            </span>
+          )}
+        </div>
+        <span className="text-sm text-gray-600 break-words tabular-nums">
+          {isOutOfStock
+            ? `$${product.price.toFixed(2)}`
+            : `$${product.price.toFixed(2)} · stock ${product.stock}`}
         </span>
-        <span className="text-sm text-gray-600 break-words">
-          ${product.price.toFixed(2)} · stock {product.stock}
-        </span>
+        {!exceedsStock && atMaxStock && (
+          <span className="text-xs text-gray-600">
+            Max {product.stock} available
+          </span>
+        )}
+        {stockError && (
+          <div className="flex flex-wrap items-center gap-2 mt-0.5">
+            <span
+              id={stockErrorId}
+              className="text-xs font-medium text-red-800"
+            >
+              {stockError}
+            </span>
+            {isOutOfStock && quantity > 0 && (
+              <button
+                type="button"
+                onClick={() => onChangeQty(product.id, 0)}
+                className="text-xs font-medium text-blue-700 underline hover:text-blue-800"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+        )}
       </div>
       <Input
         id={qtyInputId}
         label="Qty"
         labelId={qtyLabelId}
         wrapperClassName="flex items-center gap-2 shrink-0"
-        labelClassName="inline text-sm font-normal"
+        labelClassName={
+          isOutOfStock
+            ? 'inline text-sm font-normal text-gray-500'
+            : 'inline text-sm font-normal'
+        }
         aria-labelledby={`${headingId} ${qtyLabelId}`}
+        aria-invalid={exceedsStock ? 'true' : undefined}
+        aria-describedby={stockError ? stockErrorId : undefined}
         type="number"
         min={0}
+        max={Math.max(0, product.stock)}
+        disabled={isOutOfStock}
         value={quantity}
-        onChange={(e) =>
-          onChangeQty(
-            product.id,
-            parseInt((e.target as HTMLInputElement).value || '0', 10)
+        onChange={(e) => {
+          if (isOutOfStock) return
+          const parsed = parseInt(
+            (e.target as HTMLInputElement).value || '0',
+            10
           )
+          onChangeQty(product.id, Number.isNaN(parsed) ? 0 : parsed)
+        }}
+        className={
+          isOutOfStock
+            ? 'w-20 bg-surface-hover text-gray-500 cursor-not-allowed'
+            : 'w-20'
         }
-        className="w-20"
       />
     </div>
   )
@@ -275,6 +340,7 @@ export const OrderCreator = memo(function OrderCreator({
   const [cart, setCart] = useState<Record<number, number>>({})
   const [cartProducts, setCartProducts] = useState<Record<number, Product>>({})
   const [orderError, setOrderError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
 
   const cartRef = useRef(cart)
   cartRef.current = cart
@@ -381,7 +447,11 @@ export const OrderCreator = memo(function OrderCreator({
   )
 
   const setQty = useCallback((pid: number, qty: number) => {
-    const normalizedQty = Number.isNaN(qty) ? 0 : qty
+    const rawQty = Number.isNaN(qty) ? 0 : qty
+    const product = productByIdRef.current.get(pid)
+    const maxStock = product ? Math.max(0, product.stock) : rawQty
+    const normalizedQty =
+      rawQty <= 0 ? 0 : Math.min(Math.floor(rawQty), maxStock)
     if (normalizedQty > 0) {
       setOrderError((prev) => (prev ? null : prev))
     }
@@ -408,45 +478,83 @@ export const OrderCreator = memo(function OrderCreator({
     })
   }, [])
 
-  const createOrder = useCallback(async () => {
-    setOrderError(null)
-    const currentCart = cartRef.current
-    const items = Object.entries(currentCart).map(([product_id, quantity]) => ({
-      product_id: Number(product_id),
-      quantity: Number(quantity),
-    }))
-    if (items.length === 0) {
-      setOrderError(
-        'Add at least one item with a quantity greater than 0 before creating an order.'
-      )
-      toast({ title: 'Add at least one item', variant: 'destructive' })
-      return
-    }
-    try {
-      let reconciledInPlace = false
-      if (onSubmitOrder) {
-        reconciledInPlace =
-          (await onSubmitOrder({ status: 'pending', items })) === true
-      } else {
-        await api.post('/orders/', { status: 'pending', items })
-      }
+  const createOrder = useCallback(() => {
+    return run(async () => {
       setOrderError(null)
-      toast({ title: 'Order created' })
-      setCart({})
-      setCartProducts({})
-      if (!reconciledInPlace) {
-        await onOrderCreated()
+      const currentCart = cartRef.current
+      const currentProducts = productByIdRef.current
+      const items = Object.entries(currentCart).map(
+        ([product_id, quantity]) => ({
+          product_id: Number(product_id),
+          quantity: Number(quantity),
+        })
+      )
+      if (items.length === 0) {
+        setOrderError(
+          'Add at least one item with a quantity greater than 0 before creating an order.'
+        )
+        toast({ title: 'Add at least one item', variant: 'destructive' })
+        return
       }
-    } catch (e: unknown) {
-      const detail = getApiErrorDetail(e, 'Failed to create order')
-      setOrderError(detail)
-      toast({
-        title: 'Error',
-        description: detail,
-        variant: 'destructive',
-      })
-    }
-  }, [onOrderCreated, onSubmitOrder])
+      for (const item of items) {
+        const prod = currentProducts.get(item.product_id)
+        if (!prod) {
+          const message = `Product #${item.product_id} is no longer available.`
+          setOrderError(message)
+          toast({
+            title: 'Error',
+            description: message,
+            variant: 'destructive',
+          })
+          return
+        }
+        if (prod.stock <= 0) {
+          const message = `${prod.name} is out of stock. Remove it before creating an order.`
+          setOrderError(message)
+          toast({
+            title: 'Out of stock',
+            description: message,
+            variant: 'destructive',
+          })
+          return
+        }
+        if (item.quantity > prod.stock) {
+          const message = `Insufficient stock for ${prod.name}. Available: ${prod.stock}, requested: ${item.quantity}.`
+          setOrderError(message)
+          toast({
+            title: 'Insufficient stock',
+            description: message,
+            variant: 'destructive',
+          })
+          return
+        }
+      }
+      try {
+        let reconciledInPlace = false
+        if (onSubmitOrder) {
+          reconciledInPlace =
+            (await onSubmitOrder({ status: 'pending', items })) === true
+        } else {
+          await api.post('/orders/', { status: 'pending', items })
+        }
+        setOrderError(null)
+        toast({ title: 'Order created' })
+        setCart({})
+        setCartProducts({})
+        if (!reconciledInPlace) {
+          await onOrderCreated()
+        }
+      } catch (e: unknown) {
+        const detail = getApiErrorDetail(e, 'Failed to create order')
+        setOrderError(detail)
+        toast({
+          title: 'Error',
+          description: detail,
+          variant: 'destructive',
+        })
+      }
+    })
+  }, [onOrderCreated, onSubmitOrder, run])
 
   return (
     <div className="w-full min-w-0 order-creator-container">

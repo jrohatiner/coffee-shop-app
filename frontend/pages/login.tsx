@@ -58,7 +58,7 @@ export default function Login() {
     }
   }, [r?.isReady, r?.query])
 
-  const submit = async (e?: React.FormEvent) => {
+  const submit = (e?: React.FormEvent) => {
     e?.preventDefault()
     setFormError(null)
     try {
@@ -214,7 +214,12 @@ export default function Login() {
           }}
         />
         <FormErrorBanner id="login-form-error" message={formError} />
-        <Button type="submit" className="self-start">
+        <Button
+          type="submit"
+          className="self-start"
+          isLoading={isSubmitting}
+          loadingText="Signing in..."
+        >
           Sign in
         </Button>
       </form>
