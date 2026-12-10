@@ -114,21 +114,27 @@ def _preserve_database_bindings():
             prev_session_local.configure(bind=prev_bind)
 
 
+def _cleanup_test_tables(session) -> None:
+    session.rollback()
+    session.query(models.OrderItem).delete()
+    session.query(models.Order).delete()
+    session.query(models.Product).delete()
+    session.query(models.SalesReport).delete()
+    session.query(models.User).filter(
+        ~models.User.username.in_(["manager", "staff"])
+    ).delete(synchronize_session=False)
+    session.commit()
+
+
 @pytest.fixture
 def db_session():
-    _ensure_default_users()
     session = TestingSessionLocal()
+    _cleanup_test_tables(session)
+    _ensure_default_users()
     try:
         yield session
     finally:
-        session.rollback()
-        session.query(models.OrderItem).delete()
-        session.query(models.Order).delete()
-        session.query(models.Product).delete()
-        session.query(models.User).filter(
-            ~models.User.username.in_(["manager", "staff"])
-        ).delete(synchronize_session=False)
-        session.commit()
+        _cleanup_test_tables(session)
         session.close()
 
 
