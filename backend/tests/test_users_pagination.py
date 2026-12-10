@@ -1,16 +1,12 @@
 from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import load_only
 
-from app import auth, models
+from app import models
 from app.routers.users import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from tests.conftest import test_engine
+from tests.harness import auth_headers
 
 _SAMPLE_HASH = "$2b$12$oxP3LeCWEL8rNQUeA02n9OxL9G.A9rmbw9kg3QRi3lKuupkCNEVL2"
-
-
-def _auth_headers(username: str) -> dict[str, str]:
-    token = auth.create_access_token({"sub": username})
-    return {"Authorization": f"Bearer {token}"}
 
 
 def _seed_extra_users(db_session, count: int) -> list[int]:
@@ -31,7 +27,7 @@ def _seed_extra_users(db_session, count: int) -> list[int]:
 
 def test_list_users_default_bounds_ascending_id_order_and_aliases(client, db_session):
     _seed_extra_users(db_session, 45)
-    manager_headers = _auth_headers("manager")
+    manager_headers = auth_headers("manager")
 
     all_expected_ids = list(
         db_session.scalars(select(models.User.id).order_by(models.User.id.asc())).all()
@@ -52,7 +48,7 @@ def test_list_users_default_bounds_ascending_id_order_and_aliases(client, db_ses
 def test_list_users_multi_page_traversal_and_exact_boundary(client, db_session):
     # 2 baseline users (manager, staff) + 21 extra = 23 total users
     extra_ids = _seed_extra_users(db_session, 21)
-    manager_headers = _auth_headers("manager")
+    manager_headers = auth_headers("manager")
 
     all_expected_ids = list(
         db_session.scalars(select(models.User.id).order_by(models.User.id.asc())).all()
@@ -105,8 +101,8 @@ def test_list_users_multi_page_traversal_and_exact_boundary(client, db_session):
 
 
 def test_list_users_validation_422_and_permissions(client, db_session):
-    manager_headers = _auth_headers("manager")
-    staff_headers = _auth_headers("staff")
+    manager_headers = auth_headers("manager")
+    staff_headers = auth_headers("staff")
 
     assert client.get("/users/").status_code == 401
     assert client.get("/users/", headers=staff_headers).status_code == 403
@@ -143,7 +139,7 @@ def test_list_users_validation_422_and_permissions(client, db_session):
 
 def test_list_users_excludes_hashed_password_from_sql_and_response(client, db_session):
     _seed_extra_users(db_session, 25)
-    manager_headers = _auth_headers("manager")
+    manager_headers = auth_headers("manager")
 
     statements: list[str] = []
 

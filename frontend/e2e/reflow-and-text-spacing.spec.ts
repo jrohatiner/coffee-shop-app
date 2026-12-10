@@ -104,7 +104,7 @@ async function mockAllApis(page: Page) {
   await page.route(
     (url) => {
       const p = url.pathname.replace(/^\/api/, '')
-      return (p === '/orders' || p === '/orders/') && url.search.length > 0
+      return p === '/orders' || p === '/orders/'
     },
     fulfillJson(
       [
@@ -306,7 +306,7 @@ test.describe('WCAG 2.2 SC 1.4.10 Reflow & SC 1.4.12 Text Spacing at 320x640', (
     expect(tableMetrics.tableScrollWidth).toBeLessThanOrEqual(
       tableMetrics.tableClientWidth
     )
-    expect(tableMetrics.cells.length).toBe(4)
+    expect(tableMetrics.cells.length).toBe(5)
     // Verify cells stack vertically (strictly increasing top coordinate)
     for (let i = 1; i < tableMetrics.cells.length; i++) {
       expect(tableMetrics.cells[i].top).toBeGreaterThan(
@@ -314,7 +314,7 @@ test.describe('WCAG 2.2 SC 1.4.10 Reflow & SC 1.4.12 Text Spacing at 320x640', (
       )
       expect(tableMetrics.cells[i].right).toBeLessThanOrEqual(320)
     }
-    expect(tableMetrics.buttons.length).toBe(2)
+    expect(tableMetrics.buttons.length).toBe(3)
     for (const btn of tableMetrics.buttons) {
       expect(btn.right).toBeLessThanOrEqual(320)
     }

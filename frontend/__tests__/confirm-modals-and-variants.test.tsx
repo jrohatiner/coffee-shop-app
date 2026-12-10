@@ -59,7 +59,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   const originalApiPost = api.post
   const originalApiDelete = api.delete
   const globalWithStorage = globalThis as unknown as {
-    localStorage: Storage | undefined
+    localStorage?: ReturnType<typeof createMemoryStorage>
   }
   const originalLocalStorage = globalWithStorage.localStorage
 
@@ -86,7 +86,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
       'token',
       createTestJwt({ sub: 'alice', is_manager: true, user_id: 1 })
     )
-    globalWithStorage.localStorage = storage as unknown as Storage
+    globalWithStorage.localStorage = storage
 
     routerModule.useRouter = () => fakeRouter
     socketIoModule.io = () => fakeSocket
@@ -105,7 +105,9 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
 
   it('Orders: Cancel uses destructive variant, opens modal with safe button focused first, sends no request before confirm, and disables confirm while pending', async () => {
     let cancelCalls = 0
-    const cancelGate = createDeferred<{ data: unknown }>()
+    const cancelGate = createDeferred<{
+      data: { id: number; status: string; items?: unknown[] }
+    }>()
     api.get = (async (url: string) => {
       if (url === '/orders' || url === '/orders/') {
         return {

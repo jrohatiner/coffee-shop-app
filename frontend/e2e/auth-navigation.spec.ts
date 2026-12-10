@@ -91,7 +91,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/orders' || apiPath === '/orders/') {
+      if (apiPath === '/orders') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -106,7 +106,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/inventory' || apiPath === '/inventory/') {
+      if (apiPath === '/inventory') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -117,23 +117,21 @@ async function mockBackendApi(page: Page, validJwt: string) {
         return
       }
       if (apiPath?.startsWith('/reports/')) {
-        const reportType = apiPath.split('/').pop() || 'daily'
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          headers: { 'x-has-more': 'false' },
           body: JSON.stringify([
             {
               id: 1,
-              report_type: reportType,
+              report_type: 'daily',
               total_sales: 284.5,
-              created_at: '2026-11-20T00:00:00Z',
+              created_at: '2026-11-20T15:30:00Z',
             },
           ]),
         })
         return
       }
-      if (apiPath === '/users' || apiPath === '/users/') {
+      if (apiPath === '/users') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
