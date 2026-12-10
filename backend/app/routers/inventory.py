@@ -8,6 +8,16 @@ from sqlalchemy.orm import Session
 
 from app import auth, database, models, sales_rollups, schemas
 from app.database import get_db
+from app.pagination import (
+    DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
+)
+from app.pagination import (
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+)
+from app.pagination import (
+    Pagination,
+    apply_lookahead_page,
+)
 from app.websockets import (
     STOCK_ROOMS,
     enqueue_broadcast,
@@ -16,9 +26,6 @@ from app.websockets import (
 from app.websockets import sio as sio
 
 router = APIRouter()
-
-DEFAULT_PAGE_SIZE = 20
-MAX_PAGE_SIZE = 100
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
@@ -143,21 +150,7 @@ def get_inventory(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
-    limit: Annotated[
-        int,
-        Query(
-            ge=1,
-            le=MAX_PAGE_SIZE,
-            description=f"Maximum number of products to return (1..{MAX_PAGE_SIZE})",
-        ),
-    ] = DEFAULT_PAGE_SIZE,
-    offset: Annotated[
-        int,
-        Query(
-            ge=0,
-            description="Number of products to skip (must be >= 0)",
-        ),
-    ] = 0,
+    pagination: Pagination,
     q: Annotated[
         str | None,
         Query(
@@ -170,16 +163,12 @@ def get_inventory(
     if search_term:
         escaped = _escape_like_pattern(search_term)
         stmt = stmt.where(models.Product.name.ilike(f"%{escaped}%", escape="\\"))
-    rows = list(
-        db.scalars(
-            stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
-            .offset(offset)
-            .limit(limit + 1)
-        ).all()
-    )
-    has_more = len(rows) > limit
-    response.headers["X-Has-More"] = "true" if has_more else "false"
-    return rows[:limit]
+    rows = db.scalars(
+        stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
+        .offset(pagination.offset)
+        .limit(pagination.fetch_limit)
+    ).all()
+    return apply_lookahead_page(rows, pagination.limit, response)
 
 
 @router.post("/", response_model=schemas.ProductOut, status_code=201)
