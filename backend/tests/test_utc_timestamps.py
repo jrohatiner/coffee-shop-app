@@ -161,7 +161,10 @@ def test_jwt_access_token_epoch_conversion_without_offset_drift():
 
 @pytest.fixture()
 def utc_db_session():
-    with isolated_db_env("sqlite:///:memory:", poolclass=StaticPool) as (_, Session):
+    with isolated_db_env("sqlite:///:memory:", poolclass=StaticPool) as (
+        _engine,
+        Session,
+    ):
         db = Session()
         try:
             yield db

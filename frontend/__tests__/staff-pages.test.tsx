@@ -83,6 +83,10 @@ jest.mock('../hooks/useSocket', () => {
     ...actual,
     useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
       mockUseSocket(onReady, enabled),
+    useSocketStatus: () => ({
+      status: 'connected',
+      reconnectNow: jest.fn(),
+    }),
   }
 })
 
@@ -1146,7 +1150,10 @@ describe('Staff pages state isolation and row memoization', () => {
         if (url === '/orders/') {
           return Promise.resolve({
             data: sampleOrders,
-            headers: { 'x-has-more': 'true' },
+            headers: {
+              'x-has-more': 'true',
+              'x-next-cursor': 'orders-cursor-page-2',
+            },
           })
         }
         if (url === '/inventory/')
@@ -1168,7 +1175,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledWith('/orders/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
       })
 
       resetAllSpies()
@@ -1183,7 +1190,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
-        params: { limit: 20, offset: 20 },
+        params: { limit: 20, cursor: 'orders-cursor-page-2' },
       })
 
       await act(async () => {
@@ -1191,7 +1198,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
-        params: { limit: 20, offset: 0, status: 'pending' },
+        params: { limit: 20, status: 'pending' },
       })
 
       // Changing pagination and filters did not re-render OrderCreator's picker inputs
@@ -1626,7 +1633,7 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.get).toHaveBeenLastCalledWith(
         '/reports/daily',
         expect.objectContaining({
-          params: { limit: 20, offset: 0 },
+          params: { limit: 20 },
           signal: expect.any(AbortSignal),
         })
       )
@@ -1653,7 +1660,7 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.get).toHaveBeenLastCalledWith(
         '/reports/weekly',
         expect.objectContaining({
-          params: { limit: 20, offset: 0 },
+          params: { limit: 20 },
           signal: expect.any(AbortSignal),
         })
       )
@@ -1690,9 +1697,9 @@ describe('Staff pages state isolation and row memoization', () => {
       const monthlyPage1 = makeReports('monthly', 2, 301, 3200)
 
       mockApi.get.mockImplementation(
-        (url: string, cfg?: { params?: { offset?: number } }) => {
+        (url: string, cfg?: { params?: { before_date?: string } }) => {
           if (url === '/reports/daily') {
-            if (cfg?.params?.offset === 20) {
+            if (cfg?.params?.before_date === '2026-04-10') {
               return Promise.resolve({
                 data: dailyPage2,
                 headers: { 'x-has-more': 'false' },
@@ -1700,7 +1707,10 @@ describe('Staff pages state isolation and row memoization', () => {
             }
             return Promise.resolve({
               data: dailyPage1,
-              headers: { 'x-has-more': 'true' },
+              headers: {
+                'x-has-more': 'true',
+                'x-next-cursor': '2026-04-10',
+              },
             })
           }
           if (url === '/reports/monthly') {
@@ -1731,7 +1741,7 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.get).toHaveBeenLastCalledWith(
         '/reports/daily',
         expect.objectContaining({
-          params: { limit: 20, offset: 20 },
+          params: { limit: 20, before_date: '2026-04-10' },
           signal: expect.any(AbortSignal),
         })
       )
@@ -1765,7 +1775,7 @@ describe('Staff pages state isolation and row memoization', () => {
       )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
-      // Navigate Previous on Daily -> fetches page 1 (offset 0)
+      // Navigate Previous on Daily -> fetches page 1 (no before_date)
       await act(async () => {
         findButtonByText(renderer.root, 'Previous').props.onClick()
         await flushPromises()
@@ -1774,7 +1784,7 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.get).toHaveBeenLastCalledWith(
         '/reports/daily',
         expect.objectContaining({
-          params: { limit: 20, offset: 0 },
+          params: { limit: 20 },
           signal: expect.any(AbortSignal),
         })
       )
