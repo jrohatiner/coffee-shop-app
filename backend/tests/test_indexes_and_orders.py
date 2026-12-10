@@ -464,13 +464,29 @@ def test_orders_date_filter_utc_boundaries_and_combined_status(db_env):
 
     # Verify OrderSummaryOut list response and OrderOut detail schema preservation
     sample = resp_date.json()[0]
-    assert set(sample.keys()) == {"id", "status", "created_at"}
+    assert set(sample.keys()) == {"id", "status", "created_at", "total_price"}
+    assert sample["total_price"] == 9.0
     detail_resp = client.get(f"/orders/{sample['id']}", headers=headers)
     assert detail_resp.status_code == 200
     detail = detail_resp.json()
-    assert set(detail.keys()) == {"id", "user_id", "status", "created_at", "items"}
+    assert set(detail.keys()) == {
+        "id",
+        "user_id",
+        "status",
+        "created_at",
+        "items",
+        "total_price",
+    }
+    assert detail["total_price"] == 9.0
     assert len(detail["items"]) == 1
-    assert set(detail["items"][0].keys()) == {"id", "product_id", "quantity", "product"}
+    assert set(detail["items"][0].keys()) == {
+        "id",
+        "product_id",
+        "quantity",
+        "product",
+        "subtotal",
+    }
+    assert detail["items"][0]["subtotal"] == 9.0
     assert set(detail["items"][0]["product"].keys()) == {"id", "name", "price", "stock"}
 
     # 2. Combined status + date_filter

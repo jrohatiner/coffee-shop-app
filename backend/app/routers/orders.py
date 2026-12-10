@@ -5,7 +5,7 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import Select, case, false, insert, select, update
+from sqlalchemy import Select, case, false, func, insert, select, update
 from sqlalchemy.engine import CursorResult, Row
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -26,10 +26,27 @@ DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 WRITE_BATCH_SIZE = 500
 ALLOWED_ORDER_STATUSES = {s.value for s in schemas.OrderStatus}
+ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    schemas.OrderStatus.PENDING.value: {schemas.OrderStatus.IN_PROGRESS.value},
+    schemas.OrderStatus.IN_PROGRESS.value: {schemas.OrderStatus.COMPLETED.value},
+}
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
 AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context)]
+
+
+def _compute_order_total(order: models.Order | schemas.OrderOut) -> float:
+    if isinstance(order, schemas.OrderOut):
+        return round(float(order.total_price), 2)
+    return round(
+        sum(
+            float(it.product.price) * it.quantity
+            for it in order.items
+            if it.product is not None
+        ),
+        2,
+    )
 
 
 def _serialize_order_summary(
@@ -39,6 +56,7 @@ def _serialize_order_summary(
         id=order.id,
         status=order.status,
         created_at=order.created_at,
+        total_price=_compute_order_total(order),
     )
     encoded: dict[str, Any] = jsonable_encoder(summary)
     return encoded
@@ -78,6 +96,7 @@ def _serialize_order(order: models.Order) -> schemas.OrderOut:
                 product_id=it.product_id,
                 quantity=it.quantity,
                 product=None,
+                subtotal=0.0,
             )
         items_out.append(item_out)
 
@@ -87,6 +106,7 @@ def _serialize_order(order: models.Order) -> schemas.OrderOut:
         status=order.status,
         created_at=order.created_at,
         items=items_out,
+        total_price=round(sum(item.subtotal for item in items_out), 2),
     )
 
 
@@ -437,33 +457,73 @@ def get_order(
     return _serialize_order(order)
 
 
-@router.put("/{order_id}", response_model=schemas.OrderOut)
-def update_order(
+def _update_order_sync(
     order_id: int,
     status: str,
-    db: DbSession,
-    current_user: CurrentUser,
-) -> schemas.OrderOut:
-    order = (
-        db.scalars(_orders_with_details_query().where(models.Order.id == order_id))
-        .unique()
-        .first()
-    )
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found")
-
-    if not (current_user.is_manager or order.user_id == current_user.id):
-        raise HTTPException(
-            status_code=403, detail="Not authorized to update this order"
+    auth_ctx: auth.AsyncAuthContext,
+    request: Request,
+) -> tuple[schemas.OrderOut, dict[str, Any]]:
+    with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        order = (
+            db.scalars(_orders_with_details_query().where(models.Order.id == order_id))
+            .unique()
+            .first()
         )
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found")
 
-    if status not in ALLOWED_ORDER_STATUSES:
-        raise HTTPException(status_code=400, detail="Invalid order status")
+        if not (current_user.is_manager or order.user_id == current_user.id):
+            raise HTTPException(
+                status_code=403, detail="Not authorized to update this order"
+            )
 
-    order.status = status
-    db.flush()
-    order_out = _serialize_order(order)
-    db.commit()
+        if status not in ALLOWED_ORDER_STATUSES:
+            raise HTTPException(status_code=400, detail="Invalid order status")
+
+        if status == schemas.OrderStatus.CANCELLED.value:
+            raise HTTPException(
+                status_code=400,
+                detail="Use the cancel endpoint to cancel an order",
+            )
+
+        allowed_next = ALLOWED_STATUS_TRANSITIONS.get(order.status, set())
+        if status not in allowed_next:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot transition order from '{order.status}' to '{status}'",
+            )
+
+        order.status = status
+        db.flush()
+        order_out = _serialize_order(order)
+        db.commit()
+
+    order_summary = _serialize_order_summary(order_out)
+    return order_out, order_summary
+
+
+@router.put("/{order_id}", response_model=schemas.OrderOut)
+async def update_order(
+    order_id: int,
+    status: str,
+    request: Request,
+    auth_ctx: AsyncAuth,
+) -> schemas.OrderOut:
+    order_out, order_summary = await run_in_threadpool(
+        _update_order_sync,
+        order_id,
+        status,
+        auth_ctx,
+        request,
+    )
+    skip_sid = get_request_socket_id(request)
+    enqueue_broadcast(
+        "order_updated",
+        order_summary,
+        room=get_order_event_rooms(order_out.user_id),
+        skip_sid=skip_sid,
+    )
     return order_out
 
 
@@ -490,8 +550,26 @@ def list_orders(
             description="Number of orders to skip (must be >= 0)",
         ),
     ] = 0,
-) -> Sequence[Row[tuple[int, str, datetime]]]:
-    stmt = select(models.Order.id, models.Order.status, models.Order.created_at)
+) -> Sequence[Row[tuple[int, str, datetime, float]]]:
+    total_price_subquery = (
+        select(
+            func.coalesce(
+                func.sum(models.OrderItem.quantity * models.Product.price),
+                0.0,
+            )
+        )
+        .select_from(models.OrderItem)
+        .join(models.Product, models.Product.id == models.OrderItem.product_id)
+        .where(models.OrderItem.order_id == models.Order.id)
+        .correlate(models.Order)
+        .scalar_subquery()
+    )
+    stmt = select(
+        models.Order.id,
+        models.Order.status,
+        models.Order.created_at,
+        total_price_subquery.label("total_price"),
+    )
     if not current_user.is_manager:
         if current_user.id is None:
             stmt = stmt.where(false())

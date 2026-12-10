@@ -469,6 +469,7 @@ def test_multi_item_create_and_cancel_batch_product_queries_and_single_commit(te
             "id": order_id,
             "status": "cancelled",
             "created_at": cancelled["created_at"],
+            "total_price": cancelled["total_price"],
             "order_id": order_id,
         },
     )

@@ -60,6 +60,7 @@ def _dispose_ws_test_engine():
 
 @pytest.fixture(autouse=True)
 def reset_db(monkeypatch):
+    prev_bind = database.SessionLocal.kw.get("bind")
     monkeypatch.setattr(database, "engine", test_engine)
     database.SessionLocal.configure(bind=test_engine)
     reset_test_database(test_engine)
@@ -74,7 +75,11 @@ def reset_db(monkeypatch):
         db.commit()
     finally:
         db.close()
-    yield
+    try:
+        yield
+    finally:
+        if prev_bind is not None:
+            database.SessionLocal.configure(bind=prev_bind)
 
 
 @pytest.fixture
@@ -294,6 +299,7 @@ def test_engineio_polling_to_websocket_upgrade_and_live_broadcasts(live_server):
                     "id": order_id,
                     "status": "cancelled",
                     "created_at": cancel_res.json()["created_at"],
+                    "total_price": 10.5,
                     "order_id": order_id,
                 }
 

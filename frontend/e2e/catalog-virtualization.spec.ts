@@ -31,7 +31,11 @@ function buildCatalog(count: number) {
   }))
 }
 
-async function setupLargeCatalogRoutes(page: Page, count = 500) {
+async function setupLargeCatalogRoutes(
+  page: Page,
+  count = 500,
+  paginateInventory = true
+) {
   const catalog = buildCatalog(count)
   const token = createMockJwt()
 
@@ -44,7 +48,6 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   })
 
   const getApiPath = (url: URL): string => {
-  const getApiPath = (url: URL) => {
     const pathname = url.pathname.replace(/\/+$/, '') || '/'
     if (pathname === '/api' || pathname.startsWith('/api/')) {
       return pathname.slice(4) || '/'
@@ -53,10 +56,7 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   }
 
   await page.route(
-    (url) => {
-      const p = url.pathname.replace(/^\/api/, '')
-      return p === '/inventory' || p === '/inventory/'
-    },
+    (url) => getApiPath(url) === '/inventory',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -66,9 +66,25 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
         await route.fulfill({ status: 204, headers: CORS_HEADERS })
         return
       }
+      const reqUrl = new URL(route.request().url())
+      if (paginateInventory) {
+        const limit = Number(reqUrl.searchParams.get('limit') ?? '20')
+        const offset = Number(reqUrl.searchParams.get('offset') ?? '0')
+        const pageItems = catalog.slice(offset, offset + limit)
+        await route.fulfill({
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'x-has-more': String(offset + limit < catalog.length),
+          },
+          contentType: 'application/json',
+          body: JSON.stringify(pageItems),
+        })
+        return
+      }
       await route.fulfill({
         status: 200,
-        headers: CORS_HEADERS,
+        headers: { ...CORS_HEADERS, 'x-has-more': 'false' },
         contentType: 'application/json',
         body: JSON.stringify(catalog),
       })
@@ -76,10 +92,7 @@ async function setupLargeCatalogRoutes(page: Page, count = 500) {
   )
 
   await page.route(
-    (url) => {
-      const p = url.pathname.replace(/^\/api/, '')
-      return p === '/orders' || p === '/orders/'
-    },
+    (url) => getApiPath(url) === '/orders',
     async (route) => {
       if (route.request().resourceType() === 'document') {
         await route.fallback()
@@ -134,7 +147,7 @@ test.describe('500-product catalog pagination and windowing', () => {
     await expect(page.locator('fieldset')).toHaveCount(20)
     await expect(
       page.locator('main [role="status"]', {
-        hasText: 'Page 1 of 25 · Showing 1–20 of 500 products',
+        hasText: 'Page 1 · Showing 20 products',
       })
     ).toBeVisible()
 
@@ -158,7 +171,7 @@ test.describe('500-product catalog pagination and windowing', () => {
     )
     await expect(
       page.locator('main [role="status"]', {
-        hasText: 'Page 2 of 25 · Showing 21–40 of 500 products',
+        hasText: 'Page 2 · Showing 20 products',
       })
     ).toBeVisible()
 
@@ -174,7 +187,7 @@ test.describe('500-product catalog pagination and windowing', () => {
   test('/orders mounts <= 15 ProductPickerRow subtrees inside max-h-80 at 500 products while preserving full scroll height and off-screen cart selections', async ({
     page,
   }) => {
-    await setupLargeCatalogRoutes(page, 500)
+    await setupLargeCatalogRoutes(page, 500, false)
     await page.goto('/orders', { waitUntil: 'domcontentloaded' })
 
     const pickerScroller = page.locator('div.max-h-80')
@@ -211,13 +224,12 @@ test.describe('500-product catalog pagination and windowing', () => {
       Math.abs(midMetrics.scrollHeight - initialMetrics.scrollHeight)
     ).toBeLessThanOrEqual(16)
 
-    // Select quantity on mid-catalog row and change Order Status
+    // Select quantity on mid-catalog row and verify off-screen cart selection is preserved
     const row201 = pickerScroller
       .locator('div.border.rounded.p-2')
       .filter({ hasText: 'Catalog Drink #201' })
       .first()
     await row201.locator('input[type="number"]').fill('1')
-    await page.getByLabel('Order Status').selectOption('in_progress')
 
     await expect(page.locator('main ul')).toContainText('Catalog Drink #1')
     await expect(page.locator('main ul')).toContainText('Catalog Drink #201')

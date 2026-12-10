@@ -25,16 +25,16 @@ const API_PREFIXES = [
 ]
 
 function getApiPath(url: URL): string | null {
-  const pathname = url.pathname.replace(/\/+$/, '') || '/'
-  if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return pathname.slice(4) || '/'
+  const normalized = url.pathname.replace(/\/+$/, '') || '/'
+  if (normalized === '/api' || normalized.startsWith('/api/')) {
+    return normalized.slice(4) || '/'
   }
   if (
     API_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname
+    return normalized
   }
   return null
 }
@@ -251,8 +251,7 @@ test.describe('Unified live-region toasts and async route banners', () => {
     await authenticatePage(page)
 
     await page.route(
-      (url) =>
-        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
+      (url) => getApiPath(url) === '/inventory',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -267,7 +266,7 @@ test.describe('Unified live-region toasts and async route banners', () => {
     )
 
     await page.route(
-      (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
+      (url) => getApiPath(url) === '/orders',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()

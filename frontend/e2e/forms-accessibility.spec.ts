@@ -70,16 +70,16 @@ async function assertEveryControlHasUniqueIdAndAccessibleName(page: Page) {
 const API_PREFIXES = ['/auth', '/orders', '/inventory', '/users']
 
 function getApiPath(url: URL): string | null {
-  const pathname = url.pathname.replace(/\/+$/, '') || '/'
-  if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return pathname.slice(4) || '/'
+  const normalized = url.pathname.replace(/\/+$/, '') || '/'
+  if (normalized === '/api' || normalized.startsWith('/api/')) {
+    return normalized.slice(4) || '/'
   }
   if (
     API_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname
+    return normalized
   }
   return null
 }
@@ -143,8 +143,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
 
     await page.route('**/ws/**', (route) => route.abort())
     await page.route(
-      (url) =>
-        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
+      (url) => getApiPath(url) === '/inventory',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -169,7 +168,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
       }
     )
     await page.route(
-      (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
+      (url) => getApiPath(url) === '/orders',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -191,7 +190,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
       }
     )
     await page.route(
-      (url) => getApiPath(url) === '/users' || getApiPath(url) === '/users/',
+      (url) => getApiPath(url) === '/users',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -234,7 +233,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })
     ).toBeVisible()
-    await expect(page.getByLabel('Order Status')).toBeVisible()
+    await expect(page.getByLabel('Status Filter')).toBeVisible()
     await assertEveryControlHasUniqueIdAndAccessibleName(page)
     await page.getByRole('button', { name: 'Create Order' }).click()
     await expect(page.locator('#orders-form-error')).toBeVisible()

@@ -140,13 +140,29 @@ describe('Orders page', () => {
         id: 101,
         status: 'pending',
         created_at: '2026-11-18T18:15:00Z',
-        items: [{ id: 1, quantity: 2, product: { name: 'Espresso' } }],
+        total_price: 7.0,
+        items: [
+          {
+            id: 1,
+            quantity: 2,
+            subtotal: 7.0,
+            product: { id: 10, name: 'Espresso', price: 3.5 },
+          },
+        ],
       },
       {
         id: 102,
         status: 'completed',
         created_at: 'malformed-timestamp',
-        items: [{ id: 2, quantity: 1, product: { name: 'Oat Latte' } }],
+        total_price: 5.25,
+        items: [
+          {
+            id: 2,
+            quantity: 1,
+            subtotal: 5.25,
+            product: { id: 20, name: 'Oat Latte', price: 5.25 },
+          },
+        ],
       },
     ]
 
@@ -155,6 +171,7 @@ describe('Orders page', () => {
     let currentProducts: ProductOut[] = sampleProducts
     api.get = (async (url: string) => {
       if (url === '/orders/') return { data: sampleOrders }
+      if (url === '/orders/101') return { data: sampleOrders[0] }
       if (url === '/inventory/') return { data: currentProducts }
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
@@ -199,7 +216,7 @@ describe('Orders page', () => {
       // formatOrderDate ran once per order in sampleOrders (2 orders)
       assert.equal(formatOrderDateSpy.mock.calls.length, 2)
 
-      // Check rendered table rows contain valid formatted date and 'Invalid Date'
+      // Check rendered table rows contain valid formatted date, 'Invalid Date', and formatted totals
       const rows = renderer.root.findAllByType('tr')
       // Header row + 2 order rows
       assert.equal(rows.length, 3)
@@ -210,11 +227,13 @@ describe('Orders page', () => {
       assert.equal(row1Header, '101')
       assert.equal(row1Cells[0], 'pending')
       assert.equal(row1Cells[1], expectedValidDate)
+      assert.equal(row1Cells[2], '$7.00')
       assert.equal(row2Header, '102')
       assert.equal(row2Cells[0], 'completed')
       assert.equal(row2Cells[1], 'Invalid Date')
+      assert.equal(row2Cells[2], '$5.25')
 
-      // Interactive state updates: add both products to cart, change status, open/close modal
+      // Interactive state updates: add both products to cart, verify no checkout status dropdown, open/close modal
       const inputs = renderer.root.findAll(
         (n) => n.type === 'input' && n.props.type === 'number'
       )
@@ -225,12 +244,9 @@ describe('Orders page', () => {
         inputs[1].props.onChange({ target: { value: '1' } })
       })
 
+      // Only status filter + page size selects exist (OrderCreator omits status dropdown)
       const selects = renderer.root.findAllByType('select')
-      assert.equal(selects.length, 3)
-      const select = selects[0]
-      await act(async () => {
-        select.props.onChange({ target: { value: 'in_progress' } })
-      })
+      assert.equal(selects.length, 2)
 
       // Cart items resolved via O(1) Map lookup without products.find and without reformatting dates
       assert.equal(productFindCalls, 0)
@@ -241,7 +257,11 @@ describe('Orders page', () => {
         .findByType('ul')
         .findAllByType('li')
         .map(getText)
-      assert.deepEqual(cartListItems, ['Espresso× 3', 'Oat Latte× 1'])
+      assert.deepEqual(cartListItems, [
+        'Espresso × 3$10.50',
+        'Oat Latte × 1$5.25',
+      ])
+      assert.match(getText(renderer.root), /Total\$15\.75/)
 
       // Edge case: missing product in cart (e.g. inventory lacks product 20 while cart still references it)
       currentProducts = [sampleProducts[0]]
@@ -255,7 +275,7 @@ describe('Orders page', () => {
         .findByType('ul')
         .findAllByType('li')
         .map(getText)
-      assert.deepEqual(updatedCartItems, ['Espresso× 3'])
+      assert.deepEqual(updatedCartItems, ['Espresso × 3$10.50'])
 
       // Modal payload verification: clicking View passes the exact unmodified Order object
       const buttons = renderer.root.findAllByType('button')
@@ -266,6 +286,7 @@ describe('Orders page', () => {
 
       await act(async () => {
         viewFirstOrderBtn.props.onClick()
+        await flushPromises()
       })
 
       const modal = renderer.root.findByType(OrderDetailModal)
@@ -274,6 +295,7 @@ describe('Orders page', () => {
         'id',
         'status',
         'created_at',
+        'total_price',
         'items',
       ])
       assert.equal(toLocaleStringCalls, 0)
