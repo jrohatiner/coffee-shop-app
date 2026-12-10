@@ -53,16 +53,15 @@ describe('Button visual variants', () => {
 })
 
 describe('Confirmation modals, button variants, and Users deletion/401 guards', () => {
-  type TestGlobal = {
-    localStorage?: ReturnType<typeof createMemoryStorage> | Storage
-  }
-  const testGlobal = globalThis as unknown as TestGlobal
   let originalUseRouter: typeof routerModule.useRouter
   let originalIo: typeof socketIoModule.io
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
-  const originalLocalStorage = testGlobal.localStorage
+  const globalWithStorage = globalThis as unknown as {
+    localStorage?: ReturnType<typeof createMemoryStorage>
+  }
+  const originalLocalStorage = globalWithStorage.localStorage
 
   let pushedRoutes: string[] = []
   const fakeRouter = {
@@ -87,7 +86,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
       'token',
       createTestJwt({ sub: 'alice', is_manager: true, user_id: 1 })
     )
-    testGlobal.localStorage = storage
+    globalWithStorage.localStorage = storage
 
     routerModule.useRouter = () => fakeRouter
     socketIoModule.io = () => fakeSocket
@@ -101,7 +100,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete
-    testGlobal.localStorage = originalLocalStorage
+    globalWithStorage.localStorage = originalLocalStorage
   })
 
   it('Orders: Cancel uses destructive variant, opens modal with safe button focused first, sends no request before confirm, and disables confirm while pending', async () => {
@@ -332,7 +331,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   })
 
   it('Users: disables Delete for the sole remaining manager even if their ID differs from the JWT subject', async () => {
-    testGlobal.localStorage?.setItem(
+    globalWithStorage.localStorage?.setItem(
       'token',
       createTestJwt({ sub: 'other-admin', is_manager: true, user_id: 99 })
     )
@@ -379,7 +378,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         await flushPromises()
       })
 
-      assert.equal(testGlobal.localStorage?.getItem('token'), null)
+      assert.equal(globalWithStorage.localStorage?.getItem('token'), null)
       assert.ok(pushedRoutes.includes('/login'))
       const toasts = getToastsSnapshot()
       assert.ok(
