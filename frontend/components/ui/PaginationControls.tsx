@@ -14,7 +14,7 @@ export type PaginationControlsProps = {
   announceStatus?: boolean
 }
 
-export const PaginationControls = ({
+export const PaginationControls = React.memo(function PaginationControls({
   page,
   itemCount,
   singularLabel,
@@ -25,7 +25,7 @@ export const PaginationControls = ({
   prevButtonRef,
   nextButtonRef,
   announceStatus = false,
-}: PaginationControlsProps) => {
+}: PaginationControlsProps) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
       <div
@@ -56,6 +56,6 @@ export const PaginationControls = ({
       </div>
     </div>
   )
-}
+})
 
 export default PaginationControls

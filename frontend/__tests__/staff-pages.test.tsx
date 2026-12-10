@@ -959,6 +959,45 @@ describe('Staff pages state isolation and row memoization', () => {
 
       renderer.unmount()
     })
+
+    test('renders shared PaginationControls with responsive reflow classes and polite status region', async () => {
+      mockApi.get.mockImplementation((url: string) => {
+        if (url === '/users/') {
+          return Promise.resolve({
+            data: [
+              { id: 1, username: 'alice', is_manager: true },
+              { id: 2, username: 'bob', is_manager: false },
+            ],
+            headers: { 'x-has-more': 'false' },
+          })
+        }
+        return Promise.resolve({ data: [] })
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Users />)
+        await flushPromises()
+      })
+
+      const statusEl = renderer.root.find(
+        (node) =>
+          node.type === 'div' &&
+          node.props.role === 'status' &&
+          node.props['aria-live'] === 'polite' &&
+          typeof node.props.className === 'string' &&
+          node.props.className.includes('min-w-0') &&
+          node.props.className.includes('break-words')
+      )
+      expect(statusEl.children.join('')).toBe('Page 1 · Showing 2 users')
+
+      const paginationContainer = statusEl.parent
+      expect(paginationContainer).toBeTruthy()
+      expect(paginationContainer?.props.className).toContain('flex-wrap')
+      expect(paginationContainer?.props.className).toContain('gap-2')
+
+      renderer.unmount()
+    })
   })
 
   describe('Orders page', () => {

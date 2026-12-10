@@ -867,39 +867,6 @@ const OrdersFilters = memo(function OrdersFilters({
   )
 })
 
-const OrdersPagination = memo(function OrdersPagination({
-  page,
-  ordersCount,
-  hasMore,
-  onPrevPage,
-  onNextPage,
-  prevButtonRef,
-  nextButtonRef,
-}: {
-  page: number
-  ordersCount: number
-  hasMore: boolean
-  onPrevPage: () => void
-  onNextPage: () => void
-  prevButtonRef?: RefObject<HTMLButtonElement>
-  nextButtonRef?: RefObject<HTMLButtonElement>
-}) {
-  return (
-    <PaginationControls
-      page={page}
-      itemCount={ordersCount}
-      singularLabel="order"
-      pluralLabel="orders"
-      hasMore={hasMore}
-      onPrevPage={onPrevPage}
-      onNextPage={onNextPage}
-      prevButtonRef={prevButtonRef}
-      nextButtonRef={nextButtonRef}
-      announceStatus
-    />
-  )
-})
-
 export default function Orders() {
   const user = useAuth()
   const username = user?.sub ?? null
@@ -1824,14 +1791,17 @@ export default function Orders() {
           />
         )}
 
-        <OrdersPagination
+        <PaginationControls
           page={page}
-          ordersCount={orders.length}
+          itemCount={orders.length}
+          singularLabel="order"
+          pluralLabel="orders"
           hasMore={hasMore}
           onPrevPage={handlePrevPage}
           onNextPage={handleNextPage}
           prevButtonRef={prevPageButtonRef}
           nextButtonRef={nextPageButtonRef}
+          announceStatus
         />
       </section>
 

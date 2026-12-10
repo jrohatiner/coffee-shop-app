@@ -1,7 +1,7 @@
 'use client'
 import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
 import PaginationControls from '../components/ui/PaginationControls'
 import { formatReportDate } from '../lib/dateFormat'
@@ -79,32 +79,6 @@ const isCanceledRequest = (err: unknown): boolean => {
     record.__CANCEL__ === true
   )
 }
-
-export const ReportsPagination = memo(function ReportsPagination({
-  page,
-  reportsCount,
-  hasMore,
-  onPrevPage,
-  onNextPage,
-}: {
-  page: number
-  reportsCount: number
-  hasMore: boolean
-  onPrevPage: () => void
-  onNextPage: () => void
-}) {
-  return (
-    <PaginationControls
-      page={page}
-      itemCount={reportsCount}
-      singularLabel="report"
-      pluralLabel="reports"
-      hasMore={hasMore}
-      onPrevPage={onPrevPage}
-      onNextPage={onNextPage}
-    />
-  )
-})
 
 export default function Reports() {
   const user = useAuth()
@@ -377,9 +351,11 @@ export default function Reports() {
                       )
                     })}
                   </ul>
-                  <ReportsPagination
+                  <PaginationControls
                     page={periodState.page}
-                    reportsCount={visibleItems.length}
+                    itemCount={visibleItems.length}
+                    singularLabel="report"
+                    pluralLabel="reports"
                     hasMore={
                       !isLoading && !periodState.error && periodState.hasMore
                     }
