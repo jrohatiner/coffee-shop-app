@@ -1,11 +1,13 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from .auth import (
     get_jwt_secret,
@@ -21,6 +23,29 @@ from .websockets import (
     start_broadcast_worker,
     stop_broadcast_worker,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _ensure_postgres_trgm_index(conn: Connection) -> None:
+    try:
+        with conn.begin_nested():
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "Unable to enable PostgreSQL pg_trgm extension; skipping "
+            "ix_products_name_trgm GIN index creation: %s",
+            exc,
+        )
+        return
+
+    with conn.begin_nested():
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_products_name_trgm "
+                "ON products USING gin (name gin_trgm_ops)"
+            )
+        )
 
 
 def _ensure_indexes_on_connection(conn: Connection) -> None:
@@ -45,6 +70,12 @@ def _ensure_indexes_on_connection(conn: Connection) -> None:
             elif index.name not in existing_index_names:
                 index.create(bind=conn, checkfirst=False)
                 existing_index_names.add(index.name)
+
+    if conn.dialect.name == "postgresql":
+        products_table = Base.metadata.tables.get("products")
+        products_schema = products_table.schema if products_table is not None else None
+        if "products" in tables_by_schema.get(products_schema, set()):
+            _ensure_postgres_trgm_index(conn)
 
 
 def ensure_indexes(bind_engine: Engine | Connection = engine) -> None:
