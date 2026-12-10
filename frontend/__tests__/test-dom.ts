@@ -348,6 +348,10 @@ export class TestElement extends TestNode {
   attributes = new Map<string, string>()
   dataset: Record<string, string | undefined>
 
+  get options(): TestElement[] {
+    return this.querySelectorAll('option')
+  }
+
   constructor(tagName: string, ownerDocument: TestDocument) {
     super(1, tagName.toUpperCase(), ownerDocument)
     this.tagName = tagName.toUpperCase()
@@ -433,10 +437,6 @@ export class TestElement extends TestNode {
 
   set type(value: string) {
     this.setAttribute('type', String(value))
-  }
-
-  get options(): TestElement[] {
-    return this.querySelectorAll('option')
   }
 
   get open(): boolean {

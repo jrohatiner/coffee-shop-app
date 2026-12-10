@@ -3,47 +3,24 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import sessionmaker
 
 os.environ.setdefault("JWT_SECRET", "test-secret-key-12345")
 
 from app import auth, models
-from app.database import get_db
 from app.main import app
 from app.routers import reports as reports_router
+from tests.harness import auth_headers, isolated_db_env, override_app_db
 
 
 @pytest.fixture
 def revenue_env(tmp_path):
     db_file = tmp_path / "live_revenue.db"
-    engine = create_engine(
-        f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False},
-    )
-    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    models.Base.metadata.create_all(bind=engine)
-
-    def override_get_db():
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    app.dependency_overrides[get_db] = override_get_db
-    client = TestClient(app)
-    try:
-        yield TestingSessionLocal, client
-    finally:
-        app.dependency_overrides.clear()
-        engine.dispose()
-
-
-def _manager_headers(username: str = "rev_mgr") -> dict[str, str]:
-    token = auth.create_access_token({"sub": username, "is_manager": True})
-    return {"Authorization": f"Bearer {token}"}
+    with isolated_db_env(f"sqlite:///{db_file}") as (_, TestingSessionLocal):
+        with override_app_db(app, TestingSessionLocal):
+            client = TestClient(app)
+            yield TestingSessionLocal, client
 
 
 def test_dashboard_and_reports_compute_live_revenue_and_exclude_cancelled(revenue_env):
@@ -100,7 +77,7 @@ def test_dashboard_and_reports_compute_live_revenue_and_exclude_cancelled(revenu
     finally:
         db.close()
 
-    headers = _manager_headers()
+    headers = auth_headers("rev_mgr", is_manager=True)
 
     # Acceptance criterion: $27.60 active + $3.00 cancelled -> totalSales == 27.6
     dash = client.get("/dashboard/summary", headers=headers)
