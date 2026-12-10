@@ -79,6 +79,46 @@ jobs:
           for step in steps[1:]:
               assert "${_REGION}" not in step["args"][1]
               assert "${_REGION}" in step["args"][2:]
+
+          workflow_paths = [
+              ".github/workflows/ci.yml",
+              ".github/workflows/deploy-backend.yml",
+              ".github/workflows/deploy-frontend.yml",
+          ]
+          workflows = {}
+          for wf_path in workflow_paths:
+              wf = yaml.safe_load(pathlib.Path(wf_path).read_text())
+              workflows[wf_path] = wf
+              assert wf.get("permissions") == {"contents": "read"}, wf_path
+              for job_name, job in wf["jobs"].items():
+                  for step in job.get("steps", []):
+                      uses = step.get("uses")
+                      if uses is not None:
+                          assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), f"{wf_path}:{job_name}: {uses}"
+                          if uses.startswith("actions/checkout@"):
+                              assert (step.get("with") or {}).get("persist-credentials") is False, f"{wf_path}:{job_name}: checkout must set persist-credentials: false"
+
+          smoke_steps = [
+              step["run"]
+              for step in workflows[".github/workflows/deploy-backend.yml"]["jobs"]["verify"]["steps"]
+              if step.get("name") == "Audit container contents, run smoke checks, and generate SHA-256 manifest"
+          ]
+          assert len(smoke_steps) == 1
+          smoke_run = smoke_steps[0]
+          assert "pyproject.toml" in smoke_run
+          assert "requirements-dev.txt" in smoke_run
+          assert "pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt" in smoke_run
+          pip_lines = [line for line in smoke_run.splitlines() if "pip install" in line]
+          assert pip_lines and all("--require-hashes" in line for line in pip_lines)
+
+          fe_cb = yaml.safe_load(pathlib.Path("frontend/cloudbuild.yaml").read_text())
+          assert fe_cb.get("timeout") == "1200s"
+          fe_build_step = next(s for s in fe_cb["steps"] if s["id"] == "build-static-export")
+          fe_build_script = fe_build_step["args"][1]
+          assert "npm run lint:css" in fe_build_script
+          assert fe_build_script.index("npm run lint:css") < fe_build_script.index("npm run build")
+          assert fe_build_script.count("npm run typecheck") == 1
+          assert "tsc --noEmit" not in fe_build_script
           '
 
       - name: Build backend container image
@@ -114,7 +154,7 @@ jobs:
 
           (
             cd backend
-            tar -cf - seed.py cloudbuild.yaml .env.example tests | docker run --rm -i \
+            tar -cf - pyproject.toml requirements-dev.txt seed.py cloudbuild.yaml .env.example tests | docker run --rm -i \
               -e JWT_SECRET=cloudbuild-test-jwt-secret-key \
               "$IMAGE_TAG" \
               sh -ceu '
@@ -123,7 +163,7 @@ jobs:
                 python -c "import app.main"
                 python seed.py
                 rm -f dev.db
-                pip install --no-cache-dir pytest httpx websockets pyyaml
+                pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt
                 PYTHONPATH=. python -m pytest -v
               '
           )
