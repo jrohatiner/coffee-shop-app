@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 from jose import jwt
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.schema import CreateTable
 
@@ -17,10 +16,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from tests.conftest import (  # noqa: E402
-    build_test_engine,
+from tests.harness import (  # noqa: E402
     get_configured_database_url,
-    reset_test_database,
+    isolated_db_env,
 )
 
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-utc-tests")

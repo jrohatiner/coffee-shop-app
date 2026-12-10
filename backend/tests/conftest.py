@@ -2,13 +2,19 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-CONFIGURED_DATABASE_URL_ENV = "_COFFEE_CONFIGURED_DATABASE_URL"
+from tests.harness import (  # noqa: E402
+    CONFIGURED_DATABASE_URL_ENV,
+    build_test_engine,
+    get_configured_database_url,
+    override_app_db,
+    reset_test_database,
+)
+
 if CONFIGURED_DATABASE_URL_ENV not in os.environ:
     os.environ[CONFIGURED_DATABASE_URL_ENV] = (
         os.environ.get("DATABASE_URL") or ""
@@ -29,10 +35,7 @@ os.environ["JWT_SECRET"] = "super-secret-test-key-for-auth-tests"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import create_engine, inspect, text  # noqa: E402
-from sqlalchemy.engine import Engine  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import database as database_module  # noqa: E402
 from app import models  # noqa: E402
@@ -156,14 +159,6 @@ def _ensure_default_users() -> None:
         db.close()
 
 
-def override_get_db():
-    db = TestingSessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
     reset_test_database(test_engine)
@@ -190,8 +185,9 @@ def _preserve_database_bindings():
         yield
     finally:
         database_module.engine = prev_engine
-        if database_module.SessionLocal is prev_session_local and prev_bind is not None:
-            database_module.SessionLocal.configure(bind=prev_bind)
+        database_module.SessionLocal = prev_session_local
+        if prev_bind is not None:
+            prev_session_local.configure(bind=prev_bind)
 
 
 @pytest.fixture
@@ -215,14 +211,6 @@ def db_session():
 @pytest.fixture
 def client():
     _ensure_default_users()
-    had_prev = get_db in app.dependency_overrides
-    prev_override = app.dependency_overrides.get(get_db)
-    app.dependency_overrides[get_db] = override_get_db
-    try:
+    with override_app_db(app, TestingSessionLocal):
         with TestClient(app) as c:
             yield c
-    finally:
-        if had_prev and prev_override is not None:
-            app.dependency_overrides[get_db] = prev_override
-        else:
-            app.dependency_overrides.pop(get_db, None)
