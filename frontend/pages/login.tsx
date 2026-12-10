@@ -8,6 +8,7 @@ import Button from '../components/ui/Button'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
 import type { Token } from '../types/api'
+import axios from 'axios'
 
 export default function Login() {
   const r = useRouter()
@@ -23,19 +24,31 @@ export default function Login() {
     e?.preventDefault()
     setFormError(null)
     try {
+      console.log('[LOGIN] Attempting login with username:', username)
       const form = new URLSearchParams({ username, password })
-      const res = await api.post<Token>('/auth/token', form, {
+      const res = await api.post<Token>('/api/auth/token', form, {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       })
+      console.log('[LOGIN] Login response received:', res.status, res.data)
       setErrors({})
       const decoded = setAuthToken(res.data.access_token)
+      console.log('[LOGIN] Token set, decoded claims:', decoded)
       let isManager = decoded?.is_manager
       if (decoded && typeof isManager !== 'boolean') {
+        console.log('[LOGIN] Resolving legacy token claims...')
         const resolved = await resolveLegacyTokenClaims(res.data.access_token)
+        console.log('[LOGIN] Resolved claims:', resolved)
         isManager = resolved?.is_manager
       }
+      console.log('[LOGIN] Redirecting to:', isManager ? '/dashboard' : '/orders')
       r.push(isManager ? '/dashboard' : '/orders')
-    } catch {
+    } catch (err) {
+      console.error('[LOGIN] Login error details:', err)
+      console.error('[LOGIN] Error type:', err?.constructor?.name)
+      if (axios.isAxiosError(err)) {
+        console.error('[LOGIN] Axios error response:', err.response?.data)
+        console.error('[LOGIN] Axios error status:', err.response?.status)
+      }
       const missingUsername = !username.trim()
       const missingPassword = !password.trim()
       toast({

@@ -50,14 +50,19 @@ export default function Dashboard() {
   }, [isNonManager])
 
   useEffect(() => {
-    if (!username) return
+    if (!username) {
+      console.log('[DASHBOARD] Waiting for username, user:', user)
+      return
+    }
     let active = true
     setIsLoading(true)
     setError(null)
+    console.log('[DASHBOARD] Fetching dashboard summary for user:', username)
 
     api
-      .get<DashboardSummary>('/dashboard/summary')
+      .get<DashboardSummary>('/api/dashboard/summary')
       .then((r) => {
+        console.log('[DASHBOARD] Summary response:', r.status, r.data)
         if (!active) return
         const raw: unknown = r?.data
         if (
@@ -76,6 +81,13 @@ export default function Dashboard() {
         setIsLoading(false)
       })
       .catch((err: unknown) => {
+        console.error('[DASHBOARD] Error fetching summary:', err)
+        if (axios.isAxiosError(err)) {
+          console.error('[DASHBOARD] Response status:', err.response?.status)
+          console.error('[DASHBOARD] Response data:', err.response?.data)
+          console.error('[DASHBOARD] Request URL:', err.config?.url)
+          console.error('[DASHBOARD] Request headers:', err.config?.headers)
+        }
         if (!active) return
         const fallback = 'Failed to load dashboard summary'
         const detail = getApiErrorDetail(err, fallback)

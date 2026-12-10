@@ -163,7 +163,7 @@ export const OrderCreator = memo(function OrderCreator({
       if (onSubmitOrder) {
         reconciledInPlace = (await onSubmitOrder({ status, items })) === true
       } else {
-        await api.post('/orders', { status, items })
+        await api.post('/api/orders', { status, items })
       }
       setOrderError(null)
       toast({ title: 'Order created' })
@@ -877,7 +877,7 @@ export default function Orders() {
       }
 
       try {
-        const res = await api.post('/orders', { status, items })
+        const res = await api.post('/api/orders', { status, items })
         applyCreatedOrderRef.current(res.data)
         const stockDelta = extractOrderStockDelta(res?.data)
         if (stockDelta) {
@@ -948,7 +948,7 @@ export default function Orders() {
       }
 
       try {
-        const res = await api.post(`/orders/${id}/cancel`)
+        const res = await api.post(`/api/orders/${id}/cancel`)
         const cancelPayload =
           res?.data &&
           typeof res.data === 'object' &&

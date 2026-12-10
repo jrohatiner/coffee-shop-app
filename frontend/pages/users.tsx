@@ -48,7 +48,7 @@ export const CreateUserForm = memo(function CreateUserForm({
 
     setErrors({})
     try {
-      await api.post('/users', form)
+      await api.post('/api/users', form)
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
       setForm({ username: '', password: '', is_manager: false })
@@ -278,7 +278,7 @@ export default function Users() {
       )
 
       try {
-        await api.delete(`/users/${id}`)
+        await api.delete(`/api/users/${id}`)
         toast({ title: 'User deleted' })
         await load()
         handoff.commit()

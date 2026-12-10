@@ -142,7 +142,7 @@ export default function Reports() {
     }
 
     Promise.resolve(
-      api.get<SalesReport[]>(`/reports/${targetTab}`, {
+      api.get<SalesReport[]>(  `/api/reports/${targetTab}`, {
         params: { limit: DEFAULT_PAGE_SIZE, offset },
         signal: controller.signal,
       })

@@ -67,7 +67,7 @@ export const CreateProductForm = memo(function CreateProductForm({
       if (onSubmitCreate) {
         await onSubmitCreate(payload)
       } else {
-        const res = await api.post('/inventory', payload)
+        const res = await api.post('/api/inventory', payload)
         onCreated(res?.data)
       }
       toast({ title: 'Product created', description: newItem.name })
@@ -466,7 +466,7 @@ export default function Inventory() {
       }
 
       try {
-        const res = await api.post('/inventory', payload)
+        const res = await api.post('/api/inventory', payload)
         const created = toProductItem(res?.data)
         if (created) {
           if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)
@@ -534,7 +534,7 @@ export default function Inventory() {
       }
 
       try {
-        const res = await api.put(`/inventory/${p.id}`, p)
+        const res = await api.put(`/api/inventory/${p.id}`, p)
         const updated = toProductItem(res?.data)
         if (updated) {
           if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)
@@ -582,7 +582,7 @@ export default function Inventory() {
       }
 
       try {
-        const res = await api.delete(`/inventory/${id}`)
+        const res = await api.delete(`/api/inventory/${id}`)
         if (hasDeleteDetail(res?.data)) {
           if (stockEchoToken !== null) armLocalEchoToken(stockEchoToken)
           setProducts((prev) => {
