@@ -102,12 +102,19 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     engine, _, _ = db_env
     inspector = inspect(engine)
 
-    assert set(Base.metadata.tables) == {"users", "products", "orders", "order_items"}
+    assert set(Base.metadata.tables) == {
+        "users",
+        "products",
+        "orders",
+        "order_items",
+        "sales_reports",
+    }
     assert set(inspector.get_table_names()) == {
         "users",
         "products",
         "orders",
         "order_items",
+        "sales_reports",
     }
 
     order_indexes = inspector.get_indexes("orders")
@@ -251,7 +258,7 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
 
         ensure_indexes(bind_engine=legacy_engine)
         assert len(backfill_checkouts) == 1
-        assert len(backfill_statements) == 20
+        assert len(backfill_statements) == 23
         assert not any(
             stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             for stmt in backfill_statements
@@ -302,10 +309,10 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
     def _record_statement(_conn, _cursor, statement, _params, _context, _executemany):
         statements.append(statement)
 
-    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 20 queries
+    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 23 queries
     ensure_indexes(bind_engine=warm_engine)
     assert len(checkouts) == 1
-    assert len(statements) == 20
+    assert len(statements) == 23
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
@@ -316,7 +323,7 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ensure_indexes(bind_engine=conn)
 
     assert len(checkouts) == 1
-    assert len(statements) == 24
+    assert len(statements) == 28
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     warm_engine.dispose()
