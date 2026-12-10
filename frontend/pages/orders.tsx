@@ -923,6 +923,7 @@ export default function Orders() {
     useState<Set<number> | null>(null)
   const productsRef = useRef<Product[]>(products)
   productsRef.current = products
+  const productsNextCursorRef = useRef<string | null>(null)
   const productSearchQueryRef = useRef<string>(productSearchQuery)
   productSearchQueryRef.current = productSearchQuery
 
@@ -1257,10 +1258,14 @@ export default function Orders() {
   const loadProducts = useCallback(
     (options?: { append?: boolean; preserveError?: boolean }) => {
       const append = Boolean(options?.append)
+      if (append && !productsNextCursorRef.current) {
+        return Promise.resolve()
+      }
       const seq = ++productsSeqRef.current
       if (append) {
         setIsLoadingMoreProducts(true)
       } else {
+        productsNextCursorRef.current = null
         setIsProductsLoading(true)
       }
       if (!options?.preserveError) {
@@ -1268,7 +1273,9 @@ export default function Orders() {
       }
       const params: Record<string, string | number> = {
         limit: PRODUCTS_PAGE_SIZE,
-        offset: append ? productsRef.current.length : 0,
+      }
+      if (append && productsNextCursorRef.current) {
+        params.cursor = productsNextCursorRef.current
       }
       const query = productSearchQueryRef.current
       if (query) {
@@ -1283,6 +1290,7 @@ export default function Orders() {
               productsRef.current = []
               setProducts([])
             }
+            productsNextCursorRef.current = null
             setProductsHasMore(false)
             setProductsError('Invalid products response from server')
             setIsProductsLoading(false)
@@ -1290,11 +1298,20 @@ export default function Orders() {
             return
           }
           const loaded: Product[] = r.data
-          const headerHasMore = r.headers?.['x-has-more']
+          const headerHasMore =
+            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
+          const headerNextCursor =
+            r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
           const more =
             headerHasMore !== undefined
               ? String(headerHasMore).toLowerCase() === 'true'
               : loaded.length === PRODUCTS_PAGE_SIZE
+          productsNextCursorRef.current =
+            more &&
+            typeof headerNextCursor === 'string' &&
+            headerNextCursor.length > 0
+              ? headerNextCursor
+              : null
           if (append) {
             setProducts((prev) => {
               const seenIds = new Set(prev.map((p) => p.id))
@@ -1329,6 +1346,7 @@ export default function Orders() {
           if (!append) {
             productsRef.current = []
             setProducts([])
+            productsNextCursorRef.current = null
             setProductsHasMore(false)
           }
           setProductsError(detail.trim() || fallback)

@@ -79,13 +79,7 @@ jest.mock('../hooks/useSocket', () => ({
     }, [onReady])
     return { current: mockSocket }
   },
-  detachSocketListener: (
-    socket: typeof mockSocket,
-    event: string,
-    cb: Listener
-  ) => {
-    socket.off(event, cb)
-  },
+  useSocketStatus: () => ({ status: 'connected' }),
 }))
 
 import Inventory, { ProductRow } from '../pages/inventory'
@@ -110,10 +104,10 @@ function makeCatalog(count: number): ProductFixture[] {
 
 function serveInventorySlice(
   catalog: ProductFixture[],
-  params?: { limit?: number; offset?: number; q?: string }
+  params?: { limit?: number; offset?: number; cursor?: string; q?: string }
 ) {
   const limit = params?.limit ?? 20
-  const offset = params?.offset ?? 0
+  const offset = params?.cursor ? Number(params.cursor) : (params?.offset ?? 0)
   const q = (params?.q ?? '').trim().toLowerCase()
   const filtered = q
     ? catalog.filter((p) => p.name.toLowerCase().includes(q))
@@ -122,7 +116,10 @@ function serveInventorySlice(
   const hasMore = offset + limit < filtered.length
   return {
     data: slice,
-    headers: { 'x-has-more': hasMore ? 'true' : 'false' },
+    headers: {
+      'x-has-more': hasMore ? 'true' : 'false',
+      ...(hasMore ? { 'x-next-cursor': String(offset + limit) } : {}),
+    },
   }
 }
 
@@ -192,9 +189,9 @@ describe('Server-side inventory pagination and search on staff pages', () => {
         await flushPromises()
       })
 
-      // Initial request is bounded to limit=20, offset=0
+      // Initial request is bounded to limit=20 with no offset or cursor
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
       })
       expect(renderer.root.findAllByType(RowType)).toHaveLength(20)
 
@@ -213,14 +210,14 @@ describe('Server-side inventory pagination and search on staff pages', () => {
           .props.onChange({ target: { value: 'Custom Draft Name' } })
       })
 
-      // Navigate to page 2 -> requests offset=20 and receives remaining 5 items with X-Has-More: false
+      // Navigate to page 2 -> sends saved X-Next-Cursor and receives remaining 5 items with X-Has-More: false
       await act(async () => {
         nextBtn.props.onClick()
         await flushPromises()
       })
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
-        params: { limit: 20, offset: 20 },
+        params: { limit: 20, cursor: '20' },
       })
       expect(renderer.root.findAllByType(RowType)).toHaveLength(5)
       expect(findButtonByLabel(renderer.root, 'Previous').props.disabled).toBe(
@@ -259,10 +256,13 @@ describe('Server-side inventory pagination and search on staff pages', () => {
         rowsAfterDelta.some((r) => r.props.product.id === page2Second.id)
       ).toBe(false)
 
-      // Navigate back to page 1 -> unsaved draft for firstRowId is still preserved
+      // Navigate back to page 1 -> pops cursor stack back to root and preserves unsaved draft for firstRowId
       await act(async () => {
         findButtonByLabel(renderer.root, 'Previous').props.onClick()
         await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
+        params: { limit: 20 },
       })
       const restoredRow = renderer.root
         .findAllByType(RowType)
@@ -271,10 +271,13 @@ describe('Server-side inventory pagination and search on staff pages', () => {
         'Custom Draft Name'
       )
 
-      // Jump back to page 2, then type search query -> debounces and resets to page 1 (offset: 0, q: 'latte')
+      // Jump back to page 2, then type search query -> debounces and resets cursor stack to page 1 (q: 'latte')
       await act(async () => {
         findButtonByLabel(renderer.root, 'Next').props.onClick()
         await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
+        params: { limit: 20, cursor: '20' },
       })
       const searchInput = renderer.root.find(
         (n) => n.type === 'input' && n.props.id === 'inventory-search'
@@ -288,7 +291,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       })
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
-        params: { limit: 20, offset: 0, q: 'latte' },
+        params: { limit: 20, q: 'latte' },
       })
       const latteRows = renderer.root.findAllByType(RowType)
       expect(latteRows.length).toBeGreaterThan(0)
@@ -330,9 +333,9 @@ describe('Server-side inventory pagination and search on staff pages', () => {
         await flushPromises()
       })
 
-      // Bounded initial product fetch (limit=20, offset=0)
+      // Bounded initial product fetch (limit=20, no offset or cursor)
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
       })
 
       // Add first product to cart
@@ -350,17 +353,17 @@ describe('Server-side inventory pagination and search on staff pages', () => {
         `${firstProduct.name} × 2$${(firstProduct.price * 2).toFixed(2)}`,
       ])
 
-      // Click "Load more products" -> fetches offset=20 and hides button once X-Has-More is false
+      // Click "Load more products" -> sends cursor instead of offset and hides button once X-Has-More is false
       const loadMoreBtn = findButtonByLabel(renderer.root, 'Load more products')
       await act(async () => {
         loadMoreBtn.props.onClick()
         await flushPromises()
       })
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20, offset: 20 },
+        params: { limit: 20, cursor: '20' },
       })
 
-      // Search for "latte" -> replaces picker slice with matching items while keeping firstProduct visible in CartSummary!
+      // Search for "latte" -> resets cursor and replaces picker slice with matching items while keeping firstProduct visible in CartSummary!
       const searchInput = renderer.root.find(
         (n) => n.type === 'input' && n.props.id === 'order-product-search'
       )
@@ -373,7 +376,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       })
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
-        params: { limit: 20, offset: 0, q: 'latte' },
+        params: { limit: 20, q: 'latte' },
       })
       expect(
         renderer.root.findByType('ul').findAllByType('li').map(getText)

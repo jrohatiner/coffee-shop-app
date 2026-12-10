@@ -1,9 +1,12 @@
+import base64
+import binascii
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from app import auth, database, models, sales_rollups, schemas
@@ -137,6 +140,40 @@ def _escape_like_pattern(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _encode_product_cursor(name: str, product_id: int) -> str:
+    payload = json.dumps(
+        {"name": name, "id": product_id},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_product_cursor(cursor: str) -> tuple[str, int]:
+    if not cursor or cursor.strip() != cursor:
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
+        raise HTTPException(status_code=422, detail="Invalid cursor") from None
+
+    if not isinstance(data, dict) or set(data.keys()) != {"name", "id"}:
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+
+    raw_name = data.get("name")
+    raw_id = data.get("id")
+    if (
+        not isinstance(raw_name, str)
+        or isinstance(raw_id, bool)
+        or not isinstance(raw_id, int)
+        or raw_id <= 0
+    ):
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+
+    return raw_name, raw_id
+
+
 @router.get("/", response_model=list[schemas.ProductOut])
 @router.get("", response_model=list[schemas.ProductOut], include_in_schema=False)
 def get_inventory(
@@ -158,6 +195,12 @@ def get_inventory(
             description="Number of products to skip (must be >= 0)",
         ),
     ] = 0,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
+        ),
+    ] = None,
     q: Annotated[
         str | None,
         Query(
@@ -165,21 +208,36 @@ def get_inventory(
         ),
     ] = None,
 ) -> list[models.Product]:
+    if cursor is not None and offset > 0:
+        raise HTTPException(
+            status_code=422,
+            detail="Cannot combine 'cursor' with non-zero 'offset'",
+        )
+
     stmt = select(models.Product)
     search_term = q.strip() if q else ""
     if search_term:
         escaped = _escape_like_pattern(search_term)
         stmt = stmt.where(models.Product.name.ilike(f"%{escaped}%", escape="\\"))
-    rows = list(
-        db.scalars(
-            stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
-            .offset(offset)
-            .limit(limit + 1)
-        ).all()
-    )
+    if cursor is not None:
+        cursor_name, cursor_id = _decode_product_cursor(cursor)
+        stmt = stmt.where(
+            tuple_(models.Product.name, models.Product.id) > (cursor_name, cursor_id)
+        )
+
+    ordered_stmt = stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
+    if cursor is None and offset > 0:
+        ordered_stmt = ordered_stmt.offset(offset)
+    rows = list(db.scalars(ordered_stmt.limit(limit + 1)).all())
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
     response.headers["X-Has-More"] = "true" if has_more else "false"
-    return rows[:limit]
+    if has_more and page_rows:
+        last_row = page_rows[-1]
+        response.headers["X-Next-Cursor"] = _encode_product_cursor(
+            last_row.name, last_row.id
+        )
+    return page_rows
 
 
 @router.post("/", response_model=schemas.ProductOut, status_code=201)
