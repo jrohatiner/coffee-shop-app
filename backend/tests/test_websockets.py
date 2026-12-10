@@ -63,27 +63,20 @@ def _dispose_ws_test_engine():
 
 @pytest.fixture(autouse=True)
 def reset_db(monkeypatch):
-    prev_bind = database.SessionLocal.kw.get("bind")
-    monkeypatch.setattr(database, "engine", test_engine)
     monkeypatch.setattr(websockets_module, "_fastapi_app", app)
-    database.SessionLocal.configure(bind=test_engine)
-    reset_test_database(test_engine)
-    db = database.SessionLocal()
-    try:
-        user = models.User(
-            username="manager",
-            hashed_password=_MANAGER_HASH,
-            is_manager=True,
-        )
-        db.add(user)
-        db.commit()
-    finally:
-        db.close()
-    try:
+    with bind_app_database(test_engine) as session_local:
+        reset_test_database(test_engine)
+        db = session_local()
+        try:
+            create_user(
+                db,
+                "manager",
+                hashed_password=_MANAGER_HASH,
+                is_manager=True,
+            )
+        finally:
+            db.close()
         yield
-    finally:
-        if prev_bind is not None:
-            database.SessionLocal.configure(bind=prev_bind)
 
 
 @pytest.fixture
