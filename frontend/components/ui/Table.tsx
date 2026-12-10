@@ -1,14 +1,25 @@
-import React, { createContext, useContext } from 'react'
+import React, { createContext, useContext, useMemo } from 'react'
 import { twMerge } from 'tailwind-merge'
 
 type TableContextValue = {
   stackOnMobile: boolean
 }
 
-const TableContext = createContext<TableContextValue>({ stackOnMobile: false })
-const TableSectionContext = createContext<{ inHeader: boolean }>({
+type TableSectionContextValue = {
+  inHeader: boolean
+}
+
+const HEADER_SECTION_CONTEXT_VALUE: TableSectionContextValue = {
+  inHeader: true,
+}
+const BODY_SECTION_CONTEXT_VALUE: TableSectionContextValue = {
   inHeader: false,
-})
+}
+
+const TableContext = createContext<TableContextValue>({ stackOnMobile: false })
+const TableSectionContext = createContext<TableSectionContextValue>(
+  BODY_SECTION_CONTEXT_VALUE
+)
 
 export type TableProps = React.TableHTMLAttributes<HTMLTableElement> & {
   caption?: React.ReactNode
@@ -25,6 +36,8 @@ export const Table = ({
   role,
   ...props
 }: TableProps) => {
+  const tableContextValue = useMemo(() => ({ stackOnMobile }), [stackOnMobile])
+
   const tableEl = (
     <table
       role={role ?? (stackOnMobile ? 'table' : undefined)}
@@ -48,7 +61,7 @@ export const Table = ({
   )
 
   return (
-    <TableContext.Provider value={{ stackOnMobile }}>
+    <TableContext.Provider value={tableContextValue}>
       {stackOnMobile ? (
         <div className="w-full min-w-0 table-reflow-container">{tableEl}</div>
       ) : (
@@ -66,7 +79,7 @@ export const TableHeader = ({
 }: React.HTMLAttributes<HTMLTableSectionElement>) => {
   const { stackOnMobile } = useContext(TableContext)
   return (
-    <TableSectionContext.Provider value={{ inHeader: true }}>
+    <TableSectionContext.Provider value={HEADER_SECTION_CONTEXT_VALUE}>
       <thead
         role={role ?? (stackOnMobile ? 'rowgroup' : undefined)}
         className={twMerge(stackOnMobile && 'table-reflow-head', className)}
@@ -86,7 +99,7 @@ export const TableBody = ({
 }: React.HTMLAttributes<HTMLTableSectionElement>) => {
   const { stackOnMobile } = useContext(TableContext)
   return (
-    <TableSectionContext.Provider value={{ inHeader: false }}>
+    <TableSectionContext.Provider value={BODY_SECTION_CONTEXT_VALUE}>
       <tbody
         role={role ?? (stackOnMobile ? 'rowgroup' : undefined)}
         className={twMerge(stackOnMobile && 'table-reflow-body', className)}

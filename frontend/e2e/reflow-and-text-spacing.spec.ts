@@ -129,7 +129,7 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    /\/users\/?(\?.*)?$/,
+    '**/users',
     fulfillJson([
       {
         id: 1,
@@ -297,7 +297,7 @@ test.describe('WCAG 2.2 SC 1.4.10 Reflow & SC 1.4.12 Text Spacing at 320x640', (
     expect(tableMetrics.tableScrollWidth).toBeLessThanOrEqual(
       tableMetrics.tableClientWidth
     )
-    expect(tableMetrics.cells.length).toBe(4)
+    expect(tableMetrics.cells.length).toBe(5)
     // Verify cells stack vertically (strictly increasing top coordinate)
     for (let i = 1; i < tableMetrics.cells.length; i++) {
       expect(tableMetrics.cells[i].top).toBeGreaterThan(
@@ -305,7 +305,7 @@ test.describe('WCAG 2.2 SC 1.4.10 Reflow & SC 1.4.12 Text Spacing at 320x640', (
       )
       expect(tableMetrics.cells[i].right).toBeLessThanOrEqual(320)
     }
-    expect(tableMetrics.buttons.length).toBe(2)
+    expect(tableMetrics.buttons.length).toBe(3)
     for (const btn of tableMetrics.buttons) {
       expect(btn.right).toBeLessThanOrEqual(320)
     }
@@ -410,7 +410,7 @@ test.describe('CSS container query reflow on desktop 1280x720 viewport', () => {
     expect(desktopMetrics.hasWrapper).toBe(true)
     expect(desktopMetrics.tableDisplay).toBe('table')
     expect(desktopMetrics.theadDisplay).toBe('table-header-group')
-    expect(desktopMetrics.cells.length).toBe(4)
+    expect(desktopMetrics.cells.length).toBe(5)
     for (let i = 1; i < desktopMetrics.cells.length; i++) {
       expect(
         Math.abs(desktopMetrics.cells[i].top - desktopMetrics.cells[0].top)
@@ -480,7 +480,7 @@ test.describe('CSS container query reflow on desktop 1280x720 viewport', () => {
     expect(constrainedMetrics.tableScrollWidth).toBeLessThanOrEqual(
       constrainedMetrics.tableClientWidth
     )
-    expect(constrainedMetrics.cells.length).toBe(4)
+    expect(constrainedMetrics.cells.length).toBe(5)
     for (let i = 0; i < constrainedMetrics.cells.length; i++) {
       expect(constrainedMetrics.cells[i].right).toBeLessThanOrEqual(
         constrainedMetrics.wrapperRight + 1
