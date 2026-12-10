@@ -1,6 +1,7 @@
 'use client'
 import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
+import { isCanceledRequest } from '../hooks/useLatestRequest'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
 import PaginationControls from '../components/ui/PaginationControls'
@@ -68,17 +69,6 @@ const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
     isRetrying: false,
   },
 })
-
-const isCanceledRequest = (err: unknown): boolean => {
-  if (!err || typeof err !== 'object') return false
-  const record = err as Record<string, unknown>
-  return (
-    record.name === 'CanceledError' ||
-    record.name === 'AbortError' ||
-    record.code === 'ERR_CANCELED' ||
-    record.__CANCEL__ === true
-  )
-}
 
 export const ReportsPagination = memo(function ReportsPagination({
   page,

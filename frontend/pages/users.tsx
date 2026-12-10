@@ -18,6 +18,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   getApiErrorDetail,
@@ -56,6 +57,7 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
+  onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
   onUnauthorized?: (err: unknown) => void
@@ -76,11 +78,18 @@ export const CreateUserForm = memo(function CreateUserForm({
   const create = () => {
     return run(async () => {
       setCreateError(null)
-      toast({ title: 'User created', description: form.username })
-      setForm({ username: '', password: '', is_manager: false })
-      onCreated(res?.data)
-    } catch (e: unknown) {
-      if (getApiErrorStatus(e) === 401) {
+      const missingUsername = !form.username.trim()
+      const missingPassword = !form.password.trim()
+      if (missingUsername || missingPassword) {
+        setErrors({
+          username: missingUsername ? 'Username is required.' : undefined,
+          password: missingPassword ? 'Password is required.' : undefined,
+        })
+        toast({
+          title: 'Error',
+          description: 'Username and password are required',
+          variant: 'destructive',
+        })
         return
       }
 
@@ -92,8 +101,8 @@ export const CreateUserForm = memo(function CreateUserForm({
         setForm({ username: '', password: '', is_manager: false })
         onCreated(res?.data)
       } catch (e: unknown) {
-        if (getApiErrorStatus(e) === 401 && onUnauthorized) {
-          onUnauthorized(e)
+        if (getApiErrorStatus(e) === 401) {
+          onUnauthorized?.(e)
           return
         }
         const detail = getApiErrorDetail(e, '')
@@ -285,7 +294,7 @@ export default function Users() {
   const [page, setPage] = useState<number>(1)
   const [pageSize] = useState<number>(DEFAULT_PAGE_SIZE)
   const [hasMore, setHasMore] = useState<boolean>(false)
-  const requestSeqRef = useRef(0)
+  const usersRequest = useLatestRequest()
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
   const viewStateRef = useRef({ page, pageSize, hasMore })
@@ -312,7 +321,7 @@ export default function Users() {
 
   const load = useCallback(
     (preserveError = false) => {
-      const seq = ++requestSeqRef.current
+      const { signal, isCurrent, settle } = usersRequest.begin()
       setIsLoading(true)
       if (!preserveError) {
         setLoadError(null)
@@ -322,9 +331,10 @@ export default function Users() {
         offset: (page - 1) * pageSize,
       }
       return api
-        .get('/users/', { params })
+        .get('/users/', { params, signal })
         .then((r) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (!isCurrent()) return
           if (!Array.isArray(r?.data)) {
             usersRef.current = []
             setUsers([])
@@ -357,7 +367,8 @@ export default function Users() {
           }
         })
         .catch((err: unknown) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
           if (getApiErrorStatus(err) === 401) {
             setIsLoading(false)
             return
@@ -385,7 +396,7 @@ export default function Users() {
           })
         })
     },
-    [page, pageSize]
+    [page, pageSize, usersRequest]
   )
 
   const handleRetryLoad = useCallback(() => {
@@ -407,8 +418,13 @@ export default function Users() {
   }, [isNonManager])
 
   useEffect(() => {
-    if (userKey) load()
-  }, [userKey, load])
+    if (userKey) {
+      load()
+    }
+    return () => {
+      usersRequest.abort()
+    }
+  }, [userKey, load, usersRequest])
 
   const requestDeleteUser = useCallback((id: number) => {
     const target = usersRef.current.find((u) => u.id === id)
