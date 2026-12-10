@@ -18,7 +18,9 @@ _DEFAULT_GET_PASSWORD_HASH = get_password_hash
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
-AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context)]
+AsyncAuthContext = Annotated[
+    auth.AsyncAuthContext, Depends(auth.get_async_auth_context)
+]
 
 
 def _ensure_manager_and_username_available(
@@ -64,7 +66,7 @@ def _insert_created_user(
 async def create_user(
     user: schemas.UserCreate,
     request: Request,
-    auth_ctx: AsyncAuth,
+    auth_ctx: AsyncAuthContext,
 ) -> schemas.UserOut:
     await run_in_threadpool(
         _ensure_manager_and_username_available,

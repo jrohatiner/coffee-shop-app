@@ -1,6 +1,6 @@
 'use client'
 import { useRouter } from 'next/router'
-import { clearAuthToken, useAuth } from '../hooks/useAuth'
+import { useAuth } from '../hooks/useAuth'
 import {
   memo,
   RefObject,
@@ -18,6 +18,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   getApiErrorDetail,
   getApiErrorStatus,
@@ -55,7 +56,6 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
-  onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
   onUnauthorized?: (err: unknown) => void
@@ -71,46 +71,42 @@ export const CreateUserForm = memo(function CreateUserForm({
     password?: string
   }>({})
   const [createError, setCreateError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
 
-  const create = async () => {
-    setCreateError(null)
-    const missingUsername = !form.username.trim()
-    const missingPassword = !form.password.trim()
-    if (missingUsername || missingPassword) {
-      setErrors({
-        username: missingUsername ? 'Username is required.' : undefined,
-        password: missingPassword ? 'Password is required.' : undefined,
-      })
-      toast({
-        title: 'Error',
-        description: 'Username and password are required',
-        variant: 'destructive',
-      })
-      return
-    }
-
-    setErrors({})
-    try {
-      const res = await api.post('/users/', form)
+  const create = () => {
+    return run(async () => {
       setCreateError(null)
       toast({ title: 'User created', description: form.username })
       setForm({ username: '', password: '', is_manager: false })
       onCreated(res?.data)
     } catch (e: unknown) {
-      if (getApiErrorStatus(e) === 401 && onUnauthorized) {
-        onUnauthorized(e)
+      if (getApiErrorStatus(e) === 401) {
         return
       }
-      const detail = getApiErrorDetail(e, '')
-      setCreateError(
-        detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
-      )
-      toast({
-        title: 'Error',
-        description: detail || 'Failed to create',
-        variant: 'destructive',
-      })
-    }
+
+      setErrors({})
+      try {
+        const res = await api.post('/users/', form)
+        setCreateError(null)
+        toast({ title: 'User created', description: form.username })
+        setForm({ username: '', password: '', is_manager: false })
+        onCreated(res?.data)
+      } catch (e: unknown) {
+        if (getApiErrorStatus(e) === 401 && onUnauthorized) {
+          onUnauthorized(e)
+          return
+        }
+        const detail = getApiErrorDetail(e, '')
+        setCreateError(
+          detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
+        )
+        toast({
+          title: 'Error',
+          description: detail || 'Failed to create',
+          variant: 'destructive',
+        })
+      }
+    })
   }
 
   return (
@@ -171,7 +167,13 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
-      <Button variant="primary" className="self-start" onClick={create}>
+      <Button
+        variant="primary"
+        className="self-start"
+        isLoading={isSubmitting}
+        loadingText="Creating User..."
+        onClick={create}
+      >
         Create User
       </Button>
     </div>
@@ -297,21 +299,6 @@ export default function Users() {
   const isDeletingRef = useRef(false)
   const { prepareFocusHandoff } = useFocusHandoff()
 
-  const handleUnauthorized = useCallback((err: unknown): string => {
-    clearAuthToken()
-    const detail = getApiErrorDetail(
-      err,
-      'Your session has expired. Please sign in again.'
-    )
-    toast({
-      title: 'Session expired',
-      description: detail,
-      variant: 'destructive',
-    })
-    routerRef.current?.push('/login')
-    return detail
-  }, [])
-
   const registerDeleteButton = useCallback(
     (id: number, el: HTMLButtonElement | null) => {
       if (el) {
@@ -323,82 +310,87 @@ export default function Users() {
     []
   )
 
-  const load = useCallback(() => {
-    const seq = ++requestSeqRef.current
-    setIsLoading(true)
-    setLoadError(null)
-    const params = {
-      limit: pageSize,
-      offset: (page - 1) * pageSize,
-    }
-    return api
-      .get('/users/', { params })
-      .then((r) => {
-        if (seq !== requestSeqRef.current) return
-        if (!Array.isArray(r?.data)) {
-          usersRef.current = []
-          setUsers([])
-          viewStateRef.current = { page, pageSize, hasMore: false }
-          setHasMore(false)
-          setLoadError('Invalid users response from server')
+  const load = useCallback(
+    (preserveError = false) => {
+      const seq = ++requestSeqRef.current
+      setIsLoading(true)
+      if (!preserveError) {
+        setLoadError(null)
+      }
+      const params = {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      }
+      return api
+        .get('/users/', { params })
+        .then((r) => {
+          if (seq !== requestSeqRef.current) return
+          if (!Array.isArray(r?.data)) {
+            usersRef.current = []
+            setUsers([])
+            viewStateRef.current = { page, pageSize, hasMore: false }
+            setHasMore(false)
+            setLoadError('Invalid users response from server')
+            setIsLoading(false)
+            if (paginationHandoffRef.current) {
+              paginationHandoffRef.current.commit()
+              paginationHandoffRef.current = null
+            }
+            return
+          }
+          const data: UserItem[] = r.data
+          usersRef.current = data
+          setUsers(data)
+          setLoadError(null)
+          const headerHasMore =
+            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
+          const more =
+            headerHasMore !== undefined
+              ? String(headerHasMore).toLowerCase() === 'true'
+              : data.length === pageSize
+          viewStateRef.current = { page, pageSize, hasMore: more }
+          setHasMore(more)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
             paginationHandoffRef.current.commit()
             paginationHandoffRef.current = null
           }
-          return
-        }
-        const data: UserItem[] = r.data
-        usersRef.current = data
-        setUsers(data)
-        setLoadError(null)
-        const headerHasMore =
-          r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : data.length === pageSize
-        viewStateRef.current = { page, pageSize, hasMore: more }
-        setHasMore(more)
-        setIsLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-      })
-      .catch((err: unknown) => {
-        if (seq !== requestSeqRef.current) return
-        if (getApiErrorStatus(err) === 401) {
-          const detail = handleUnauthorized(err)
+        })
+        .catch((err: unknown) => {
+          if (seq !== requestSeqRef.current) return
+          if (getApiErrorStatus(err) === 401) {
+            setIsLoading(false)
+            return
+          }
+          const status = getApiErrorStatus(err)
+          const fallback =
+            status === 403
+              ? 'Manager permissions are required to view and manage users.'
+              : 'Failed to load users.'
+          const detail = getApiErrorDetail(err, fallback).trim() || fallback
           usersRef.current = []
           setUsers([])
+          viewStateRef.current = { page, pageSize, hasMore: false }
+          setHasMore(false)
           setLoadError(detail)
           setIsLoading(false)
-          return
-        }
-        const status = getApiErrorStatus(err)
-        const fallback =
-          status === 403
-            ? 'Manager permissions are required to view and manage users.'
-            : 'Failed to load users.'
-        const detail = getApiErrorDetail(err, fallback).trim() || fallback
-        usersRef.current = []
-        setUsers([])
-        viewStateRef.current = { page, pageSize, hasMore: false }
-        setHasMore(false)
-        setLoadError(detail)
-        setIsLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-        toast({
-          title: 'Error',
-          description: detail,
-          variant: 'destructive',
+          if (paginationHandoffRef.current) {
+            paginationHandoffRef.current.commit()
+            paginationHandoffRef.current = null
+          }
+          toast({
+            title: 'Error',
+            description: detail,
+            variant: 'destructive',
+          })
         })
-      })
-  }, [handleUnauthorized, page, pageSize])
+    },
+    [page, pageSize]
+  )
+
+  const handleRetryLoad = useCallback(() => {
+    load(true)
+  }, [load])
 
   const loadRef = useRef(load)
   loadRef.current = load
@@ -562,7 +554,6 @@ export default function Users() {
         handoff.cancel()
         setPendingDeleteUser(null)
         if (getApiErrorStatus(err) === 401) {
-          handleUnauthorized(err)
           return
         }
         toast({
@@ -572,7 +563,7 @@ export default function Users() {
         })
       }
     },
-    [handleUnauthorized, prepareFocusHandoff]
+    [prepareFocusHandoff]
   )
 
   const handleConfirmDeleteUser = useCallback(async () => {
@@ -634,10 +625,7 @@ export default function Users() {
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">User Management</h1>
       {user.is_manager !== false && (
-        <CreateUserForm
-          onCreated={handleCreated}
-          onUnauthorized={handleUnauthorized}
-        />
+        <CreateUserForm onCreated={handleCreated} />
       )}
       <div className="border rounded p-3 sm:p-4 flex flex-col gap-2">
         <h2
@@ -648,7 +636,7 @@ export default function Users() {
         >
           Existing
         </h2>
-        {isLoading && (
+        {isLoading && !loadError && (
           <div
             role="status"
             aria-live="polite"
@@ -657,8 +645,13 @@ export default function Users() {
             Loading users...
           </div>
         )}
-        {!isLoading && loadError && (
-          <FormErrorBanner id="users-access-error" message={loadError} />
+        {loadError && (
+          <FormErrorBanner
+            id="users-access-error"
+            message={loadError}
+            onRetry={handleRetryLoad}
+            isRetrying={isLoading}
+          />
         )}
         {!isLoading && !loadError && users.length === 0 && (
           <div

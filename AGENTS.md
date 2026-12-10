@@ -126,6 +126,24 @@ npm --prefix frontend run format
 
 Run all commands below from the repository root (`coffee-shop-app/`) before opening or updating a pull request.
 
+### Post-Merge Conflict Resolution & CI Parity Gate
+
+Whenever a branch merges `main` (`git merge main`) and resolves any conflict—even if only one side appears affected—you **must** re-run full backend and frontend verification locally before pushing:
+
+1. **Backend**:
+   - `python -m compileall -q backend/app backend/tests`
+   - `ruff check --config backend/pyproject.toml backend`
+   - `ruff format --check --config backend/pyproject.toml backend`
+   - `mypy --config-file backend/pyproject.toml backend`
+   - `cd backend && JWT_SECRET="local-dev-jwt-secret-key-12345" python -c "import app.main" && PYTHONPATH=. python -m pytest -v`
+2. **Frontend**:
+   - `cd frontend && npm run typecheck && npm run lint && npm run lint:css && npm run format:check && npm run test:unit`
+   - `cd frontend && NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build`
+   - `cd frontend && npm run test:e2e`
+3. **GitHub Branch Protection & Merge Queue (`main`)**:
+   - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main`.
+   - Repository branch protection on `main` should require all three CI status checks (`Backend Static Analysis & Tests`, `Frontend Checks & Unit Tests`, and `Frontend Playwright E2E`) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
+
 ### 1. Backend Setup, Static Analysis & `.gitignore` Verification
 
 ```bash
@@ -291,15 +309,9 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/coffee_test" \
 cd frontend
 npm ci --no-audit --no-fund
 
-# Strict TypeScript typechecking (tsc --noEmit)
-# Static analysis & unit tests (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
-npm run typecheck
-npm run lint
-npm run lint:css
-npm run format:check
-npm run test:unit
-npm run test:e2e
-node --test __tests__/orderState.test.mjs
+# Static analysis & unit tests: runs typecheck, lint, lint:css, format:check, and test:unit
+# (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
+npm run check
 
 # Production Next.js static export build
 NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build
@@ -391,6 +403,7 @@ cb_raw = Path("frontend/cloudbuild.yaml").read_text()
 assert "npx --yes firebase-tools" not in cb_raw
 assert "./node_modules/.bin/firebase" in cb_raw
 cb = yaml.safe_load(cb_raw)
+assert cb.get("timeout") == "1200s"
 assert cb["serviceAccount"] == "projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}"
 assert cb["options"]["logging"] == "CLOUD_LOGGING_ONLY"
 assert cb["options"]["requestedVerifyOption"] == "VERIFIED"
@@ -401,18 +414,46 @@ assert [s["id"] for s in cb["steps"]] == ["validate-substitutions", "build-stati
 for step in cb["steps"]:
     assert step["name"] == "node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb"
     assert "secretEnv" not in step
+build_script = next(s for s in cb["steps"] if s["id"] == "build-static-export")["args"][1]
+assert "npm run lint:css" in build_script
+assert build_script.index("npm run lint:css") < build_script.index("npm run build")
+assert build_script.count("npm run typecheck") == 1
+assert "tsc --noEmit" not in build_script
+
+workflow_paths = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/deploy-backend.yml",
+    ".github/workflows/deploy-frontend.yml",
+]
+workflows = {}
+for wf_path in workflow_paths:
+    wf = yaml.safe_load(Path(wf_path).read_text())
+    workflows[wf_path] = wf
+    assert wf.get("permissions") == {"contents": "read"}, wf_path
+    for job_name, job in wf["jobs"].items():
+        for step in job["steps"]:
+            uses = step.get("uses")
+            if uses is not None:
+                assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), f"{wf_path}:{job_name}: {uses}"
+                if uses.startswith("actions/checkout@"):
+                    assert (step.get("with") or {}).get("persist-credentials") is False, wf_path
+
+smoke_steps = [
+    s["run"]
+    for s in workflows[".github/workflows/deploy-backend.yml"]["jobs"]["verify"]["steps"]
+    if s.get("name") == "Audit container contents, run smoke checks, and generate SHA-256 manifest"
+]
+assert len(smoke_steps) == 1
+assert "pyproject.toml" in smoke_steps[0]
+assert "requirements-dev.txt" in smoke_steps[0]
+assert "pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt" in smoke_steps[0]
+pip_lines = [line for line in smoke_steps[0].splitlines() if "pip install" in line]
+assert pip_lines and all("--require-hashes" in line for line in pip_lines)
 
 wf_raw = Path(".github/workflows/deploy-frontend.yml").read_text()
 assert "npx --yes firebase-tools" not in wf_raw
 assert "./node_modules/.bin/firebase" in wf_raw
-wf = yaml.safe_load(wf_raw)
-assert wf.get("permissions") == {"contents": "read"}
-for job_name, job in wf["jobs"].items():
-    for step in job["steps"]:
-        if "uses" in step:
-            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", step["uses"]), step["uses"]
-            if step["uses"].startswith("actions/checkout@"):
-                assert step.get("with", {}).get("persist-credentials") is False
+wf = workflows[".github/workflows/deploy-frontend.yml"]
 deploy_runs = "\n".join(s.get("run", "") for s in wf["jobs"]["deploy"]["steps"])
 assert "npm run build" not in deploy_runs
 assert "npm ci --ignore-scripts" in deploy_runs
@@ -429,6 +470,6 @@ check-jsonschema --builtin-schema vendor.cloudbuild backend/cloudbuild.yaml fron
 - Keep `"strict": true`, `"skipLibCheck": false`, `"noUnusedLocals": true`, and `"noUnusedParameters": true` enabled in `frontend/tsconfig.json`.
 - Avoid explicit `any` annotations; share API payload interfaces via `frontend/types/api.ts` (matching `backend/app/schemas.py`) and narrow `unknown` errors with `axios.isAxiosError`.
 - Do not add workflow path filters to `.github/workflows/ci.yml` or `pull_request` triggers in `.github/workflows/deploy-backend.yml` that could skip required branch-protection checks.
-- Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions in `.github/workflows/deploy-backend.yml` to 40-character commit SHAs with `persist-credentials: false`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
+- Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions across `.github/workflows/ci.yml`, `.github/workflows/deploy-backend.yml`, and `.github/workflows/deploy-frontend.yml` to 40-character commit SHAs with `persist-credentials: false` on every `actions/checkout` step, install backend container test dependencies with `--require-hashes -r requirements.txt -r requirements-dev.txt`, enforce `timeout: '1200s'` and `npm run lint:css` in `frontend/cloudbuild.yaml`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
 - Never allow `http://localhost:8000` fallbacks in production frontend builds (`frontend/out`).
 - Remove untracked local artifacts (`backend/dev.db`, `frontend/tsconfig.tsbuildinfo`) before committing.

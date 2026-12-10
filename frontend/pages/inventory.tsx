@@ -13,6 +13,7 @@ import {
   shouldTrackLocalEcho,
   useLocalEchoSuppression,
 } from '../hooks/useLocalEchoSuppression'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import type { Socket } from 'socket.io-client'
 import {
@@ -22,7 +23,7 @@ import {
   reconcileProductsDelta,
   toProductItem,
 } from '../lib/orderState'
-import { getApiErrorDetail, unrefTimer } from '../types/api'
+import { getApiErrorDetail, getApiErrorStatus, unrefTimer } from '../types/api'
 
 export type Product = ProductItem
 
@@ -58,43 +59,65 @@ export const CreateProductForm = memo(function CreateProductForm({
     stock: '',
   })
   const [nameError, setNameError] = useState<string | undefined>(undefined)
+  const [priceError, setPriceError] = useState<string | undefined>(undefined)
+  const [stockError, setStockError] = useState<string | undefined>(undefined)
   const [createError, setCreateError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
 
-  const create = async () => {
-    setCreateError(null)
-    if (!newItem.name.trim()) {
-      setNameError('Product name is required.')
-      toast({ title: 'Name required', variant: 'destructive' })
-      return
-    }
-    setNameError(undefined)
-    const parsedPrice =
-      newItem.price.trim() === '' ? 0 : parseFloat(newItem.price)
-    const parsedStock =
-      newItem.stock.trim() === '' ? 0 : parseInt(newItem.stock, 10)
-    const payload = {
-      name: newItem.name,
-      price: Number.isNaN(parsedPrice) ? 0 : parsedPrice,
-      stock: Number.isNaN(parsedStock) ? 0 : parsedStock,
-    }
-    try {
-      if (onSubmitCreate) {
-        await onSubmitCreate(payload)
-      } else {
-        const res = await api.post('/inventory/', payload)
-        onCreated(res?.data)
+  const create = () => {
+    return run(async () => {
+      setCreateError(null)
+      const nextNameError = !newItem.name.trim()
+        ? 'Product name is required.'
+        : undefined
+      const priceValidation = validatePrice(newItem.price)
+      const stockValidation = validateStock(newItem.stock)
+
+      setNameError(nextNameError)
+      setPriceError(priceValidation.valid ? undefined : priceValidation.error)
+      setStockError(stockValidation.valid ? undefined : stockValidation.error)
+
+      if (nextNameError || !priceValidation.valid || !stockValidation.valid) {
+        if (nextNameError && priceValidation.valid && stockValidation.valid) {
+          toast({ title: 'Name required', variant: 'destructive' })
+        } else {
+          toast({
+            title: 'Invalid product details',
+            description:
+              nextNameError ?? priceValidation.error ?? stockValidation.error,
+            variant: 'destructive',
+          })
+        }
+        return
       }
-      toast({ title: 'Product created', description: newItem.name })
-      setNewItem({ name: '', price: '', stock: '' })
-    } catch (e: unknown) {
-      const detail = getApiErrorDetail(e, 'Failed to create')
-      setCreateError(detail)
-      toast({
-        title: 'Error',
-        description: detail,
-        variant: 'destructive',
-      })
-    }
+
+      const payload = {
+        name: newItem.name,
+        price: priceValidation.value,
+        stock: stockValidation.value,
+      }
+      try {
+        if (onSubmitCreate) {
+          await onSubmitCreate(payload)
+        } else {
+          const res = await api.post('/inventory/', payload)
+          onCreated(res?.data)
+        }
+        toast({ title: 'Product created', description: newItem.name })
+        setNewItem({ name: '', price: '', stock: '' })
+        setNameError(undefined)
+        setPriceError(undefined)
+        setStockError(undefined)
+      } catch (e: unknown) {
+        const detail = getApiErrorDetail(e, 'Failed to create')
+        setCreateError(detail)
+        toast({
+          title: 'Error',
+          description: detail,
+          variant: 'destructive',
+        })
+      }
+    })
   }
 
   return (
@@ -123,12 +146,14 @@ export const CreateProductForm = memo(function CreateProductForm({
           min={0}
           placeholder="e.g. 4.50"
           value={newItem.price}
-          onChange={(e) =>
-            setNewItem((prev) => ({
-              ...prev,
-              price: (e.target as HTMLInputElement).value,
-            }))
-          }
+          error={priceError}
+          onChange={(e) => {
+            const val = (e.target as HTMLInputElement).value
+            setNewItem((prev) => ({ ...prev, price: val }))
+            if (priceError && validatePrice(val).valid) {
+              setPriceError(undefined)
+            }
+          }}
         />
         <Input
           label="Stock"
@@ -136,15 +161,23 @@ export const CreateProductForm = memo(function CreateProductForm({
           min={0}
           placeholder="e.g. 50"
           value={newItem.stock}
-          onChange={(e) =>
-            setNewItem((prev) => ({
-              ...prev,
-              stock: (e.target as HTMLInputElement).value,
-            }))
-          }
+          error={stockError}
+          onChange={(e) => {
+            const val = (e.target as HTMLInputElement).value
+            setNewItem((prev) => ({ ...prev, stock: val }))
+            if (stockError && validateStock(val).valid) {
+              setStockError(undefined)
+            }
+          }}
         />
         <FormErrorBanner id={createErrorId} message={createError} />
-        <Button variant="primary" onClick={create}>
+        <Button
+          variant="primary"
+          className="self-start"
+          isLoading={isSubmitting}
+          loadingText="Adding Product..."
+          onClick={create}
+        >
           Add Product
         </Button>
       </div>
@@ -178,6 +211,9 @@ export const ProductRow = memo(function ProductRow({
     () => getInitialDraft?.(product.id) ?? EMPTY_DIRTY_DRAFT
   )
   const [nameError, setNameError] = useState<string | undefined>(undefined)
+  const [priceError, setPriceError] = useState<string | undefined>(undefined)
+  const [stockError, setStockError] = useState<string | undefined>(undefined)
+  const { isSubmitting, run } = useSubmitGuard()
 
   let activeDirtyDraft = dirtyDraft
   if (trackedProductId !== product.id) {
@@ -188,59 +224,99 @@ export const ProductRow = memo(function ProductRow({
     if (nameError !== undefined) {
       setNameError(undefined)
     }
-  } else if (
-    nameError !== undefined &&
-    activeDirtyDraft.name === undefined &&
-    product.name.trim().length > 0
-  ) {
-    setNameError(undefined)
+    if (priceError !== undefined) {
+      setPriceError(undefined)
+    }
+    if (stockError !== undefined) {
+      setStockError(undefined)
+    }
+  } else {
+    if (
+      nameError !== undefined &&
+      activeDirtyDraft.name === undefined &&
+      product.name.trim().length > 0
+    ) {
+      setNameError(undefined)
+    }
+    if (
+      priceError !== undefined &&
+      activeDirtyDraft.price === undefined &&
+      validatePrice(String(product.price)).valid
+    ) {
+      setPriceError(undefined)
+    }
+    if (
+      stockError !== undefined &&
+      activeDirtyDraft.stock === undefined &&
+      validateStock(String(product.stock)).valid
+    ) {
+      setStockError(undefined)
+    }
   }
 
   const nameValue = activeDirtyDraft.name ?? product.name
   const priceValue = activeDirtyDraft.price ?? String(product.price)
   const stockValue = activeDirtyDraft.stock ?? String(product.stock)
 
-  const handleSave = async () => {
-    if (!nameValue.trim()) {
-      setNameError('Product name is required.')
-      toast({ title: 'Name required', variant: 'destructive' })
-      return
-    }
-    setNameError((prev) => (prev ? undefined : prev))
-    const parsedPrice = priceValue.trim() === '' ? 0 : parseFloat(priceValue)
-    const parsedStock = stockValue.trim() === '' ? 0 : parseInt(stockValue, 10)
-    const submittedDraft = activeDirtyDraft
+  const handleSave = () => {
+    return run(async () => {
+      const nextNameError = !nameValue.trim()
+        ? 'Product name is required.'
+        : undefined
+      const priceValidation = validatePrice(priceValue)
+      const stockValidation = validateStock(stockValue)
 
-    try {
-      const saveResult = await onSave({
-        ...product,
-        name: nameValue,
-        price: Number.isNaN(parsedPrice) ? 0 : parsedPrice,
-        stock: Number.isNaN(parsedStock) ? 0 : parsedStock,
-      })
-      if (saveResult === false) {
+      setNameError(nextNameError)
+      setPriceError(priceValidation.valid ? undefined : priceValidation.error)
+      setStockError(stockValidation.valid ? undefined : stockValidation.error)
+
+      if (nextNameError || !priceValidation.valid || !stockValidation.valid) {
+        if (nextNameError && priceValidation.valid && stockValidation.valid) {
+          toast({ title: 'Name required', variant: 'destructive' })
+        } else {
+          toast({
+            title: 'Invalid product details',
+            description:
+              nextNameError ?? priceValidation.error ?? stockValidation.error,
+            variant: 'destructive',
+          })
+        }
         return
       }
-      setDirtyDraft((prev) => {
-        if (Object.keys(prev).length === 0) {
-          return prev
+
+      const submittedDraft = activeDirtyDraft
+
+      try {
+        const saveResult = await onSave({
+          ...product,
+          name: nameValue,
+          price: priceValidation.value,
+          stock: stockValidation.value,
+        })
+        if (saveResult === false) {
+          return
         }
-        const next: Partial<ProductDraft> = {}
-        if (prev.name !== undefined && prev.name !== submittedDraft.name) {
-          next.name = prev.name
-        }
-        if (prev.price !== undefined && prev.price !== submittedDraft.price) {
-          next.price = prev.price
-        }
-        if (prev.stock !== undefined && prev.stock !== submittedDraft.stock) {
-          next.stock = prev.stock
-        }
-        onDraftChange?.(product.id, next)
-        return Object.keys(next).length === 0 ? EMPTY_DIRTY_DRAFT : next
-      })
-    } catch {
-      // Preserve unsaved draft fields if onSave rejects
-    }
+        setDirtyDraft((prev) => {
+          if (Object.keys(prev).length === 0) {
+            return prev
+          }
+          const next: Partial<ProductDraft> = {}
+          if (prev.name !== undefined && prev.name !== submittedDraft.name) {
+            next.name = prev.name
+          }
+          if (prev.price !== undefined && prev.price !== submittedDraft.price) {
+            next.price = prev.price
+          }
+          if (prev.stock !== undefined && prev.stock !== submittedDraft.stock) {
+            next.stock = prev.stock
+          }
+          onDraftChange?.(product.id, next)
+          return Object.keys(next).length === 0 ? EMPTY_DIRTY_DRAFT : next
+        })
+      } catch {
+        // Preserve unsaved draft fields if onSave rejects
+      }
+    })
   }
 
   const setDeleteButtonRef = useCallback(
@@ -287,7 +363,9 @@ export const ProductRow = memo(function ProductRow({
           aria-labelledby={`${legendId} ${priceLabelId}`}
           type="number"
           step="0.01"
+          min={0}
           value={priceValue}
+          error={priceError}
           onChange={(e) => {
             const val = (e.target as HTMLInputElement).value
             setDirtyDraft((prev) => {
@@ -300,6 +378,9 @@ export const ProductRow = memo(function ProductRow({
               onDraftChange?.(product.id, next)
               return Object.keys(next).length === 0 ? EMPTY_DIRTY_DRAFT : next
             })
+            if (priceError && validatePrice(val).valid) {
+              setPriceError(undefined)
+            }
           }}
         />
         <Input
@@ -307,7 +388,9 @@ export const ProductRow = memo(function ProductRow({
           labelId={stockLabelId}
           aria-labelledby={`${legendId} ${stockLabelId}`}
           type="number"
+          min={0}
           value={stockValue}
+          error={stockError}
           onChange={(e) => {
             const val = (e.target as HTMLInputElement).value
             setDirtyDraft((prev) => {
@@ -320,6 +403,9 @@ export const ProductRow = memo(function ProductRow({
               onDraftChange?.(product.id, next)
               return Object.keys(next).length === 0 ? EMPTY_DIRTY_DRAFT : next
             })
+            if (stockError && validateStock(val).valid) {
+              setStockError(undefined)
+            }
           }}
         />
       </div>
@@ -328,6 +414,8 @@ export const ProductRow = memo(function ProductRow({
           type="button"
           variant="primary"
           contextLabel={productLabel}
+          isLoading={isSubmitting}
+          loadingText="Saving..."
           onClick={handleSave}
         >
           Save
@@ -456,64 +544,73 @@ export default function Inventory() {
     []
   )
 
-  const load = useCallback(() => {
-    const seq = ++requestSeqRef.current
-    setIsLoading(true)
-    setLoadError(null)
-    const params: Record<string, string | number> = {
-      limit: pageSize,
-      offset: (page - 1) * pageSize,
-    }
-    if (searchQuery) {
-      params.q = searchQuery
-    }
-    return api
-      .get('/inventory/', { params })
-      .then((r) => {
-        if (seq !== requestSeqRef.current) return
-        if (!Array.isArray(r?.data)) {
-          productsRef.current = []
-          setProducts([])
-          setHasMore(false)
-          setLoadError('Invalid inventory response from server')
+  const load = useCallback(
+    (preserveError = false) => {
+      const seq = ++requestSeqRef.current
+      setIsLoading(true)
+      if (!preserveError) {
+        setLoadError(null)
+      }
+      const params: Record<string, string | number> = {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      }
+      if (searchQuery) {
+        params.q = searchQuery
+      }
+      return api
+        .get('/inventory/', { params })
+        .then((r) => {
+          if (seq !== requestSeqRef.current) return
+          if (!Array.isArray(r?.data)) {
+            productsRef.current = []
+            setProducts([])
+            setHasMore(false)
+            setLoadError('Invalid inventory response from server')
+            setIsLoading(false)
+            if (paginationHandoffRef.current) {
+              paginationHandoffRef.current.commit()
+              paginationHandoffRef.current = null
+            }
+            return
+          }
+          const loadedProducts: Product[] = r.data
+          const headerHasMore = r.headers?.['x-has-more']
+          const more =
+            headerHasMore !== undefined
+              ? String(headerHasMore).toLowerCase() === 'true'
+              : loadedProducts.length === pageSize
+          productsRef.current = loadedProducts
+          setProducts(loadedProducts)
+          setHasMore(more)
+          setLoadError(null)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
             paginationHandoffRef.current.commit()
             paginationHandoffRef.current = null
           }
-          return
-        }
-        const loadedProducts: Product[] = r.data
-        const headerHasMore = r.headers?.['x-has-more']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : loadedProducts.length === pageSize
-        productsRef.current = loadedProducts
-        setProducts(loadedProducts)
-        setHasMore(more)
-        setLoadError(null)
-        setIsLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-      })
-      .catch((err: unknown) => {
-        if (seq !== requestSeqRef.current) return
-        const fallback = 'Failed to load inventory'
-        const detail = getApiErrorDetail(err, fallback)
-        productsRef.current = []
-        setProducts([])
-        setHasMore(false)
-        setLoadError(detail.trim() || fallback)
-        setIsLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-      })
-  }, [page, pageSize, searchQuery])
+        })
+        .catch((err: unknown) => {
+          if (seq !== requestSeqRef.current) return
+          if (getApiErrorStatus(err) === 401) {
+            setIsLoading(false)
+            return
+          }
+          const fallback = 'Failed to load inventory'
+          const detail = getApiErrorDetail(err, fallback)
+          productsRef.current = []
+          setProducts([])
+          setHasMore(false)
+          setLoadError(detail.trim() || fallback)
+          setIsLoading(false)
+          if (paginationHandoffRef.current) {
+            paginationHandoffRef.current.commit()
+            paginationHandoffRef.current = null
+          }
+        })
+    },
+    [page, pageSize, searchQuery]
+  )
 
   useEffect(() => {
     const trimmed = searchInput.trim()
@@ -527,6 +624,10 @@ export default function Inventory() {
     unrefTimer(timer)
     return () => clearTimeout(timer)
   }, [searchInput, searchQuery])
+
+  const handleRetryLoad = useCallback(() => {
+    load(true)
+  }, [load])
 
   useEffect(() => {
     if (username) load()
@@ -605,6 +706,23 @@ export default function Inventory() {
     [stockEcho]
   )
   useSocket(handleSocket, Boolean(user), 'inventory')
+  const { status: socketStatus } = useSocketStatus()
+  const prevSocketStatusRef = useRef<SocketConnectionStatus>(socketStatus)
+  const hasConnectedOnceRef = useRef(socketStatus === 'connected')
+
+  useEffect(() => {
+    const prev = prevSocketStatusRef.current
+    prevSocketStatusRef.current = socketStatus
+    if (socketStatus === 'connected') {
+      const wasDisconnected =
+        hasConnectedOnceRef.current &&
+        (prev === 'disconnected' || prev === 'reconnecting')
+      hasConnectedOnceRef.current = true
+      if (user && wasDisconnected) {
+        load()
+      }
+    }
+  }, [socketStatus, user, load])
 
   const createProduct = useCallback(
     async (payload: { name: string; price: number; stock: number }) => {
@@ -806,6 +924,8 @@ export default function Inventory() {
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Inventory</h1>
 
+      <LiveSyncBanner onRefresh={load} />
+
       {/* Create New Product */}
       {!isReadOnly && (
         <CreateProductForm
@@ -847,7 +967,7 @@ export default function Inventory() {
             </Button>
           )}
         </div>
-        {isLoading && (
+        {isLoading && !loadError && (
           <div
             role="status"
             aria-live="polite"
@@ -856,7 +976,13 @@ export default function Inventory() {
             Loading inventory...
           </div>
         )}
-        {!isLoading && loadError && <FormErrorBanner message={loadError} />}
+        {loadError && (
+          <FormErrorBanner
+            message={loadError}
+            onRetry={handleRetryLoad}
+            isRetrying={isLoading}
+          />
+        )}
         {!isLoading && !loadError && products.length === 0 && (
           <div
             role="status"

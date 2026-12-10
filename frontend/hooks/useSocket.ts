@@ -2,6 +2,7 @@ import { useRouter } from 'next/router'
 import React, {
   createContext,
   MutableRefObject,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -20,6 +21,13 @@ export { getActiveSocketId }
 
 export type SocketView = 'orders' | 'inventory'
 export type SocketCleanup = void | (() => void)
+export type SocketConnectionStatus =
+  'connected' | 'connecting' | 'reconnecting' | 'disconnected' | 'auth_error'
+
+export type SocketStatusValue = {
+  status: SocketConnectionStatus
+  reconnectNow: () => void
+}
 
 export const REALTIME_ROUTES: ReadonlySet<string> = new Set([
   '/orders',
@@ -27,6 +35,20 @@ export const REALTIME_ROUTES: ReadonlySet<string> = new Set([
 ])
 
 const MAX_TIMEOUT_MS = 0x7fffffff
+
+type EventEmitterLike = {
+  on?: (event: string, fn: (...args: unknown[]) => void) => unknown
+  off?: (event: string, fn: (...args: unknown[]) => void) => unknown
+  removeListener?: (event: string, fn: (...args: unknown[]) => void) => unknown
+}
+
+type SocketWithManager = Socket & {
+  io?: EventEmitterLike & {
+    opts?: {
+      reconnection?: boolean
+    }
+  }
+}
 
 const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
   if (
@@ -61,10 +83,62 @@ export const detachSocketListener = (
   }
 }
 
-export const createSharedSocketOptions = () => ({
+const attachListener = (
+  emitter: EventEmitterLike | undefined,
+  event: string,
+  handler: (...args: unknown[]) => void
+): void => {
+  if (emitter && typeof emitter.on === 'function') {
+    emitter.on(event, handler)
+  }
+}
+
+const detachListener = (
+  emitter: EventEmitterLike | undefined,
+  event: string,
+  handler: (...args: unknown[]) => void
+): void => {
+  if (!emitter) return
+  if (typeof emitter.off === 'function') {
+    emitter.off(event, handler)
+  } else if (typeof emitter.removeListener === 'function') {
+    emitter.removeListener(event, handler)
+  }
+}
+
+const isAuthConnectError = (err: unknown): boolean => {
+  if (!err || typeof err !== 'object') {
+    return typeof err === 'string'
+      ? /connection rejected|unauthori[sz]ed|unauthenticated|forbidden|invalid token|expired token|jwt|auth/i.test(
+          err
+        )
+      : false
+  }
+  const record = err as {
+    message?: unknown
+    data?: { status?: unknown; code?: unknown; message?: unknown }
+  }
+  const status = record.data?.status ?? record.data?.code
+  if (status === 401 || status === 403) {
+    return true
+  }
+  const message =
+    typeof record.message === 'string'
+      ? record.message
+      : typeof record.data?.message === 'string'
+        ? record.data.message
+        : ''
+  if (!message) return false
+  return /connection rejected|unauthori[sz]ed|unauthenticated|forbidden|invalid token|expired token|jwt|auth/i.test(
+    message
+  )
+}
+
+export const createSharedSocketOptions = (token?: string) => ({
   path: '/ws/socket.io',
   transports: ['websocket', 'polling'] as ('websocket' | 'polling')[],
   tryAllTransports: true,
+  ...(token ? { auth: { token } } : {}),
 })
 
 export const getSocketOrigin = (): string | undefined => {
@@ -88,15 +162,25 @@ export const getSocketOrigin = (): string | undefined => {
 
 type SocketContextValue = {
   socket: Socket | null
+  status: SocketConnectionStatus
+  reconnectNow: () => void
 }
 
 const SocketContext = createContext<SocketContextValue | null>(null)
 
 export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
   const router = useRouter()
+  const routerRef = useRef(router)
+  routerRef.current = router
   const user = useAuthUser()
+  const userExpRef = useRef<number | null>(null)
+  userExpRef.current = user?.exp ?? null
+  const token = useAuthToken()
   const [socket, setSocket] = useState<Socket | null>(null)
+  const socketRef = useRef<Socket | null>(null)
+  const [status, setStatus] = useState<SocketConnectionStatus>('disconnected')
   const [expiredTokenKey, setExpiredTokenKey] = useState<string | null>(null)
+  const [reconnectTick, setReconnectTick] = useState(0)
 
   const tokenKey =
     user !== null && typeof user.exp === 'number'
@@ -106,12 +190,15 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
   const isRealtimeRoute = REALTIME_ROUTES.has(pathname)
   const isTokenValid =
     user !== null &&
+    token !== null &&
+    token.trim().length > 0 &&
     tokenKey !== null &&
     tokenKey !== expiredTokenKey &&
     user.exp * 1000 > Date.now()
   const shouldConnect = isTokenValid && isRealtimeRoute
   const sessionIdentity =
     shouldConnect && user ? `${user.user_id ?? ''}::${user.sub}` : null
+  const activeToken = shouldConnect ? token : null
 
   useEffect(() => {
     if (!user || typeof user.exp !== 'number' || !tokenKey) {
@@ -219,8 +306,12 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
   }, [shouldConnect])
 
   useEffect(() => {
-    if (!shouldConnect || !sessionIdentity) {
+    if (!shouldConnect || !sessionIdentity || !activeToken) {
+      socketRef.current = null
       setSocket(null)
+      setStatus((prev) =>
+        prev === 'auth_error' ? 'auth_error' : 'disconnected'
+      )
       return
     }
 
@@ -266,12 +357,38 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         setSocket((prev) => (prev === s ? null : prev))
       }
     }
-  }, [shouldConnect, sessionIdentity])
+  }, [shouldConnect, sessionIdentity, activeToken, reconnectTick])
+
+  const reconnectNow = useCallback(() => {
+    if (!shouldConnect || !token) {
+      if (status === 'auth_error' && routerRef.current?.pathname !== '/login') {
+        routerRef.current?.push('/login')
+      }
+      return
+    }
+    setStatus('reconnecting')
+    const current = socketRef.current as
+      | (SocketWithManager & {
+          auth?: Record<string, unknown>
+          connect?: () => unknown
+        })
+      | null
+    if (current && typeof current.connect === 'function') {
+      current.auth = { token }
+      current.connect()
+      return
+    }
+    setReconnectTick((tick) => tick + 1)
+  }, [shouldConnect, token, status])
 
   const effectiveSocket = shouldConnect ? socket : null
   const contextValue = useMemo<SocketContextValue>(
-    () => ({ socket: effectiveSocket }),
-    [effectiveSocket]
+    () => ({
+      socket: effectiveSocket,
+      status,
+      reconnectNow,
+    }),
+    [effectiveSocket, status, reconnectNow]
   )
 
   return React.createElement(
@@ -279,6 +396,22 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     { value: contextValue },
     children
   )
+}
+
+const NOOP_RECONNECT = () => {}
+
+export const useSocketStatus = (): SocketStatusValue => {
+  const context = useContext(SocketContext)
+  if (!context) {
+    return {
+      status: 'connected',
+      reconnectNow: NOOP_RECONNECT,
+    }
+  }
+  return {
+    status: context.status,
+    reconnectNow: context.reconnectNow,
+  }
 }
 
 export const useSocket = (

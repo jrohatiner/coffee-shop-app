@@ -55,8 +55,8 @@ const API_PREFIXES = ['/orders', '/inventory']
 function getApiPath(url: URL): string | null {
   const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
-    const stripped = pathname.slice(4) || '/'
-    return stripped.length > 1 ? stripped.replace(/\/+$/, '') : stripped
+    const stripped = pathname.slice(4).replace(/\/+$/, '')
+    return stripped || '/'
   }
   if (
     API_PREFIXES.some(

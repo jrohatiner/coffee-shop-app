@@ -8,8 +8,6 @@ on:
     branches:
       - main
   merge_group:
-    branches:
-      - main
 
 permissions:
   contents: read
@@ -92,6 +90,14 @@ jobs:
           cache-dependency-path: |
             backend/requirements.txt
             backend/requirements-dev.txt
+
+      - name: Validate GitHub Actions and Cloud Build workflow schemas
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/schema-venv
+          /tmp/schema-venv/bin/pip install --no-cache-dir check-jsonschema
+          /tmp/schema-venv/bin/check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/*.yml
+          /tmp/schema-venv/bin/check-jsonschema --builtin-schema vendor.cloudbuild */cloudbuild.yaml
 
       - name: Install hash-locked backend and dev dependencies
         working-directory: backend
@@ -206,24 +212,19 @@ jobs:
           set -euo pipefail
           npm ci --no-audit --no-fund
 
-      - name: Run TypeScript typecheck, ESLint, Prettier, and unit tests
+      - name: Run frontend checks and unit tests
         working-directory: frontend
         run: |
           set -euo pipefail
-          npm run typecheck
-          npm run lint
-          npm run lint:tokens
-          npm run format:check
-          npm run test:unit
+          npm run check
 
-      - name: Lint CSS, build static export, and audit bundle
+      - name: Build static export and audit bundle
         working-directory: frontend
         env:
           NEXT_PUBLIC_API_URL: '/'
           NEXT_TELEMETRY_DISABLED: '1'
         run: |
           set -euo pipefail
-          npm run lint:css
           npm run build
 
           expected_pages=(
@@ -316,7 +317,7 @@ jobs:
 
       - name: Upload Playwright failure traces
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playwright-traces-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

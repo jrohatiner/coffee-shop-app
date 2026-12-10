@@ -285,8 +285,11 @@ describe('Reconciled page forms accessibility and error handling', () => {
     )
 
     // API failure displays FormErrorBanner
+    const createInputs = renderer.root.findAllByType('input')
     await act(async () => {
       createNameInput.props.onChange({ target: { value: 'Espresso' } })
+      createInputs[1].props.onChange({ target: { value: '3.50' } })
+      createInputs[2].props.onChange({ target: { value: '10' } })
     })
     await act(async () => {
       await addBtn.props.onClick()

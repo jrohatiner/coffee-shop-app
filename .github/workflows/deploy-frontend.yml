@@ -76,15 +76,11 @@ jobs:
           }
           ./node_modules/.bin/firebase --version
 
-      - name: Run TypeScript typecheck, ESLint, CSS lint, Prettier, and unit tests
+      - name: Run frontend checks and unit tests
         working-directory: frontend
         run: |
           set -euo pipefail
-          npm run typecheck
-          npm run lint
-          npm run lint:css
-          npm run format:check
-          npm run test:unit
+          npm run check
 
       - name: Build static export, audit bundle URLs, and generate SHA-256 manifest
         working-directory: frontend

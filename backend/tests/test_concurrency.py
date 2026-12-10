@@ -571,14 +571,16 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
             assert resp.json()["detail"] == "Product 9999 does not exist"
             assert emitted == []
 
-            # Invalid quantity (<= 0)
+            # Invalid quantity (<= 0) rejected by Pydantic schema bounds (Field(ge=1))
             resp = await client.post(
                 "/orders/",
                 json={"status": "pending", "items": [{"product_id": 1, "quantity": 0}]},
                 headers=headers,
             )
-            assert resp.status_code == 400
-            assert resp.json()["detail"] == "Invalid quantity for product Coffee 1"
+            assert resp.status_code == 422
+            assert any(
+                "quantity" in err.get("loc", []) for err in resp.json()["detail"]
+            )
             assert emitted == []
 
             # Insufficient stock

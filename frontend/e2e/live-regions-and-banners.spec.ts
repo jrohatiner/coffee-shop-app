@@ -27,8 +27,8 @@ const API_PREFIXES = [
 function getApiPath(url: URL): string | null {
   const pathname = url.pathname.replace(/\/+$/, '') || '/'
   if (pathname === '/api' || pathname.startsWith('/api/')) {
-    const stripped = pathname.slice(4) || '/'
-    return stripped.length > 1 ? stripped.replace(/\/+$/, '') : stripped
+    const stripped = pathname.slice(4).replace(/\/+$/, '')
+    return stripped || '/'
   }
   if (
     API_PREFIXES.some(
@@ -155,7 +155,8 @@ test.describe('Unified live-region toasts and async route banners', () => {
 
     const banner = page.locator('main [role="alert"]')
     await expect(banner).toBeVisible()
-    await expect(banner).toHaveText('Summary service unavailable')
+    await expect(banner).toContainText('Summary service unavailable')
+    await expect(banner.getByRole('button', { name: 'Retry' })).toBeVisible()
     await expect(page.locator('main')).not.toContainText('$0')
   })
 
@@ -235,7 +236,10 @@ test.describe('Unified live-region toasts and async route banners', () => {
 
     const errorBanner = page.locator('main [role="alert"]')
     await expect(errorBanner).toBeVisible()
-    await expect(errorBanner).toHaveText('Weekly aggregation failed')
+    await expect(errorBanner).toContainText('Weekly aggregation failed')
+    await expect(
+      errorBanner.getByRole('button', { name: 'Retry' })
+    ).toBeVisible()
     await expect(weeklyTab).toBeFocused()
 
     // Switching to Monthly announces empty status
@@ -252,7 +256,8 @@ test.describe('Unified live-region toasts and async route banners', () => {
     await authenticatePage(page)
 
     await page.route(
-      (url) => getApiPath(url) === '/inventory',
+      (url) =>
+        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -267,7 +272,7 @@ test.describe('Unified live-region toasts and async route banners', () => {
     )
 
     await page.route(
-      (url) => getApiPath(url) === '/orders',
+      (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
       async (route) => {
         if (route.request().resourceType() === 'document') {
           await route.fallback()
@@ -283,9 +288,12 @@ test.describe('Unified live-region toasts and async route banners', () => {
     )
 
     await page.goto('/orders')
-    await expect(page.locator('main [role="alert"]')).toHaveText(
+    await expect(page.locator('main [role="alert"]')).toContainText(
       'Inventory database unreachable'
     )
+    await expect(
+      page.locator('main [role="alert"]').getByRole('button', { name: 'Retry' })
+    ).toBeVisible()
     await expect(
       page.locator('main [role="status"]', { hasText: 'No orders found.' })
     ).toBeVisible()
@@ -299,8 +307,11 @@ test.describe('Unified live-region toasts and async route banners', () => {
     await expect(
       page.getByRole('heading', { name: 'Inventory', level: 1 })
     ).toBeVisible()
-    await expect(page.locator('main [role="alert"]')).toHaveText(
+    await expect(page.locator('main [role="alert"]')).toContainText(
       'Inventory database unreachable'
     )
+    await expect(
+      page.locator('main [role="alert"]').getByRole('button', { name: 'Retry' })
+    ).toBeVisible()
   })
 })
