@@ -17,7 +17,7 @@ from app import auth, database, models, sales_rollups, schemas  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.main import app, ensure_indexes  # noqa: E402
 from app.websockets import flush_broadcast_queue, sio  # noqa: E402
-from tests.conftest import build_test_engine, reset_test_database  # noqa: E402
+from tests.harness import build_test_engine, reset_test_database  # noqa: E402
 
 
 @pytest.fixture
@@ -204,24 +204,38 @@ def test_rollups_stay_exact_across_create_cancel_status_update_and_price_change(
         client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 12.0
     )
 
-    u_cancel = client.put(f"/orders/{o2_id}?status=cancelled", headers=headers)
+    u_cancel = client.post(f"/orders/{o2_id}/cancel", headers=headers)
     assert u_cancel.status_code == 200
     _assert_endpoints_match_live(client, SessionLocal, headers)
     assert client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 0.0
     for rtype in sales_rollups.PERIOD_REPORT_TYPES:
         assert client.get(f"/reports/{rtype}", headers=headers).json() == []
 
-    # 5. Re-activate order 2 via PUT /orders/{id}?status=completed
+    # 5. Create and complete a fresh order 3 (3 * 4.00 = $12.00)
     #    Bucket reappears with $12.00
-    u_reactivate = client.put(f"/orders/{o2_id}?status=completed", headers=headers)
-    assert u_reactivate.status_code == 200
+    r3 = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [{"product_id": espresso_id, "quantity": 3}],
+        },
+        headers=headers,
+    )
+    assert r3.status_code == 200
+    o3_id = r3.json()["id"]
+    assert (
+        client.put(f"/orders/{o3_id}?status=in_progress", headers=headers).status_code
+        == 200
+    )
+    u_complete = client.put(f"/orders/{o3_id}?status=completed", headers=headers)
+    assert u_complete.status_code == 200
     _assert_endpoints_match_live(client, SessionLocal, headers)
     assert (
         client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 12.0
     )
 
-    # 6. Lower Espresso price to 2.50 -> affects active order 2 (3 * 2.50 = 7.50)
-    #    and ignores cancelled order 1
+    # 6. Lower Espresso price to 2.50 -> affects active order 3 (3 * 2.50 = 7.50)
+    #    and ignores cancelled orders 1 and 2
     down_price = client.put(
         f"/inventory/{espresso_id}",
         json={"name": "Espresso", "price": 2.50, "stock": 95},

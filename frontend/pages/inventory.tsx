@@ -8,7 +8,13 @@ import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import PaginationControls from '../components/ui/PaginationControls'
-import { detachSocketListener, useSocket } from '../hooks/useSocket'
+import LiveSyncBanner from '../components/LiveSyncBanner'
+import {
+  detachSocketListener,
+  SocketConnectionStatus,
+  useSocket,
+  useSocketStatus,
+} from '../hooks/useSocket'
 import {
   shouldTrackLocalEcho,
   useLocalEchoSuppression,

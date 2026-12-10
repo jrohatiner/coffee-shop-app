@@ -467,7 +467,7 @@ export const OrderCreator = memo(function OrderCreator({
                 }
               />
             )}
-            {isProductsLoading && (
+            {isProductsLoading && !productsError && (
               <div
                 role="status"
                 aria-live="polite"
@@ -476,8 +476,12 @@ export const OrderCreator = memo(function OrderCreator({
                 Loading products...
               </div>
             )}
-            {!isProductsLoading && productsError && (
-              <FormErrorBanner message={productsError} />
+            {productsError && (
+              <FormErrorBanner
+                message={productsError}
+                onRetry={onRetryProducts}
+                isRetrying={isProductsLoading}
+              />
             )}
             {!isProductsLoading && !productsError && products.length === 0 && (
               <div

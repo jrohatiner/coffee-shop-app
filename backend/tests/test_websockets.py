@@ -21,7 +21,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.pool import QueuePool  # noqa: E402
 
 from tests.harness import (  # noqa: E402
+    bind_app_database,
     build_test_engine,
+    create_user,
     get_configured_database_url,
     reset_test_database,
 )

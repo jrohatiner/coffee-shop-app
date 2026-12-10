@@ -394,19 +394,19 @@ def test_reports_before_date_cursor_traversal_and_validation(cursor_env):
             report_sqls = [
                 (sql.lower(), bound_params)
                 for sql, bound_params in executed_queries
-                if "group by" in sql.lower() and "order_items" in sql.lower()
+                if "from sales_reports" in sql.lower() and "order by" in sql.lower()
             ]
             assert len(report_sqls) >= 2
             for sql, bound_params in report_sqls:
                 if "offset" in sql:
                     assert isinstance(bound_params, tuple)
                     assert bound_params[-1] == 0
-            # Subsequent pages must push orders.created_at < before GROUP BY
+            # Subsequent pages must push sales_reports.created_at < into WHERE
             for paged_sql, _ in report_sqls[1:]:
                 where_idx = paged_sql.index("where")
-                group_idx = paged_sql.index("group by")
-                where_clause = paged_sql[where_idx:group_idx]
-                assert "orders.created_at <" in where_clause
+                order_idx = paged_sql.index("order by")
+                where_clause = paged_sql[where_idx:order_idx]
+                assert "sales_reports.created_at <" in where_clause
         finally:
             event.remove(engine, "before_cursor_execute", _capture)
 
