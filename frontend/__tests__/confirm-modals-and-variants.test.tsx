@@ -1,67 +1,34 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React from 'react'
 import { createRequire } from 'node:module'
 import api from '../lib/api'
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { clearAuthToken } from '../hooks/useAuth'
-import { fireClick, render, TestEvent } from './test-dom'
+import { fireClick, render, TestElement, TestEvent } from './test-dom'
+import {
+  createDeferred,
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+} from './test-helpers'
 import Orders from '../pages/orders'
 import Inventory from '../pages/inventory'
 import Users from '../pages/users'
+
+if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'options')) {
+  Object.defineProperty(TestElement.prototype, 'options', {
+    get(this: TestElement) {
+      return this.querySelectorAll('option')
+    },
+    configurable: true,
+  })
+}
 
 const requireModule = createRequire(__filename)
 const { act } = requireModule('react-dom/test-utils')
 const routerModule = requireModule('next/router')
 const socketIoModule = requireModule('socket.io-client')
-
-function makeValidJwt(sub = 'alice', is_manager = true, user_id = 1): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub,
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-async function flushAsync() {
-  for (let i = 0; i < 6; i++) {
-    await Promise.resolve()
-  }
-}
-
-function createDeferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
 
 describe('Button visual variants', () => {
   it('defaults to secondary and applies distinct primary and WCAG-compliant destructive classes', () => {
@@ -77,8 +44,8 @@ describe('Button visual variants', () => {
         container.querySelectorAll('button')
 
       assert.equal(defaultBtn.getAttribute('data-variant'), 'secondary')
-      assert.match(defaultBtn.className, /\bbg-white\b/)
-      assert.match(defaultBtn.className, /\btext-gray-900\b/)
+      assert.match(defaultBtn.className, /\bbg-surface-card\b/)
+      assert.match(defaultBtn.className, /\btext-ink-primary\b/)
 
       assert.equal(primaryBtn.getAttribute('data-variant'), 'primary')
       assert.match(primaryBtn.className, /\bbg-blue-700\b/)
@@ -95,12 +62,15 @@ describe('Button visual variants', () => {
 })
 
 describe('Confirmation modals, button variants, and Users deletion/401 guards', () => {
-  let originalUseRouter: any
-  let originalIo: any
+  let originalUseRouter: typeof routerModule.useRouter
+  let originalIo: typeof socketIoModule.io
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
-  const originalLocalStorage = (globalThis as any).localStorage
+  const globalWithStorage = globalThis as unknown as {
+    localStorage?: ReturnType<typeof createMemoryStorage>
+  }
+  const originalLocalStorage = globalWithStorage.localStorage
 
   let pushedRoutes: string[] = []
   const fakeRouter = {
@@ -121,8 +91,11 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     originalUseRouter = routerModule.useRouter
     originalIo = socketIoModule.io
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt('alice', true, 1))
-    ;(globalThis as any).localStorage = storage
+    storage.setItem(
+      'token',
+      createTestJwt({ sub: 'alice', is_manager: true, user_id: 1 })
+    )
+    globalWithStorage.localStorage = storage
 
     routerModule.useRouter = () => fakeRouter
     socketIoModule.io = () => fakeSocket
@@ -136,34 +109,36 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete
-    ;(globalThis as any).localStorage = originalLocalStorage
+    globalWithStorage.localStorage = originalLocalStorage
   })
 
   it('Orders: Cancel uses destructive variant, opens modal with safe button focused first, sends no request before confirm, and disables confirm while pending', async () => {
     let cancelCalls = 0
-    const cancelGate = createDeferred<{ data: any }>()
+    const cancelGate = createDeferred<{
+      data: { id: number; status: string; items?: unknown[] }
+    }>()
     api.get = (async (url: string) => {
-      if (url === '/orders') {
+      if (url === '/orders' || url === '/orders/') {
         return {
           data: [
             { id: 42, status: 'pending', created_at: '2026-11-18T10:00:00Z' },
           ],
           headers: { 'x-has-more': 'false' },
-        } as any
+        }
       }
-      if (url === '/inventory') return { data: [] } as any
+      if (url === '/inventory' || url === '/inventory/') return { data: [] }
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
     api.post = (async (url: string) => {
       assert.equal(url, '/orders/42/cancel')
       cancelCalls += 1
-      return cancelGate.promise as any
-    }) as any
+      return cancelGate.promise
+    }) as unknown as typeof api.post
 
     const { container, document, unmount } = render(<Orders />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       const createBtn = container
@@ -232,7 +207,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         cancelGate.resolve({
           data: { id: 42, status: 'cancelled', items: [] },
         })
-        await flushAsync()
+        await flushPromises()
       })
 
       assert.equal(container.querySelector('dialog'), null)
@@ -246,17 +221,17 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     let deleteCalls = 0
     api.get = (async () => ({
       data: [{ id: 7, name: 'Flat White', price: 4.5, stock: 12 }],
-    })) as any
+    })) as unknown as typeof api.get
     api.delete = (async (url: string) => {
       assert.equal(url, '/inventory/7')
       deleteCalls += 1
-      return { data: { detail: 'Product deleted' } } as any
-    }) as any
+      return { data: { detail: 'Product deleted' } }
+    }) as unknown as typeof api.delete
 
     const { container, document, unmount } = render(<Inventory />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       const addBtn = container
@@ -291,7 +266,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
         fireClick(confirmBtn)
-        await flushAsync()
+        await flushPromises()
       })
 
       assert.equal(deleteCalls, 1)
@@ -309,17 +284,17 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         { id: 1, username: 'alice', is_manager: true },
         { id: 2, username: 'bob', is_manager: false },
       ],
-    })) as any
+    })) as unknown as typeof api.get
     api.delete = (async (url: string) => {
       assert.equal(url, '/users/2')
       deleteCalls += 1
-      return { data: { detail: 'User deleted' } } as any
-    }) as any
+      return { data: { detail: 'User deleted' } }
+    }) as unknown as typeof api.delete
 
     const { container, unmount } = render(<Users />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       const createUserBtn = container
@@ -355,7 +330,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         .find((b) => b.textContent === 'Delete User')!
       await act(async () => {
         fireClick(confirmBtn)
-        await flushAsync()
+        await flushPromises()
       })
 
       assert.equal(deleteCalls, 1)
@@ -365,21 +340,21 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   })
 
   it('Users: disables Delete for the sole remaining manager even if their ID differs from the JWT subject', async () => {
-    ;(globalThis as any).localStorage.setItem(
+    globalWithStorage.localStorage?.setItem(
       'token',
-      makeValidJwt('other-admin', true, 99)
+      createTestJwt({ sub: 'other-admin', is_manager: true, user_id: 99 })
     )
     api.get = (async () => ({
       data: [
         { id: 1, username: 'sole-manager', is_manager: true },
         { id: 2, username: 'barista', is_manager: false },
       ],
-    })) as any
+    })) as unknown as typeof api.get
 
     const { container, unmount } = render(<Users />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       const soleManagerDelete = container
@@ -404,15 +379,15 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
           data: { detail: 'Could not validate credentials' },
         },
       }
-    }) as any
+    }) as unknown as typeof api.get
 
     const { unmount } = render(<Users />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
-      assert.equal((globalThis as any).localStorage.getItem('token'), null)
+      assert.equal(globalWithStorage.localStorage?.getItem('token'), null)
       assert.ok(pushedRoutes.includes('/login'))
       const toasts = getToastsSnapshot()
       assert.ok(

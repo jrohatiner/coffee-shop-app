@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import React from 'react'
-import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+import TestRenderer, { act } from 'react-test-renderer'
 import type { DashboardSummary, ProductOut } from '../types/api'
 
 type SocketHandler = (...args: unknown[]) => void
@@ -46,51 +46,44 @@ jest.mock('../lib/dateFormat', () => {
   }
 })
 
+const tableRowRenderSpy = jest.fn()
+const tableRowHeaderRenderSpy = jest.fn()
+const tableCellRenderSpy = jest.fn()
+jest.mock('../components/ui/Table', () => {
+  const actual = jest.requireActual<typeof import('../components/ui/Table')>(
+    '../components/ui/Table'
+  )
+  return {
+    __esModule: true,
+    ...actual,
+    TableRow: (props: React.HTMLAttributes<HTMLTableRowElement>) => {
+      tableRowRenderSpy(props)
+      return actual.TableRow(props)
+    },
+    TableRowHeader: (
+      props: React.ComponentProps<typeof actual.TableRowHeader>
+    ) => {
+      tableRowHeaderRenderSpy(props)
+      return actual.TableRowHeader(props)
+    },
+    TableCell: (props: React.ComponentProps<typeof actual.TableCell>) => {
+      tableCellRenderSpy(props)
+      return actual.TableCell(props)
+    },
+  }
+})
+
 import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import OrderDetailModal from '../components/OrderDetailModal'
 import Orders from '../pages/orders'
 import Dashboard from '../pages/dashboard'
-
-function makeValidJwt(): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: 'barista@coffee.test',
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-function getText(node: ReactTestInstance): string {
-  return node.children
-    .map((child) => (typeof child === 'string' ? child : getText(child)))
-    .join('')
-}
-
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
-}
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+  getText,
+} from './test-helpers'
 
 describe('formatOrderDate', () => {
   it('formats valid ISO timestamps identically to Date.prototype.toLocaleString()', () => {
@@ -128,7 +121,7 @@ describe('Orders page', () => {
     socketListeners = {}
     pushedRoutes = []
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt({ sub: 'barista@coffee.test' }))
     testGlobal.localStorage = storage
   })
 
@@ -147,13 +140,29 @@ describe('Orders page', () => {
         id: 101,
         status: 'pending',
         created_at: '2026-11-18T18:15:00Z',
-        items: [{ id: 1, quantity: 2, product: { name: 'Espresso' } }],
+        total_price: 7.0,
+        items: [
+          {
+            id: 1,
+            quantity: 2,
+            subtotal: 7.0,
+            product: { id: 10, name: 'Espresso', price: 3.5 },
+          },
+        ],
       },
       {
         id: 102,
         status: 'completed',
         created_at: 'malformed-timestamp',
-        items: [{ id: 2, quantity: 1, product: { name: 'Oat Latte' } }],
+        total_price: 5.25,
+        items: [
+          {
+            id: 2,
+            quantity: 1,
+            subtotal: 5.25,
+            product: { id: 20, name: 'Oat Latte', price: 5.25 },
+          },
+        ],
       },
     ]
 
@@ -162,6 +171,7 @@ describe('Orders page', () => {
     let currentProducts: ProductOut[] = sampleProducts
     api.get = (async (url: string) => {
       if (url === '/orders/') return { data: sampleOrders }
+      if (url === '/orders/101') return { data: sampleOrders[0] }
       if (url === '/inventory/') return { data: currentProducts }
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
@@ -206,7 +216,7 @@ describe('Orders page', () => {
       // formatOrderDate ran once per order in sampleOrders (2 orders)
       assert.equal(formatOrderDateSpy.mock.calls.length, 2)
 
-      // Check rendered table rows contain valid formatted date and 'Invalid Date'
+      // Check rendered table rows contain valid formatted date, 'Invalid Date', and formatted totals
       const rows = renderer.root.findAllByType('tr')
       // Header row + 2 order rows
       assert.equal(rows.length, 3)
@@ -217,11 +227,13 @@ describe('Orders page', () => {
       assert.equal(row1Header, '101')
       assert.equal(row1Cells[0], 'pending')
       assert.equal(row1Cells[1], expectedValidDate)
+      assert.equal(row1Cells[2], '$7.00')
       assert.equal(row2Header, '102')
       assert.equal(row2Cells[0], 'completed')
       assert.equal(row2Cells[1], 'Invalid Date')
+      assert.equal(row2Cells[2], '$5.25')
 
-      // Interactive state updates: add both products to cart, change status, open/close modal
+      // Interactive state updates: add both products to cart, verify no checkout status dropdown, open/close modal
       const inputs = renderer.root.findAll(
         (n) => n.type === 'input' && n.props.type === 'number'
       )
@@ -232,12 +244,9 @@ describe('Orders page', () => {
         inputs[1].props.onChange({ target: { value: '1' } })
       })
 
+      // Only status filter + page size selects exist (OrderCreator omits status dropdown)
       const selects = renderer.root.findAllByType('select')
-      assert.equal(selects.length, 3)
-      const select = selects[0]
-      await act(async () => {
-        select.props.onChange({ target: { value: 'in_progress' } })
-      })
+      assert.equal(selects.length, 2)
 
       // Cart items resolved via O(1) Map lookup without products.find and without reformatting dates
       assert.equal(productFindCalls, 0)
@@ -248,7 +257,11 @@ describe('Orders page', () => {
         .findByType('ul')
         .findAllByType('li')
         .map(getText)
-      assert.deepEqual(cartListItems, ['Espresso× 3', 'Oat Latte× 1'])
+      assert.deepEqual(cartListItems, [
+        'Espresso × 3$10.50',
+        'Oat Latte × 1$5.25',
+      ])
+      assert.match(getText(renderer.root), /Total\$15\.75/)
 
       // Edge case: missing product in cart (e.g. inventory lacks product 20 while cart still references it)
       currentProducts = [sampleProducts[0]]
@@ -262,7 +275,7 @@ describe('Orders page', () => {
         .findByType('ul')
         .findAllByType('li')
         .map(getText)
-      assert.deepEqual(updatedCartItems, ['Espresso× 3'])
+      assert.deepEqual(updatedCartItems, ['Espresso × 3$10.50'])
 
       // Modal payload verification: clicking View passes the exact unmodified Order object
       const buttons = renderer.root.findAllByType('button')
@@ -273,6 +286,7 @@ describe('Orders page', () => {
 
       await act(async () => {
         viewFirstOrderBtn.props.onClick()
+        await flushPromises()
       })
 
       const modal = renderer.root.findByType(OrderDetailModal)
@@ -281,6 +295,7 @@ describe('Orders page', () => {
         'id',
         'status',
         'created_at',
+        'total_price',
         'items',
       ])
       assert.equal(toLocaleStringCalls, 0)
@@ -296,6 +311,98 @@ describe('Orders page', () => {
       renderer?.unmount()
     }
   })
+
+  it('re-renders only changed rows and avoids redundant formatOrderDate calls on new_order and order_cancelled events', async () => {
+    const initialOrders = Array.from({ length: 10 }, (_, i) => ({
+      id: 1000 - i,
+      status: 'pending',
+      created_at: `2026-11-18T18:${String(59 - i).padStart(2, '0')}:00Z`,
+    }))
+
+    api.get = (async (url: string) => {
+      if (url === '/orders/') return { data: initialOrders }
+      if (url === '/inventory/') return { data: [] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    formatOrderDateSpy.mockClear()
+    tableRowRenderSpy.mockClear()
+    tableRowHeaderRenderSpy.mockClear()
+    tableCellRenderSpy.mockClear()
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(<Orders />)
+        await flushPromises()
+      })
+
+      assert.equal(formatOrderDateSpy.mock.calls.length, 10)
+      assert.equal(renderer.root.findAllByType('tr').length, 11) // 1 header + 10 rows
+
+      // Clear spies before emitting a single new_order event
+      formatOrderDateSpy.mockClear()
+      tableRowRenderSpy.mockClear()
+      tableRowHeaderRenderSpy.mockClear()
+      tableCellRenderSpy.mockClear()
+
+      const newOrder = {
+        id: 1001,
+        status: 'pending',
+        created_at: '2026-11-18T19:05:00Z',
+      }
+      await act(async () => {
+        for (const fn of socketListeners['new_order'] || []) {
+          fn(newOrder)
+        }
+        await flushPromises()
+      })
+
+      assert.equal(renderer.root.findAllByType('tr').length, 12) // 1 header + 11 rows
+      // formatOrderDate should run only once for the newly added order
+      assert.equal(formatOrderDateSpy.mock.calls.length, 1)
+      assert.equal(formatOrderDateSpy.mock.calls[0][0], newOrder.created_at)
+      // Only header TableRow + 1 new OrderRow should render (unchanged 10 rows skip)
+      assert.equal(tableRowRenderSpy.mock.calls.length, 2)
+      assert.equal(tableRowHeaderRenderSpy.mock.calls.length, 1)
+      assert.equal(tableCellRenderSpy.mock.calls.length, 4)
+
+      // Clear spies before emitting a single order_cancelled event for an existing order
+      formatOrderDateSpy.mockClear()
+      tableRowRenderSpy.mockClear()
+      tableRowHeaderRenderSpy.mockClear()
+      tableCellRenderSpy.mockClear()
+
+      await act(async () => {
+        for (const fn of socketListeners['order_cancelled'] || []) {
+          fn({ order_id: 1000, status: 'cancelled' })
+        }
+        await flushPromises()
+      })
+
+      // Status cell updated to cancelled without reformatting unchanged created_at
+      const rowsAfterCancel = renderer.root.findAllByType('tr')
+      const cancelledRow = rowsAfterCancel.find((row) => {
+        const headers = row.findAllByType('th')
+        return headers.length === 1 && getText(headers[0]) === '1000'
+      })
+      assert.ok(cancelledRow, 'Expected row for order #1000')
+      const cancelledRowCells = cancelledRow.findAllByType('td').map(getText)
+      assert.equal(cancelledRowCells[0], 'cancelled')
+      assert.equal(
+        cancelledRowCells[1],
+        formatOrderDate(initialOrders[0].created_at)
+      )
+      // Above call to formatOrderDate in assertion adds 1; before that, 0 calls occurred during render
+      assert.equal(formatOrderDateSpy.mock.calls.length, 1)
+      // Only header TableRow + 1 updated OrderRow should render (unchanged 10 rows skip)
+      assert.equal(tableRowRenderSpy.mock.calls.length, 2)
+      assert.equal(tableRowHeaderRenderSpy.mock.calls.length, 1)
+      assert.equal(tableCellRenderSpy.mock.calls.length, 4)
+    } finally {
+      renderer?.unmount()
+    }
+  })
 })
 
 describe('Dashboard page', () => {
@@ -305,7 +412,7 @@ describe('Dashboard page', () => {
   beforeEach(() => {
     testGlobal.IS_REACT_ACT_ENVIRONMENT = true
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
+    storage.setItem('token', createTestJwt({ sub: 'barista@coffee.test' }))
     testGlobal.localStorage = storage
   })
 

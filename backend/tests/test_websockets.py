@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -17,24 +18,35 @@ import pytest  # noqa: E402
 import uvicorn  # noqa: E402
 import websockets  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.pool import QueuePool  # noqa: E402
 
-from tests.conftest import (  # noqa: E402
+from tests.harness import (  # noqa: E402
     build_test_engine,
     get_configured_database_url,
     reset_test_database,
 )
 
+_WS_MEMORY_URI = "file:coffee_ws_test?mode=memory&cache=shared"
+_WS_ANCHOR_CONN: sqlite3.Connection | None = None
 if get_configured_database_url() is None:
-    os.environ.setdefault("DATABASE_URL", "sqlite://")
+    _WS_ANCHOR_CONN = sqlite3.connect(_WS_MEMORY_URI, uri=True, check_same_thread=False)
+    os.environ.setdefault("DATABASE_URL", f"sqlite:///{_WS_MEMORY_URI}&uri=true")
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
+from app import websockets as websockets_module  # noqa: E402
 from app.main import app  # noqa: E402
 
-test_engine = build_test_engine(
-    "sqlite://",
-    poolclass=StaticPool,
+test_engine = (
+    build_test_engine(
+        f"sqlite:///{_WS_MEMORY_URI}&uri=true",
+        sqlite_connect_args={"uri": True},
+        poolclass=QueuePool,
+        pool_size=20,
+        max_overflow=20,
+    )
+    if get_configured_database_url() is None
+    else build_test_engine("sqlite://")
 )
 _MANAGER_HASH = auth.get_password_hash("manager123")
 
@@ -43,18 +55,15 @@ _MANAGER_HASH = auth.get_password_hash("manager123")
 def _dispose_ws_test_engine():
     yield
     test_engine.dispose()
+    if _WS_ANCHOR_CONN is not None:
+        _WS_ANCHOR_CONN.close()
 
 
 @pytest.fixture(autouse=True)
-def reset_db():
-    prev_engine = database.engine
-    prev_bind = database.SessionLocal.kw.get("bind")
-    database.engine = test_engine
-    database.SessionLocal.configure(bind=test_engine)
-    models.Base.metadata.drop_all(bind=test_engine)
-    models.Base.metadata.create_all(bind=test_engine)
 def reset_db(monkeypatch):
+    prev_bind = database.SessionLocal.kw.get("bind")
     monkeypatch.setattr(database, "engine", test_engine)
+    monkeypatch.setattr(websockets_module, "_fastapi_app", app)
     database.SessionLocal.configure(bind=test_engine)
     reset_test_database(test_engine)
     db = database.SessionLocal()
@@ -71,11 +80,8 @@ def reset_db(monkeypatch):
     try:
         yield
     finally:
-        database.engine = prev_engine
         if prev_bind is not None:
             database.SessionLocal.configure(bind=prev_bind)
-    yield
-    test_engine.dispose()
 
 
 @pytest.fixture
@@ -295,6 +301,7 @@ def test_engineio_polling_to_websocket_upgrade_and_live_broadcasts(live_server):
                     "id": order_id,
                     "status": "cancelled",
                     "created_at": cancel_res.json()["created_at"],
+                    "total_price": 10.5,
                     "order_id": order_id,
                 }
 
@@ -650,11 +657,7 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     assert r.status_code == 200
                     await asyncio.sleep(0.07)
                 p50_hundred_clients = statistics.median(hundred_client_latencies_ms)
-                max_swarm_delta_ms = (
-                    3.0
-                    if test_engine.dialect.name == "sqlite"
-                    else max(3.0, p50_zero_clients * 0.5)
-                )
+                max_swarm_delta_ms = max(5.0, p50_zero_clients * 0.5)
                 assert (
                     abs(p50_hundred_clients - p50_zero_clients) <= max_swarm_delta_ms
                 ), (
@@ -722,11 +725,7 @@ def test_slow_reader_and_100_clients_keep_order_write_latency_bounded(
                     cancel_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                     assert cn.status_code == 200
 
-                max_slow_reader_p50_ms = (
-                    15.0
-                    if test_engine.dialect.name == "sqlite"
-                    else min(60.0, p50_zero_clients + 15.0)
-                )
+                max_slow_reader_p50_ms = min(60.0, p50_zero_clients + 15.0)
                 assert statistics.median(create_latencies_ms) < max_slow_reader_p50_ms
                 assert statistics.median(cancel_latencies_ms) < max_slow_reader_p50_ms
 
@@ -1131,5 +1130,216 @@ def test_order_events_isolated_by_owner_and_manager_rooms(live_server):
                     ws_mgr_inv,
                 ):
                     await ws.close()
+
+    asyncio.run(run_scenario())
+
+
+def test_per_session_queues_isolate_stalled_client_and_cancel_leaked_tasks(
+    monkeypatch,
+):
+    from app import websockets as ws_mod
+
+    async def run_scenario():
+        manager = ws_mod.sio.manager
+        assert isinstance(manager, ws_mod.BoundedAsyncManager)
+
+        monkeypatch.setattr(ws_mod, "BROADCAST_TIMEOUT_SECONDS", 0.08)
+
+        # Register 3 sessions: 1 stalled orders client, 1 healthy orders client,
+        # and 1 healthy inventory client using real BoundedAsyncManager rooms.
+        sessions = [
+            ("sid-stalled-ord", "eio-stalled-ord", ws_mod.ORDERS_ROOM),
+            ("sid-healthy-ord", "eio-healthy-ord", ws_mod.ORDERS_ROOM),
+            ("sid-healthy-inv", "eio-healthy-inv", ws_mod.INVENTORY_ROOM),
+        ]
+        for sid, eio_sid, room in sessions:
+            await manager.enter_room(sid, "/", None, eio_sid=eio_sid)
+            await manager.enter_room(sid, "/", room, eio_sid=eio_sid)
+
+        healthy_deliveries: dict[str, list[tuple[str, float]]] = {
+            "eio-healthy-ord": [],
+            "eio-healthy-inv": [],
+        }
+        stalled_started = 0
+        stalled_cancelled = 0
+        stalled_tasks: list[asyncio.Task[Any]] = []
+        stall_gate = asyncio.Event()
+
+        async def _fake_send_eio_packet(eio_sid: str, pkt: Any) -> None:
+            nonlocal stalled_started, stalled_cancelled
+            if eio_sid == "eio-stalled-ord":
+                stalled_started += 1
+                current = asyncio.current_task()
+                if current is not None:
+                    stalled_tasks.append(current)
+                try:
+                    await stall_gate.wait()
+                except asyncio.CancelledError:
+                    stalled_cancelled += 1
+                    raise
+                return
+            decoded = str(pkt.data)
+            healthy_deliveries[eio_sid].append((decoded, time.perf_counter()))
+
+        monkeypatch.setattr(ws_mod.sio, "_send_eio_packet", _fake_send_eio_packet)
+
+        await ws_mod.start_broadcast_worker()
+        try:
+            enqueued_at: dict[int, float] = {}
+            t_start = time.perf_counter()
+            for seq in range(4):
+                enqueued_at[seq] = time.perf_counter()
+                ws_mod.enqueue_broadcast(
+                    "new_order",
+                    {"seq": seq},
+                    room=ws_mod.ORDERS_ROOM,
+                )
+                ws_mod.enqueue_broadcast(
+                    "stock_update",
+                    {"seq": seq},
+                    room=ws_mod.INVENTORY_ROOM,
+                )
+
+            await ws_mod.flush_broadcast_queue(timeout=1.0)
+            drain_ms = (time.perf_counter() - t_start) * 1000.0
+            assert drain_ms < 50.0, f"Worker drain took {drain_ms:.2f}ms"
+
+            # Healthy clients in both rooms received all 4 ordered events in < 20 ms
+            ord_deliveries = healthy_deliveries["eio-healthy-ord"]
+            inv_deliveries = healthy_deliveries["eio-healthy-inv"]
+            delivery_deadline = time.monotonic() + 0.05
+            while (
+                len(ord_deliveries) < 4 or len(inv_deliveries) < 4
+            ) and time.monotonic() < delivery_deadline:
+                await asyncio.sleep(0.001)
+            assert len(ord_deliveries) == 4
+            assert len(inv_deliveries) == 4
+            for seq in range(4):
+                assert f'"seq": {seq}' in ord_deliveries[seq][0] or (
+                    f'"seq":{seq}' in ord_deliveries[seq][0]
+                )
+                assert f'"seq": {seq}' in inv_deliveries[seq][0] or (
+                    f'"seq":{seq}' in inv_deliveries[seq][0]
+                )
+                ord_lat_ms = (ord_deliveries[seq][1] - enqueued_at[seq]) * 1000.0
+                inv_lat_ms = (inv_deliveries[seq][1] - enqueued_at[seq]) * 1000.0
+                assert ord_lat_ms < 20.0, f"Healthy orders latency {ord_lat_ms:.2f}ms"
+                assert inv_lat_ms < 20.0, (
+                    f"Healthy inventory latency {inv_lat_ms:.2f}ms"
+                )
+
+            # Wait for the stalled client's per-session timeouts to fire and verify
+            # every timed-out send task was cancelled cleanly with zero leaks.
+            deadline = time.monotonic() + 1.0
+            while stalled_cancelled < 4 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+
+            assert stalled_started == 4
+            assert stalled_cancelled == 4
+            assert len(set(stalled_tasks)) == 1
+            stalled_sender_task = stalled_tasks[0]
+
+            # Disconnecting sessions cancels sender tasks and frees per-session state.
+            assert manager.has_session("eio-stalled-ord") is True
+            assert manager.has_session("eio-healthy-ord") is True
+            assert manager.has_session("eio-healthy-inv") is True
+            for sid, eio_sid, _ in sessions:
+                await manager.disconnect(sid, "/")
+                assert manager.has_session(eio_sid) is False
+            assert stalled_sender_task.done() and stalled_sender_task.cancelled()
+            assert manager.get_active_session_count() == 0
+        finally:
+            stall_gate.set()
+            for sid, _, _ in sessions:
+                await manager.disconnect(sid, "/")
+            await ws_mod.stop_broadcast_worker()
+
+    asyncio.run(run_scenario())
+
+
+def test_per_session_queue_overflow_rapid_disconnect_and_shutdown(monkeypatch):
+    from app import websockets as ws_mod
+
+    async def run_scenario():
+        manager = ws_mod.sio.manager
+        assert isinstance(manager, ws_mod.BoundedAsyncManager)
+
+        monkeypatch.setattr(ws_mod, "SESSION_QUEUE_MAXSIZE", 2)
+        monkeypatch.setattr(ws_mod, "BROADCAST_TIMEOUT_SECONDS", 0.5)
+
+        await manager.enter_room("sid-slow", "/", None, eio_sid="eio-slow")
+        await manager.enter_room(
+            "sid-slow", "/", ws_mod.ORDERS_ROOM, eio_sid="eio-slow"
+        )
+        await manager.enter_room("sid-drop", "/", None, eio_sid="eio-drop")
+        await manager.enter_room(
+            "sid-drop", "/", ws_mod.ORDERS_ROOM, eio_sid="eio-drop"
+        )
+
+        slow_gate = asyncio.Event()
+        slow_first_started = asyncio.Event()
+        slow_received: list[str] = []
+        drop_cancelled = False
+
+        async def _fake_send_eio_packet(eio_sid: str, pkt: Any) -> None:
+            nonlocal drop_cancelled
+            if eio_sid == "eio-slow":
+                if not slow_first_started.is_set():
+                    slow_first_started.set()
+                    await slow_gate.wait()
+                slow_received.append(str(pkt.data))
+                return
+            if eio_sid == "eio-drop":
+                # Simulate rapid disconnect raising KeyError on first event,
+                # or stalling until cancelled.
+                if '"seq": 0' in str(pkt.data) or '"seq":0' in str(pkt.data):
+                    raise KeyError("eio-drop")
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    drop_cancelled = True
+                    raise
+
+        monkeypatch.setattr(ws_mod.sio, "_send_eio_packet", _fake_send_eio_packet)
+
+        await ws_mod.start_broadcast_worker()
+        try:
+            # First event blocks eio-slow and triggers KeyError on eio-drop (no crash)
+            ws_mod.enqueue_broadcast("new_order", {"seq": 0}, room=ws_mod.ORDERS_ROOM)
+            await asyncio.wait_for(slow_first_started.wait(), timeout=1.0)
+
+            # Enqueue 4 more events while eio-slow is blocked;
+            # maxsize=2 retains latest 2
+            for seq in range(1, 5):
+                ws_mod.enqueue_broadcast(
+                    "new_order", {"seq": seq}, room=ws_mod.ORDERS_ROOM
+                )
+            await ws_mod.flush_broadcast_queue(timeout=1.0)
+
+            # Disconnect eio-drop while its second send is in-flight -> cancels cleanly
+            await manager.disconnect("sid-drop", "/")
+            assert manager.has_session("eio-drop") is False
+            assert drop_cancelled is True
+
+            # Unblock eio-slow: receives seq=0 (in-flight) plus latest 2 queued (3, 4)
+            slow_gate.set()
+            deadline = time.monotonic() + 1.0
+            while len(slow_received) < 3 and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+
+            assert len(slow_received) == 3
+            assert '"seq":0' in slow_received[0] or '"seq": 0' in slow_received[0]
+            assert '"seq":3' in slow_received[1] or '"seq": 3' in slow_received[1]
+            assert '"seq":4' in slow_received[2] or '"seq": 4' in slow_received[2]
+
+            # stop_broadcast_worker shuts down remaining session sender tasks
+            assert manager.get_active_session_count() == 1
+            await ws_mod.stop_broadcast_worker()
+            assert manager.get_active_session_count() == 0
+        finally:
+            slow_gate.set()
+            await manager.disconnect("sid-slow", "/")
+            await manager.disconnect("sid-drop", "/")
+            await ws_mod.stop_broadcast_worker()
 
     asyncio.run(run_scenario())

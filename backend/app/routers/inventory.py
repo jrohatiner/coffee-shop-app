@@ -1,12 +1,12 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import auth, database, models, schemas
+from app import auth, database, models, sales_rollups, schemas
 from app.database import get_db
 from app.websockets import (
     STOCK_ROOMS,
@@ -16,6 +16,9 @@ from app.websockets import (
 from app.websockets import sio as sio
 
 router = APIRouter()
+
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
@@ -73,16 +76,25 @@ def _update_inventory_sync(
             raise HTTPException(403, "Only managers can update products")
 
         product = db.scalars(
-            select(models.Product).where(models.Product.id == product_id)
+            select(models.Product)
+            .where(models.Product.id == product_id)
+            .with_for_update()
         ).first()
         if not product:
             raise HTTPException(404, "Product not found")
 
+        old_price = float(product.price)
         product.name = product_update.name
         product.price = product_update.price
         product.stock = product_update.stock
 
         db.flush()
+        sales_rollups.reconcile_product_price_change(
+            db,
+            product_id=product_id,
+            old_price=old_price,
+            new_price=float(product.price),
+        )
         product_out = _to_product_out(product)
         stock_delta = _serialize_stock_delta(updated=[product_out], deleted_ids=[])
         db.commit()
@@ -121,13 +133,53 @@ def _delete_inventory_item_sync(
         return {"detail": "Product deleted"}, stock_delta
 
 
+def _escape_like_pattern(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @router.get("/", response_model=list[schemas.ProductOut])
 @router.get("", response_model=list[schemas.ProductOut], include_in_schema=False)
 def get_inventory(
+    response: Response,
     db: DbSession,
     current_user: CurrentUser,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=MAX_PAGE_SIZE,
+            description=f"Maximum number of products to return (1..{MAX_PAGE_SIZE})",
+        ),
+    ] = DEFAULT_PAGE_SIZE,
+    offset: Annotated[
+        int,
+        Query(
+            ge=0,
+            description="Number of products to skip (must be >= 0)",
+        ),
+    ] = 0,
+    q: Annotated[
+        str | None,
+        Query(
+            description="Optional case-insensitive product name search filter",
+        ),
+    ] = None,
 ) -> list[models.Product]:
-    return list(db.scalars(select(models.Product)).all())
+    stmt = select(models.Product)
+    search_term = q.strip() if q else ""
+    if search_term:
+        escaped = _escape_like_pattern(search_term)
+        stmt = stmt.where(models.Product.name.ilike(f"%{escaped}%", escape="\\"))
+    rows = list(
+        db.scalars(
+            stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
+            .offset(offset)
+            .limit(limit + 1)
+        ).all()
+    )
+    has_more = len(rows) > limit
+    response.headers["X-Has-More"] = "true" if has_more else "false"
+    return rows[:limit]
 
 
 @router.post("/", response_model=schemas.ProductOut, status_code=201)
