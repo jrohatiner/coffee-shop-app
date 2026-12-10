@@ -25,8 +25,14 @@ import {
   TableRowHeader,
   TableCell,
 } from '../components/ui/Table'
+import LiveSyncBanner from '../components/LiveSyncBanner'
 import OrderDetailModal from '../components/OrderDetailModal'
-import { detachSocketListener, useSocket } from '../hooks/useSocket'
+import {
+  detachSocketListener,
+  SocketConnectionStatus,
+  useSocket,
+  useSocketStatus,
+} from '../hooks/useSocket'
 import {
   shouldTrackLocalEcho,
   useLocalEchoSuppression,
@@ -53,6 +59,7 @@ import {
 } from '../lib/orderState'
 import {
   getApiErrorDetail,
+  getApiErrorStatus,
   OrderItemOut,
   OrderStatus,
   unrefTimer,
@@ -302,6 +309,7 @@ export const OrderCreator = memo(function OrderCreator({
   products,
   isProductsLoading = false,
   productsError = null,
+  onRetryProducts,
   productSearch = '',
   onProductSearchChange,
   productsHasMore = false,
@@ -315,6 +323,7 @@ export const OrderCreator = memo(function OrderCreator({
   products: Product[]
   isProductsLoading?: boolean
   productsError?: string | null
+  onRetryProducts?: () => void
   productSearch?: string
   onProductSearchChange?: (value: string) => void
   productsHasMore?: boolean
@@ -548,81 +557,83 @@ export const OrderCreator = memo(function OrderCreator({
   }, [onOrderCreated, onSubmitOrder, run])
 
   return (
-    <section className="border rounded p-4 flex flex-col gap-3 max-w-3xl">
-      <h2 className="font-semibold text-lg">Create New Order</h2>
-      <div className="grid md:grid-cols-2 gap-4">
-        <div className="flex flex-col gap-2">
-          <div className="font-medium">Pick Products</div>
-          {onProductSearchChange && (
-            <Input
-              id="order-product-search"
-              label="Search products"
-              type="search"
-              placeholder="Filter products by name..."
-              value={productSearch}
-              onChange={(e) =>
-                onProductSearchChange((e.target as HTMLInputElement).value)
-              }
-            />
-          )}
-          {isProductsLoading && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="text-sm text-gray-700"
-            >
-              Loading products...
-            </div>
-          )}
-          {!isProductsLoading && productsError && (
-            <FormErrorBanner message={productsError} />
-          )}
-          {!isProductsLoading && !productsError && products.length === 0 && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="text-sm text-gray-700"
-            >
-              {productSearch.trim()
-                ? 'No matching products.'
-                : 'No products available.'}
-            </div>
-          )}
-          {!productsError && (
-            <ProductPickerList
-              products={products}
-              cart={cart}
-              onChangeQty={setQty}
-            />
-          )}
-          {!productsError && productsHasMore && onLoadMoreProducts && (
+    <div className="w-full min-w-0 order-creator-container">
+      <section className="border rounded p-4 flex flex-col gap-3 max-w-3xl">
+        <h2 className="font-semibold text-lg">Create New Order</h2>
+        <div className="order-creator-grid gap-4">
+          <div className="flex flex-col gap-2">
+            <div className="font-medium">Pick Products</div>
+            {onProductSearchChange && (
+              <Input
+                id="order-product-search"
+                label="Search products"
+                type="search"
+                placeholder="Filter products by name..."
+                value={productSearch}
+                onChange={(e) =>
+                  onProductSearchChange((e.target as HTMLInputElement).value)
+                }
+              />
+            )}
+            {isProductsLoading && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="text-sm text-gray-700"
+              >
+                Loading products...
+              </div>
+            )}
+            {!isProductsLoading && productsError && (
+              <FormErrorBanner message={productsError} />
+            )}
+            {!isProductsLoading && !productsError && products.length === 0 && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="text-sm text-gray-700"
+              >
+                {productSearch.trim()
+                  ? 'No matching products.'
+                  : 'No products available.'}
+              </div>
+            )}
+            {!productsError && (
+              <ProductPickerList
+                products={products}
+                cart={cart}
+                onChangeQty={setQty}
+              />
+            )}
+            {!productsError && productsHasMore && onLoadMoreProducts && (
+              <Button
+                type="button"
+                disabled={isLoadingMoreProducts}
+                className="self-start disabled:opacity-50 disabled:pointer-events-none"
+                onClick={onLoadMoreProducts}
+              >
+                {isLoadingMoreProducts
+                  ? 'Loading more...'
+                  : 'Load more products'}
+              </Button>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-3">
+            <CartSummary cartLines={cartLines} cartTotal={cartTotal} />
+
+            <FormErrorBanner id="orders-form-error" message={orderError} />
             <Button
-              type="button"
-              disabled={isLoadingMoreProducts}
-              className="self-start disabled:opacity-50 disabled:pointer-events-none"
-              onClick={onLoadMoreProducts}
+              variant="primary"
+              className="self-start"
+              onClick={createOrder}
             >
-              {isLoadingMoreProducts ? 'Loading more...' : 'Load more products'}
+              Create Order
             </Button>
-          )}
+          </div>
         </div>
-
-        <div className="flex flex-col gap-3">
-          <CartSummary cartLines={cartLines} cartTotal={cartTotal} />
-
-          <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button
-            variant="primary"
-            className="self-start"
-            isLoading={isSubmitting}
-            loadingText="Creating Order..."
-            onClick={createOrder}
-          >
-            Create Order
-          </Button>
-        </div>
-      </div>
-    </section>
+      </section>
+    </div>
   )
 })
 
@@ -1154,153 +1165,183 @@ export default function Orders() {
     setLastStockDelta(delta)
   }, [])
 
-  const fetchOrders = useCallback(() => {
-    const seq = ++requestSeqRef.current
-    setIsOrdersLoading(true)
-    setOrdersError(null)
-    const params: Record<string, string | number> = {
-      limit: pageSize,
-    }
-    if (currentCursor) params.cursor = currentCursor
-    if (statusFilter) params.status = statusFilter
-    if (dateFilter) params.date_filter = dateFilter
+  const fetchOrders = useCallback(
+    (preserveError = false) => {
+      const seq = ++requestSeqRef.current
+      setIsOrdersLoading(true)
+      if (!preserveError) {
+        setOrdersError(null)
+      }
+      const params: Record<string, string | number> = {
+        limit: pageSize,
+      }
+      if (currentCursor) params.cursor = currentCursor
+      if (statusFilter) params.status = statusFilter
+      if (dateFilter) params.date_filter = dateFilter
 
-    return api
-      .get('/orders/', { params })
-      .then((r) => {
-        if (seq !== requestSeqRef.current) return
-        if (!Array.isArray(r?.data)) {
-          ordersRef.current = []
-          setOrders([])
-          setHasMore(false)
-          setNextCursor(null)
-          setOrdersError('Invalid orders response from server')
+      return api
+        .get('/orders/', { params })
+        .then((r) => {
+          if (seq !== requestSeqRef.current) return
+          if (!Array.isArray(r?.data)) {
+            ordersRef.current = []
+            setOrders([])
+            setHasMore(false)
+            setNextCursor(null)
+            setOrdersError('Invalid orders response from server')
+            setIsOrdersLoading(false)
+            if (paginationHandoffRef.current) {
+              paginationHandoffRef.current.commit()
+              paginationHandoffRef.current = null
+            }
+            return
+          }
+          const data: OrderSummary[] = r.data
+          ordersRef.current = data
+          setOrders(data)
+          setOrdersError(null)
+          const headerHasMore =
+            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
+          const headerNextCursor =
+            r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
+          const more =
+            headerHasMore !== undefined
+              ? String(headerHasMore).toLowerCase() === 'true'
+              : data.length === pageSize
+          setHasMore(more)
+          setNextCursor(
+            more &&
+              typeof headerNextCursor === 'string' &&
+              headerNextCursor.length > 0
+              ? headerNextCursor
+              : null
+          )
           setIsOrdersLoading(false)
           if (paginationHandoffRef.current) {
             paginationHandoffRef.current.commit()
             paginationHandoffRef.current = null
           }
-          return
-        }
-        const data: OrderSummary[] = r.data
-        ordersRef.current = data
-        setOrders(data)
-        setOrdersError(null)
-        const headerHasMore =
-          r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
-        const headerNextCursor =
-          r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : data.length === pageSize
-        setHasMore(more)
-        setNextCursor(
-          more &&
-            typeof headerNextCursor === 'string' &&
-            headerNextCursor.length > 0
-            ? headerNextCursor
-            : null
-        )
-        setIsOrdersLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-      })
-      .catch((err: unknown) => {
-        if (seq !== requestSeqRef.current) return
-        const fallback = 'Failed to load orders'
-        const detail = getApiErrorDetail(err, fallback)
-        ordersRef.current = []
-        setOrders([])
-        setHasMore(false)
-        setNextCursor(null)
-        setOrdersError(detail.trim() || fallback)
-        setIsOrdersLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-        toast({
-          title: 'Error',
-          description: 'Failed to load orders',
-          variant: 'destructive',
         })
-      })
-  }, [currentCursor, pageSize, statusFilter, dateFilter])
+        .catch((err: unknown) => {
+          if (seq !== requestSeqRef.current) return
+          if (getApiErrorStatus(err) === 401) {
+            setIsOrdersLoading(false)
+            return
+          }
+          const fallback = 'Failed to load orders'
+          const detail = getApiErrorDetail(err, fallback)
+          ordersRef.current = []
+          setOrders([])
+          setHasMore(false)
+          setNextCursor(null)
+          setOrdersError(detail.trim() || fallback)
+          setIsOrdersLoading(false)
+          if (paginationHandoffRef.current) {
+            paginationHandoffRef.current.commit()
+            paginationHandoffRef.current = null
+          }
+          toast({
+            title: 'Error',
+            description: 'Failed to load orders',
+            variant: 'destructive',
+          })
+        })
+    },
+    [currentCursor, pageSize, statusFilter, dateFilter]
+  )
 
-  const loadProducts = useCallback((options?: { append?: boolean }) => {
-    const append = Boolean(options?.append)
-    const seq = ++productsSeqRef.current
-    if (append) {
-      setIsLoadingMoreProducts(true)
-    } else {
-      setIsProductsLoading(true)
-    }
-    setProductsError(null)
-    const params: Record<string, string | number> = {
-      limit: PRODUCTS_PAGE_SIZE,
-      offset: append ? productsRef.current.length : 0,
-    }
-    const query = productSearchQueryRef.current
-    if (query) {
-      params.q = query
-    }
-    return api
-      .get('/inventory/', { params })
-      .then((r) => {
-        if (seq !== productsSeqRef.current) return
-        if (!Array.isArray(r?.data)) {
+  const handleRetryOrders = useCallback(() => {
+    fetchOrders(true)
+  }, [fetchOrders])
+
+  const loadProducts = useCallback(
+    (options?: { append?: boolean; preserveError?: boolean }) => {
+      const append = Boolean(options?.append)
+      const seq = ++productsSeqRef.current
+      if (append) {
+        setIsLoadingMoreProducts(true)
+      } else {
+        setIsProductsLoading(true)
+      }
+      if (!options?.preserveError) {
+        setProductsError(null)
+      }
+      const params: Record<string, string | number> = {
+        limit: PRODUCTS_PAGE_SIZE,
+        offset: append ? productsRef.current.length : 0,
+      }
+      const query = productSearchQueryRef.current
+      if (query) {
+        params.q = query
+      }
+      return api
+        .get('/inventory/', { params })
+        .then((r) => {
+          if (seq !== productsSeqRef.current) return
+          if (!Array.isArray(r?.data)) {
+            if (!append) {
+              productsRef.current = []
+              setProducts([])
+            }
+            setProductsHasMore(false)
+            setProductsError('Invalid products response from server')
+            setIsProductsLoading(false)
+            setIsLoadingMoreProducts(false)
+            return
+          }
+          const loaded: Product[] = r.data
+          const headerHasMore = r.headers?.['x-has-more']
+          const more =
+            headerHasMore !== undefined
+              ? String(headerHasMore).toLowerCase() === 'true'
+              : loaded.length === PRODUCTS_PAGE_SIZE
+          if (append) {
+            setProducts((prev) => {
+              const seenIds = new Set(prev.map((p) => p.id))
+              const next = [
+                ...prev,
+                ...loaded.filter((p) => !seenIds.has(p.id)),
+              ]
+              productsRef.current = next
+              return next
+            })
+          } else {
+            productsRef.current = loaded
+            setProducts(loaded)
+          }
+          setProductsHasMore(more)
+          setAuthoritativeCatalogIds(
+            !append && !query && !more ? new Set(loaded.map((p) => p.id)) : null
+          )
+          setProductsError(null)
+          setIsProductsLoading(false)
+          setIsLoadingMoreProducts(false)
+        })
+        .catch((err: unknown) => {
+          if (seq !== productsSeqRef.current) return
+          if (getApiErrorStatus(err) === 401) {
+            setIsProductsLoading(false)
+            setIsLoadingMoreProducts(false)
+            return
+          }
+          const fallback = 'Failed to load products'
+          const detail = getApiErrorDetail(err, fallback)
           if (!append) {
             productsRef.current = []
             setProducts([])
+            setProductsHasMore(false)
           }
-          setProductsHasMore(false)
-          setProductsError('Invalid products response from server')
+          setProductsError(detail.trim() || fallback)
           setIsProductsLoading(false)
           setIsLoadingMoreProducts(false)
-          return
-        }
-        const loaded: Product[] = r.data
-        const headerHasMore = r.headers?.['x-has-more']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : loaded.length === PRODUCTS_PAGE_SIZE
-        if (append) {
-          setProducts((prev) => {
-            const seenIds = new Set(prev.map((p) => p.id))
-            const next = [...prev, ...loaded.filter((p) => !seenIds.has(p.id))]
-            productsRef.current = next
-            return next
-          })
-        } else {
-          productsRef.current = loaded
-          setProducts(loaded)
-        }
-        setProductsHasMore(more)
-        setAuthoritativeCatalogIds(
-          !append && !query && !more ? new Set(loaded.map((p) => p.id)) : null
-        )
-        setProductsError(null)
-        setIsProductsLoading(false)
-        setIsLoadingMoreProducts(false)
-      })
-      .catch((err: unknown) => {
-        if (seq !== productsSeqRef.current) return
-        const fallback = 'Failed to load products'
-        const detail = getApiErrorDetail(err, fallback)
-        if (!append) {
-          productsRef.current = []
-          setProducts([])
-          setProductsHasMore(false)
-        }
-        setProductsError(detail.trim() || fallback)
-        setIsProductsLoading(false)
-        setIsLoadingMoreProducts(false)
-      })
-  }, [])
+        })
+    },
+    []
+  )
+
+  const handleRetryProducts = useCallback(() => {
+    loadProducts({ preserveError: true })
+  }, [loadProducts])
 
   const handleLoadMoreProducts = useCallback(() => {
     loadProducts({ append: true })
@@ -1315,7 +1356,6 @@ export default function Orders() {
     unrefTimer(timer)
     return () => clearTimeout(timer)
   }, [productSearchInput, productSearchQuery])
-
   const loadProductsRef = useRef(loadProducts)
   loadProductsRef.current = loadProducts
   const applyCreatedOrderRef = useRef(applyCreatedOrder)
@@ -1428,6 +1468,29 @@ export default function Orders() {
   )
 
   useSocket(handleSocketReady, Boolean(username), 'orders')
+  const { status: socketStatus } = useSocketStatus()
+  const prevSocketStatusRef = useRef<SocketConnectionStatus>(socketStatus)
+  const hasConnectedOnceRef = useRef(socketStatus === 'connected')
+
+  useEffect(() => {
+    const prev = prevSocketStatusRef.current
+    prevSocketStatusRef.current = socketStatus
+    if (socketStatus === 'connected') {
+      const wasDisconnected =
+        hasConnectedOnceRef.current &&
+        (prev === 'disconnected' || prev === 'reconnecting')
+      hasConnectedOnceRef.current = true
+      if (username && wasDisconnected) {
+        fetchOrders()
+        loadProducts()
+      }
+    }
+  }, [socketStatus, username, fetchOrders, loadProducts])
+
+  const handleRefreshLiveSync = useCallback(() => {
+    fetchOrders()
+    loadProducts()
+  }, [fetchOrders, loadProducts])
 
   const submitOrder = useCallback(
     async ({
@@ -1693,16 +1756,19 @@ export default function Orders() {
         id="orders-heading"
         ref={ordersHeadingRef}
         tabIndex={-1}
-        className="text-2xl font-bold mb-4"
+        className="text-2xl font-bold"
       >
         Orders
       </h1>
+
+      <LiveSyncBanner onRefresh={handleRefreshLiveSync} />
 
       {/* Create New Order */}
       <OrderCreator
         products={products}
         isProductsLoading={isProductsLoading}
         productsError={productsError}
+        onRetryProducts={handleRetryProducts}
         productSearch={productSearchInput}
         onProductSearchChange={setProductSearchInput}
         productsHasMore={productsHasMore}
@@ -1727,7 +1793,7 @@ export default function Orders() {
           clearButtonRef={clearFiltersButtonRef}
         />
 
-        {isOrdersLoading && (
+        {isOrdersLoading && !ordersError && (
           <div
             role="status"
             aria-live="polite"
@@ -1737,8 +1803,12 @@ export default function Orders() {
           </div>
         )}
 
-        {!isOrdersLoading && ordersError && (
-          <FormErrorBanner message={ordersError} />
+        {ordersError && (
+          <FormErrorBanner
+            message={ordersError}
+            onRetry={handleRetryOrders}
+            isRetrying={isOrdersLoading}
+          />
         )}
 
         {!ordersError && (!isOrdersLoading || orders.length > 0) && (

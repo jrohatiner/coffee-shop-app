@@ -7,7 +7,11 @@ import PaginationControls from '../components/ui/PaginationControls'
 import { formatReportDate } from '../lib/dateFormat'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/Tabs'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
-import { getApiErrorDetail, type SalesReportOut } from '../types/api'
+import {
+  getApiErrorDetail,
+  getApiErrorStatus,
+  type SalesReportOut,
+} from '../types/api'
 
 type ReportTab = 'daily' | 'weekly' | 'monthly'
 
@@ -23,6 +27,7 @@ type TabPageState = {
   hasMore: boolean
   loadedPage: number | null
   error: string | null
+  isRetrying: boolean
 }
 
 const REPORT_TABS: readonly ReportTab[] = ['daily', 'weekly', 'monthly']
@@ -40,6 +45,7 @@ const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
     hasMore: false,
     loadedPage: null,
     error: null,
+    isRetrying: false,
   },
   weekly: {
     items: [],
@@ -49,6 +55,7 @@ const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
     hasMore: false,
     loadedPage: null,
     error: null,
+    isRetrying: false,
   },
   monthly: {
     items: [],
@@ -58,6 +65,7 @@ const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
     hasMore: false,
     loadedPage: null,
     error: null,
+    isRetrying: false,
   },
 })
 
@@ -107,6 +115,7 @@ export default function Reports() {
   const isNonManager = user?.is_manager === false
   const userKey = user && !isNonManager ? (user.sub ?? true) : null
   const [tab, setTab] = useState<ReportTab>('daily')
+  const [retryCounter, setRetryCounter] = useState(0)
   const [tabStates, setTabStates] = useState<Record<ReportTab, TabPageState>>(
     createInitialTabStates
   )
@@ -144,12 +153,16 @@ export default function Reports() {
     }
     if (currentCursor) params.before_date = currentCursor
 
-    if (tabStatesRef.current[targetTab].error !== null) {
+    if (
+      tabStatesRef.current[targetTab].error !== null &&
+      !tabStatesRef.current[targetTab].isRetrying
+    ) {
       setTabStates((prev) => ({
         ...prev,
         [targetTab]: {
           ...prev[targetTab],
           error: null,
+          isRetrying: false,
         },
       }))
     }
@@ -187,6 +200,7 @@ export default function Reports() {
             nextCursor: nextCursorValue,
             loadedPage: targetPage,
             error: null,
+            isRetrying: false,
           },
         }))
       })
@@ -197,6 +211,16 @@ export default function Reports() {
           controller.signal.aborted ||
           seq !== requestSeqRef.current
         ) {
+          return
+        }
+        if (getApiErrorStatus(err) === 401) {
+          setTabStates((prev) => ({
+            ...prev,
+            [targetTab]: {
+              ...prev[targetTab],
+              isRetrying: false,
+            },
+          }))
           return
         }
         const fallback = `Failed to load ${targetTab} sales reports`
@@ -210,6 +234,7 @@ export default function Reports() {
             nextCursor: null,
             loadedPage: null,
             error: detail.trim() || fallback,
+            isRetrying: false,
           },
         }))
       })
@@ -219,7 +244,19 @@ export default function Reports() {
         controller.abort()
       }
     }
-  }, [userKey, tab, activePage])
+  }, [userKey, tab, activePage, retryCounter])
+
+  const handleRetryActiveTab = useCallback(() => {
+    setTabStates((prev) => ({
+      ...prev,
+      [tab]: {
+        ...prev[tab],
+        loadedPage: null,
+        isRetrying: true,
+      },
+    }))
+    setRetryCounter((c) => c + 1)
+  }, [tab])
 
   const handleTabChange = useCallback((v: string) => {
     if (isReportTab(v)) {
@@ -295,10 +332,12 @@ export default function Reports() {
                       Loading {period} sales reports...
                     </div>
                   )}
-                  {!isLoading && periodState.error && (
+                  {periodState.error && (
                     <FormErrorBanner
                       className="mt-4"
                       message={periodState.error}
+                      onRetry={handleRetryActiveTab}
+                      isRetrying={periodState.isRetrying}
                     />
                   )}
                   {!isLoading &&

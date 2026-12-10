@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict'
 import React from 'react'
-import { createRequire } from 'node:module'
+import { act } from 'react-dom/test-utils'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
 import api from '../lib/api'
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { clearAuthToken } from '../hooks/useAuth'
-import { fireClick, render, TestEvent } from './test-dom'
+import { fireClick, render, TestElement, TestEvent } from './test-dom'
 import {
   createDeferred,
   createMemoryStorage,
@@ -15,6 +26,15 @@ import {
 import Orders from '../pages/orders'
 import Inventory from '../pages/inventory'
 import Users from '../pages/users'
+
+if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'options')) {
+  Object.defineProperty(TestElement.prototype, 'options', {
+    get(this: TestElement) {
+      return this.querySelectorAll('option')
+    },
+    configurable: true,
+  })
+}
 
 const requireModule = createRequire(__filename)
 const { act } = requireModule('react-dom/test-utils')
@@ -53,8 +73,6 @@ describe('Button visual variants', () => {
 })
 
 describe('Confirmation modals, button variants, and Users deletion/401 guards', () => {
-  let originalUseRouter: typeof routerModule.useRouter
-  let originalIo: typeof socketIoModule.io
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
@@ -79,8 +97,6 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   beforeEach(() => {
     clearToasts()
     pushedRoutes = []
-    originalUseRouter = routerModule.useRouter
-    originalIo = socketIoModule.io
     const storage = createMemoryStorage()
     storage.setItem(
       'token',
@@ -88,15 +104,15 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     )
     globalWithStorage.localStorage = storage
 
-    routerModule.useRouter = () => fakeRouter
-    socketIoModule.io = () => fakeSocket
+    mockUseRouter.mockImplementation(() => fakeRouter)
+    mockIo.mockImplementation(() => fakeSocket)
   })
 
   afterEach(() => {
     clearAuthToken()
     clearToasts()
-    routerModule.useRouter = originalUseRouter
-    socketIoModule.io = originalIo
+    mockUseRouter.mockReset()
+    mockIo.mockReset()
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete
@@ -362,33 +378,47 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     }
   })
 
-  it('Users: clears stored token, redirects to /login, and displays error detail on HTTP 401', async () => {
-    api.get = (async () => {
+  it('Users: clears stored token, redirects to /login?reason=session_expired, and displays session-expired notice on HTTP 401', async () => {
+    resetSessionExpiredRedirectState()
+    const originalAdapter = api.defaults.adapter
+    api.defaults.adapter = (async (config) => {
       throw {
+        isAxiosError: true,
+        config,
         response: {
           status: 401,
           data: { detail: 'Could not validate credentials' },
         },
       }
-    }) as unknown as typeof api.get
+    }) as typeof api.defaults.adapter
 
-    const { unmount } = render(<Users />)
+    const { unmount } = render(
+      <AuthProvider>
+        <Users />
+      </AuthProvider>
+    )
     try {
       await act(async () => {
         await flushPromises()
       })
 
       assert.equal(globalWithStorage.localStorage?.getItem('token'), null)
-      assert.ok(pushedRoutes.includes('/login'))
+      assert.ok(
+        pushedRoutes.some((route) =>
+          route.startsWith('/login?reason=session_expired')
+        )
+      )
       const toasts = getToastsSnapshot()
       assert.ok(
         toasts.some(
           (t) =>
             t.variant === 'destructive' &&
-            t.description === 'Could not validate credentials'
+            t.description === SESSION_EXPIRED_MESSAGE
         )
       )
     } finally {
+      api.defaults.adapter = originalAdapter
+      resetSessionExpiredRedirectState()
       unmount()
     }
   })

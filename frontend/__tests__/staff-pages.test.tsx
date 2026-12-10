@@ -83,6 +83,10 @@ jest.mock('../hooks/useSocket', () => {
     ...actual,
     useSocket: (onReady?: (s: MockSocket) => void, enabled?: boolean) =>
       mockUseSocket(onReady, enabled),
+    useSocketStatus: () => ({
+      status: 'connected',
+      reconnectNow: jest.fn(),
+    }),
   }
 })
 

@@ -76,22 +76,11 @@ jobs:
           }
           ./node_modules/.bin/firebase --version
 
-      - name: Run TypeScript typecheck, ESLint, Prettier, and unit tests
+      - name: Run frontend checks and unit tests
         working-directory: frontend
         run: |
           set -euo pipefail
-          npm run typecheck
-          npm run lint
-          npm run format:check
-          npm run test:unit
-          node --test __tests__/orderState.test.mjs
-      - name: Run CSS lint, formatting check, TypeScript typecheck, and unit tests
-        working-directory: frontend
-        run: |
-          npm run lint:css || { echo "::error::npm run lint:css failed" >&2; exit 1; }
-          npm run format:check || { echo "::error::npm run format:check failed" >&2; exit 1; }
-          ./node_modules/.bin/tsc --noEmit || { echo "::error::tsc --noEmit failed" >&2; exit 1; }
-          npm run test:unit || { echo "::error::npm run test:unit failed" >&2; exit 1; }
+          npm run check
 
       - name: Build static export, audit bundle URLs, and generate SHA-256 manifest
         working-directory: frontend

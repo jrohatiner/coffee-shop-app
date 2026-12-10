@@ -1,10 +1,14 @@
 import React from 'react'
+import Button from './Button'
 
 export type FormErrorBannerProps = {
   id?: string
   message?: string | null
   className?: string
   children?: React.ReactNode
+  onRetry?: () => void
+  retryLabel?: string
+  isRetrying?: boolean
 }
 
 export const FormErrorBanner = ({
@@ -12,6 +16,9 @@ export const FormErrorBanner = ({
   message,
   className = '',
   children,
+  onRetry,
+  retryLabel = 'Retry',
+  isRetrying = false,
 }: FormErrorBannerProps) => {
   const content = children ?? message
   if (!content) return null
@@ -20,9 +27,23 @@ export const FormErrorBanner = ({
     <div
       id={id}
       role="alert"
-      className={`rounded border border-red-700 bg-red-50 px-3 py-2 text-sm font-medium text-red-900 ${className}`.trim()}
+      className={`rounded-lg border border-red-700 bg-red-50 px-4 py-3 text-sm font-medium text-red-900 ${
+        onRetry ? 'flex flex-wrap items-center justify-between gap-3' : ''
+      } ${className}`.trim()}
     >
-      {content}
+      <div className="min-w-0 flex-1 break-words">{content}</div>
+      {onRetry ? (
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={isRetrying}
+          aria-busy={isRetrying || undefined}
+          className="shrink-0 px-3 py-1.5 text-sm"
+          onClick={onRetry}
+        >
+          {isRetrying ? 'Retrying...' : retryLabel}
+        </Button>
+      ) : null}
     </div>
   )
 }
