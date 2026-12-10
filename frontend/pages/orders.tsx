@@ -38,6 +38,7 @@ import {
   useLocalEchoSuppression,
 } from '../hooks/useLocalEchoSuppression'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -585,7 +586,11 @@ export const OrderCreator = memo(function OrderCreator({
               </div>
             )}
             {!isProductsLoading && productsError && (
-              <FormErrorBanner message={productsError} />
+              <FormErrorBanner
+                message={productsError}
+                onRetry={onRetryProducts}
+                isRetrying={isProductsLoading}
+              />
             )}
             {!isProductsLoading && !productsError && products.length === 0 && (
               <div
@@ -626,6 +631,8 @@ export const OrderCreator = memo(function OrderCreator({
             <Button
               variant="primary"
               className="self-start"
+              isLoading={isSubmitting}
+              loadingText="Creating Order..."
               onClick={createOrder}
             >
               Create Order
@@ -1030,8 +1037,8 @@ export default function Orders() {
     []
   )
 
-  const requestSeqRef = useRef(0)
-  const productsSeqRef = useRef(0)
+  const ordersRequest = useLatestRequest()
+  const productsRequest = useLatestRequest()
   const socketInstanceRef = useRef<Socket | null>(null)
   const echoSuppression = useLocalEchoSuppression()
   const createEcho = echoSuppression.queue('new_order')
@@ -1167,7 +1174,7 @@ export default function Orders() {
 
   const fetchOrders = useCallback(
     (preserveError = false) => {
-      const seq = ++requestSeqRef.current
+      const { signal, isCurrent, settle } = ordersRequest.begin()
       setIsOrdersLoading(true)
       if (!preserveError) {
         setOrdersError(null)
@@ -1180,9 +1187,10 @@ export default function Orders() {
       if (dateFilter) params.date_filter = dateFilter
 
       return api
-        .get('/orders/', { params })
+        .get('/orders/', { params, signal })
         .then((r) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (!isCurrent()) return
           if (!Array.isArray(r?.data)) {
             ordersRef.current = []
             setOrders([])
@@ -1223,7 +1231,8 @@ export default function Orders() {
           }
         })
         .catch((err: unknown) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
           if (getApiErrorStatus(err) === 401) {
             setIsOrdersLoading(false)
             return
@@ -1247,7 +1256,7 @@ export default function Orders() {
           })
         })
     },
-    [currentCursor, pageSize, statusFilter, dateFilter]
+    [currentCursor, dateFilter, ordersRequest, pageSize, statusFilter]
   )
 
   const handleRetryOrders = useCallback(() => {
@@ -1257,7 +1266,7 @@ export default function Orders() {
   const loadProducts = useCallback(
     (options?: { append?: boolean; preserveError?: boolean }) => {
       const append = Boolean(options?.append)
-      const seq = ++productsSeqRef.current
+      const { signal, isCurrent, settle } = productsRequest.begin()
       if (append) {
         setIsLoadingMoreProducts(true)
       } else {
@@ -1275,9 +1284,10 @@ export default function Orders() {
         params.q = query
       }
       return api
-        .get('/inventory/', { params })
+        .get('/inventory/', { params, signal })
         .then((r) => {
-          if (seq !== productsSeqRef.current) return
+          settle()
+          if (!isCurrent()) return
           if (!Array.isArray(r?.data)) {
             if (!append) {
               productsRef.current = []
@@ -1318,7 +1328,8 @@ export default function Orders() {
           setIsLoadingMoreProducts(false)
         })
         .catch((err: unknown) => {
-          if (seq !== productsSeqRef.current) return
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
           if (getApiErrorStatus(err) === 401) {
             setIsProductsLoading(false)
             setIsLoadingMoreProducts(false)
@@ -1336,7 +1347,7 @@ export default function Orders() {
           setIsLoadingMoreProducts(false)
         })
     },
-    []
+    [productsRequest]
   )
 
   const handleRetryProducts = useCallback(() => {
@@ -1371,13 +1382,19 @@ export default function Orders() {
     if (username) {
       fetchOrders()
     }
-  }, [username, fetchOrders])
+    return () => {
+      ordersRequest.abort()
+    }
+  }, [username, fetchOrders, ordersRequest])
 
   useEffect(() => {
     if (username) {
       loadProducts({ append: false })
     }
-  }, [username, productSearchQuery, loadProducts])
+    return () => {
+      productsRequest.abort()
+    }
+  }, [username, productSearchQuery, loadProducts, productsRequest])
 
   useEffect(() => {
     const activeCancels = activeCancelHandoffIdsRef.current

@@ -1,5 +1,6 @@
 'use client'
 import { useCallback, useEffect, useId, useState } from 'react'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import api from '../lib/api'
 import { formatCurrency, OrderDetail, OrderSummary } from '../lib/orderState'
 import { getApiErrorDetail, getApiErrorStatus } from '../types/api'
@@ -24,6 +25,7 @@ export default function OrderDetailModal({
   onCancel,
 }: OrderDetailModalProps) {
   const titleId = useId()
+  const detailRequest = useLatestRequest()
   const [retryCount, setRetryCount] = useState(0)
   const [isMutating, setIsMutating] = useState(false)
   const [state, setState] = useState<{
@@ -40,11 +42,12 @@ export default function OrderDetailModal({
 
   useEffect(() => {
     if (!order?.id) {
+      detailRequest.abort()
       setState({ orderId: null, detail: null, error: null, isLoading: false })
       return
     }
 
-    let active = true
+    const { signal, isCurrent, settle } = detailRequest.begin()
     setState((prev) =>
       prev.orderId === order.id
         ? { ...prev, isLoading: true }
@@ -52,9 +55,10 @@ export default function OrderDetailModal({
     )
 
     api
-      .get(`/orders/${order.id}`)
+      .get(`/orders/${order.id}`, { signal })
       .then((res) => {
-        if (!active) return
+        settle()
+        if (!isCurrent()) return
         setState({
           orderId: order.id,
           detail: res.data,
@@ -63,7 +67,8 @@ export default function OrderDetailModal({
         })
       })
       .catch((err: unknown) => {
-        if (!active) return
+        settle()
+        if (isCanceledRequest(err) || !isCurrent()) return
         if (getApiErrorStatus(err) === 401) {
           setState((prev) => ({ ...prev, isLoading: false }))
           return
@@ -77,9 +82,9 @@ export default function OrderDetailModal({
       })
 
     return () => {
-      active = false
+      detailRequest.abort()
     }
-  }, [order?.id, retryCount])
+  }, [order?.id, retryCount, detailRequest])
 
   const handleRetry = useCallback(() => {
     setRetryCount((c) => c + 1)
