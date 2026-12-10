@@ -79,13 +79,10 @@ jest.mock('../hooks/useSocket', () => ({
     }, [onReady])
     return { current: mockSocket }
   },
-  detachSocketListener: (
-    socket: typeof mockSocket,
-    event: string,
-    cb: Listener
-  ) => {
-    socket.off(event, cb)
-  },
+  useSocketStatus: () => ({
+    status: 'connected',
+    reconnectNow: jest.fn(),
+  }),
 }))
 
 import Inventory, { ProductRow } from '../pages/inventory'

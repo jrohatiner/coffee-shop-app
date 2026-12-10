@@ -89,9 +89,9 @@ export const LiveSyncBanner = ({
       aria-live="polite"
       data-testid="live-sync-banner"
       data-socket-status={status}
-      className="w-full rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+      className="w-full rounded-lg border border-warning-border-subtle bg-warning-surface px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
     >
-      <div className="flex items-center gap-2 text-amber-950 min-w-0">
+      <div className="flex items-center gap-2 text-warning-ink min-w-0">
         <svg
           aria-hidden="true"
           viewBox="0 0 24 24"
@@ -100,13 +100,13 @@ export const LiveSyncBanner = ({
           strokeWidth={2}
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-5 w-5 shrink-0 text-amber-800"
+          className="h-5 w-5 shrink-0 text-warning-solid"
         >
           <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
           <line x1="12" y1="9" x2="12" y2="13" />
           <line x1="12" y1="17" x2="12.01" y2="17" />
         </svg>
-        <p className="text-sm leading-5 text-amber-950">
+        <p className="text-sm leading-5 text-warning-ink">
           {getStatusMessage(status)}
         </p>
       </div>
@@ -114,7 +114,7 @@ export const LiveSyncBanner = ({
         <button
           type="button"
           onClick={reconnectNow}
-          className="px-3 py-1.5 rounded-lg bg-amber-800 text-white text-xs font-medium hover:bg-amber-900 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-800"
+          className="px-3 py-1.5 rounded-lg bg-warning-solid text-ink-inverse text-xs font-medium hover:bg-warning-solid-hover transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-warning-solid"
         >
           Reconnect now
         </button>
@@ -122,7 +122,7 @@ export const LiveSyncBanner = ({
           type="button"
           onClick={handleRefresh}
           disabled={isRefreshing}
-          className="px-3 py-1.5 rounded-lg bg-surface-card border border-gray-300 text-ink-primary text-xs font-medium hover:bg-surface-page transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="px-3 py-1.5 rounded-lg bg-surface-card border border-subtle text-ink-primary text-xs font-medium hover:bg-surface-page transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isRefreshing ? 'Refreshing...' : 'Refresh data'}
         </button>

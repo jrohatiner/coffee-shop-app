@@ -2,6 +2,18 @@ from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy.engine import Row
+
+_ORDER_SUMMARY_FIELDS_3 = ("id", "status", "created_at")
+_ORDER_SUMMARY_FIELDS_4 = ("id", "status", "created_at", "total_price")
+
+
+def _normalize_total_price(value: object) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return round(float(value), 2)
+    return round(float(str(value)), 2)
 
 
 # ---------- Users ----------
@@ -107,14 +119,50 @@ class OrderSummaryOut(BaseModel):
     total_price: float = 0.0
     model_config = ConfigDict(from_attributes=True)
 
-    @field_validator("total_price", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def normalize_total_price(cls, value: object) -> float:
-        if value is None:
-            return 0.0
-        if isinstance(value, (int, float)):
-            return round(float(value), 2)
-        return round(float(str(value)), 2)
+    def coerce_row_and_total_price(cls, value: object) -> object:
+        if isinstance(value, Row):
+            fields = value._fields
+            if fields == _ORDER_SUMMARY_FIELDS_3:
+                return {
+                    "id": value[0],
+                    "status": value[1],
+                    "created_at": value[2],
+                    "total_price": 0.0,
+                }
+            if fields == _ORDER_SUMMARY_FIELDS_4:
+                return {
+                    "id": value[0],
+                    "status": value[1],
+                    "created_at": value[2],
+                    "total_price": _normalize_total_price(value[3]),
+                }
+            data = dict(value._mapping)
+            if "total_price" in data:
+                data["total_price"] = _normalize_total_price(data["total_price"])
+            return data
+        if isinstance(value, dict):
+            if "total_price" in value:
+                return {
+                    **value,
+                    "total_price": _normalize_total_price(value["total_price"]),
+                }
+            return value
+        if not isinstance(value, cls) and hasattr(value, "total_price"):
+            missing = object()
+            obj_id = getattr(value, "id", missing)
+            created_at = getattr(value, "created_at", missing)
+            if obj_id is not missing and created_at is not missing:
+                return {
+                    "id": obj_id,
+                    "status": getattr(value, "status", "pending"),
+                    "created_at": created_at,
+                    "total_price": _normalize_total_price(
+                        getattr(value, "total_price", 0.0)
+                    ),
+                }
+        return value
 
 
 class OrderOut(OrderBase):

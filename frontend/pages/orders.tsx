@@ -110,25 +110,25 @@ export const ProductOrderRow = memo(function ProductOrderRow({
             id={headingId}
             className={
               isOutOfStock
-                ? 'font-medium text-gray-600 break-words'
+                ? 'font-medium text-ink-subtle break-words'
                 : 'font-medium break-words'
             }
           >
             {product.name}
           </span>
           {isOutOfStock && (
-            <span className="inline-flex items-center rounded border border-gray-300 bg-surface-hover px-2 py-0.5 text-xs font-medium text-gray-700">
+            <span className="inline-flex items-center rounded border border-subtle bg-surface-hover px-2 py-0.5 text-xs font-medium text-ink-muted">
               Out of stock
             </span>
           )}
         </div>
-        <span className="text-sm text-gray-600 break-words tabular-nums">
+        <span className="text-sm text-ink-subtle break-words tabular-nums">
           {isOutOfStock
             ? `$${product.price.toFixed(2)}`
             : `$${product.price.toFixed(2)} · stock ${product.stock}`}
         </span>
         {!exceedsStock && atMaxStock && (
-          <span className="text-xs text-gray-600">
+          <span className="text-xs text-ink-subtle">
             Max {product.stock} available
           </span>
         )}
@@ -136,7 +136,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
           <div className="flex flex-wrap items-center gap-2 mt-0.5">
             <span
               id={stockErrorId}
-              className="text-xs font-medium text-red-800"
+              className="text-xs font-medium text-danger-ink-strong"
             >
               {stockError}
             </span>
@@ -144,7 +144,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
               <button
                 type="button"
                 onClick={() => onChangeQty(product.id, 0)}
-                className="text-xs font-medium text-blue-700 underline hover:text-blue-800"
+                className="text-xs font-medium text-accent-solid underline hover:text-accent-solid-hover"
               >
                 Remove
               </button>
@@ -159,7 +159,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
         wrapperClassName="flex items-center gap-2 shrink-0"
         labelClassName={
           isOutOfStock
-            ? 'inline text-sm font-normal text-gray-500'
+            ? 'inline text-sm font-normal text-ink-disabled'
             : 'inline text-sm font-normal'
         }
         aria-labelledby={`${headingId} ${qtyLabelId}`}
@@ -180,7 +180,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
         }}
         className={
           isOutOfStock
-            ? 'w-20 bg-surface-hover text-gray-500 cursor-not-allowed'
+            ? 'w-20 bg-surface-hover text-ink-disabled cursor-not-allowed'
             : 'w-20'
         }
       />
@@ -294,7 +294,7 @@ const CartSummary = memo(function CartSummary({
           </li>
         ))}
         {cartLines.length === 0 && (
-          <li className="text-gray-600 text-sm">No items added</li>
+          <li className="text-ink-subtle text-sm">No items added</li>
         )}
       </ul>
       <div className="flex items-center justify-between border-t pt-2 font-semibold">
@@ -579,19 +579,22 @@ export const OrderCreator = memo(function OrderCreator({
               <div
                 role="status"
                 aria-live="polite"
-                className="text-sm text-gray-700"
+                className="text-sm text-ink-muted"
               >
                 Loading products...
               </div>
             )}
             {!isProductsLoading && productsError && (
-              <FormErrorBanner message={productsError} />
+              <FormErrorBanner
+                message={productsError}
+                onRetry={onRetryProducts}
+              />
             )}
             {!isProductsLoading && !productsError && products.length === 0 && (
               <div
                 role="status"
                 aria-live="polite"
-                className="text-sm text-gray-700"
+                className="text-sm text-ink-muted"
               >
                 {productSearch.trim()
                   ? 'No matching products.'
@@ -626,6 +629,8 @@ export const OrderCreator = memo(function OrderCreator({
             <Button
               variant="primary"
               className="self-start"
+              isLoading={isSubmitting}
+              loadingText="Creating Order..."
               onClick={createOrder}
             >
               Create Order
@@ -785,7 +790,7 @@ export const OrdersTable = memo(function OrdersTable({
         ))}
         {orders.length === 0 && (
           <TableRow>
-            <TableCell colSpan={5} className="p-4 text-center text-gray-700">
+            <TableCell colSpan={5} className="p-4 text-center text-ink-muted">
               <div role="status" aria-live="polite">
                 No orders found.
               </div>
@@ -1797,7 +1802,7 @@ export default function Orders() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading orders...
           </div>

@@ -3,12 +3,54 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
+
+  /* Surface tokens */
   --color-surface-page: #f9fafb;
   --color-surface-card: #fff;
   --color-surface-hover: #f3f4f6;
+  --color-surface-backdrop: rgb(0 0 0 / 30%);
+
+  /* Ink tokens */
   --color-ink-primary: #111827;
   --color-ink-secondary: #1f2937;
+  --color-ink-muted: #374151;
+  --color-ink-subtle: #4b5563;
+  --color-ink-disabled: #6b7280;
+  --color-ink-inverse: #fff;
+
+  /* Border tokens */
   --color-border-control: #6b7280;
+  --color-border-subtle: #d1d5db;
+
+  /* Accent and focus tokens */
+  --color-accent-surface: #eff6ff;
+  --color-accent-solid: #1d4ed8;
+  --color-accent-solid-hover: #1e40af;
+  --color-accent-ink: #2563eb;
+  --color-focus-ring: #2563eb;
+  --color-focus-ring-strong: #1d4ed8;
+  --color-focus-ring-contrast: #1e3a8a;
+
+  /* Danger status tokens */
+  --color-danger-surface: #fef2f2;
+  --color-danger-surface-hover: #fee2e2;
+  --color-danger-border: #b91c1c;
+  --color-danger-ink: #7f1d1d;
+  --color-danger-ink-strong: #991b1b;
+  --color-danger-ink-accent: #dc2626;
+
+  /* Warning status tokens */
+  --color-warning-surface: #fffbeb;
+  --color-warning-border-subtle: #fcd34d;
+  --color-warning-border: #b45309;
+  --color-warning-solid: #92400e;
+  --color-warning-solid-hover: #78350f;
+  --color-warning-ink: #451a03;
+
+  /* Success status tokens */
+  --color-success-border: #047857;
+  --color-success-ink: #065f46;
 }
 
 body {
@@ -71,7 +113,7 @@ body {
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.025em;
-    color: #4b5563;
+    color: var(--color-ink-subtle);
   }
 
   @container table-reflow (min-width: 40rem) {

@@ -31,7 +31,7 @@ export const PaginationControls = ({
       <div
         role={announceStatus ? 'status' : undefined}
         aria-live={announceStatus ? 'polite' : undefined}
-        className="text-sm text-gray-700 min-w-0 break-words"
+        className="text-sm text-ink-muted min-w-0 break-words"
       >
         Page {page} · Showing {itemCount}{' '}
         {itemCount === 1 ? singularLabel : pluralLabel}

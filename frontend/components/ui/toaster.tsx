@@ -7,7 +7,7 @@ const AlertIcon = () => (
     aria-hidden="true"
     viewBox="0 0 20 20"
     fill="currentColor"
-    className="h-5 w-5 shrink-0 text-red-800 mt-0.5"
+    className="h-5 w-5 shrink-0 text-danger-ink-strong mt-0.5"
   >
     <path
       fillRule="evenodd"
@@ -22,7 +22,7 @@ const StatusIcon = () => (
     aria-hidden="true"
     viewBox="0 0 20 20"
     fill="currentColor"
-    className="h-5 w-5 shrink-0 text-emerald-800 mt-0.5"
+    className="h-5 w-5 shrink-0 text-success-ink mt-0.5"
   >
     <path
       fillRule="evenodd"
@@ -58,8 +58,8 @@ const ToastCard = ({ item, onDismiss, onPause, onResume }: ToastCardProps) => {
       onBlur={handleBlur}
       className={`pointer-events-auto flex items-start justify-between gap-3 rounded-md border border-control border-l-4 p-4 shadow-lg transition-opacity ${
         isDestructive
-          ? 'border-l-red-700 bg-red-50 text-red-900'
-          : 'border-l-emerald-700 bg-surface-card text-ink-primary'
+          ? 'border-l-danger-border bg-danger-surface text-danger-ink'
+          : 'border-l-success-border bg-surface-card text-ink-primary'
       }`}
     >
       <div className="flex items-start gap-2.5 min-w-0">
@@ -71,7 +71,7 @@ const ToastCard = ({ item, onDismiss, onPause, onResume }: ToastCardProps) => {
           {item.description && (
             <div
               className={`mt-1 text-sm leading-5 break-words ${
-                isDestructive ? 'text-red-900' : 'text-ink-secondary'
+                isDestructive ? 'text-danger-ink' : 'text-ink-secondary'
               }`}
             >
               {item.description}
@@ -86,7 +86,7 @@ const ToastCard = ({ item, onDismiss, onPause, onResume }: ToastCardProps) => {
         onClick={() => onDismiss(item.id)}
         className={`shrink-0 border-control px-2 py-1 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${
           isDestructive
-            ? 'bg-surface-card text-red-900 hover:bg-red-100 focus-visible:outline-red-800'
+            ? 'bg-surface-card text-danger-ink hover:bg-danger-surface-hover focus-visible:outline-danger-ink-strong'
             : 'bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline-ink-primary'
         }`}
       >

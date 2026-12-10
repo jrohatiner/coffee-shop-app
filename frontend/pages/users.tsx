@@ -56,6 +56,7 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
+  onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
   onUnauthorized?: (err: unknown) => void
@@ -76,11 +77,18 @@ export const CreateUserForm = memo(function CreateUserForm({
   const create = () => {
     return run(async () => {
       setCreateError(null)
-      toast({ title: 'User created', description: form.username })
-      setForm({ username: '', password: '', is_manager: false })
-      onCreated(res?.data)
-    } catch (e: unknown) {
-      if (getApiErrorStatus(e) === 401) {
+      const missingUsername = !form.username.trim()
+      const missingPassword = !form.password.trim()
+      if (missingUsername || missingPassword) {
+        setErrors({
+          username: missingUsername ? 'Username is required.' : undefined,
+          password: missingPassword ? 'Password is required.' : undefined,
+        })
+        toast({
+          title: 'Error',
+          description: 'Username and password are required',
+          variant: 'destructive',
+        })
         return
       }
 
@@ -92,8 +100,10 @@ export const CreateUserForm = memo(function CreateUserForm({
         setForm({ username: '', password: '', is_manager: false })
         onCreated(res?.data)
       } catch (e: unknown) {
-        if (getApiErrorStatus(e) === 401 && onUnauthorized) {
-          onUnauthorized(e)
+        if (getApiErrorStatus(e) === 401) {
+          if (onUnauthorized) {
+            onUnauthorized(e)
+          }
           return
         }
         const detail = getApiErrorDetail(e, '')
@@ -242,7 +252,7 @@ export const UsersPagination = memo(function UsersPagination({
 }) {
   return (
     <div className="flex items-center justify-between pt-2">
-      <div role="status" aria-live="polite" className="text-sm text-gray-700">
+      <div role="status" aria-live="polite" className="text-sm text-ink-muted">
         Page {page} · Showing {usersCount} {usersCount === 1 ? 'user' : 'users'}
       </div>
       <div className="flex items-center gap-2">
@@ -640,7 +650,7 @@ export default function Users() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading users...
           </div>
@@ -657,7 +667,7 @@ export default function Users() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             No users found.
           </div>
