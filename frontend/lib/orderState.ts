@@ -2,12 +2,14 @@ export type OrderSummary = {
   id: number
   status: string
   created_at: string
+  total_price?: number
 }
 
 export type OrderItemDetail = {
   id: number
   product_id?: number
   quantity: number
+  subtotal?: number
   product?: {
     id: number
     name: string
@@ -19,6 +21,12 @@ export type OrderItemDetail = {
 export type OrderDetail = OrderSummary & {
   user_id?: number
   items: OrderItemDetail[]
+}
+
+export function formatCurrency(amount: number | null | undefined): string {
+  const value =
+    typeof amount === 'number' && Number.isFinite(amount) ? amount : 0
+  return `$${value.toFixed(2)}`
 }
 
 export type ReconcileOptions = {
@@ -59,6 +67,22 @@ function insertDescending(
   return next
 }
 
+function extractFiniteTotalPrice(
+  record: Record<string, unknown>
+): number | undefined {
+  return typeof record.total_price === 'number' &&
+    Number.isFinite(record.total_price)
+    ? record.total_price
+    : undefined
+}
+
+const STATUS_RANK: Record<string, number> = {
+  pending: 0,
+  in_progress: 1,
+  completed: 2,
+  cancelled: 3,
+}
+
 export function toOrderSummary(raw: unknown): OrderSummary | null {
   if (!raw || typeof raw !== 'object') {
     return null
@@ -70,7 +94,7 @@ export function toOrderSummary(raw: unknown): OrderSummary | null {
   if (typeof record.created_at !== 'string' || !record.created_at) {
     return null
   }
-  return {
+  const summary: OrderSummary = {
     id: record.id,
     status:
       typeof record.status === 'string' && record.status
@@ -78,11 +102,16 @@ export function toOrderSummary(raw: unknown): OrderSummary | null {
         : 'pending',
     created_at: record.created_at,
   }
+  const totalPrice = extractFiniteTotalPrice(record)
+  if (totalPrice !== undefined) {
+    summary.total_price = totalPrice
+  }
+  return summary
 }
 
 /**
  * Reconciles an order summary from POST /orders or a `new_order` Socket.IO event
- * into the existing summary list without duplicates or regressing a cancelled status.
+ * into the existing summary list without duplicates or regressing a newer status.
  */
 export function reconcileCreatedOrder(
   orders: OrderSummary[],
@@ -112,25 +141,138 @@ export function reconcileCreatedOrder(
   }
 
   const existing = orders[existingIndex]
+  const existingRank = STATUS_RANK[existing.status] ?? -1
+  const incomingRank = STATUS_RANK[summary.status] ?? -1
   const nextStatus =
-    existing.status === 'cancelled' && summary.status !== 'cancelled'
-      ? 'cancelled'
-      : summary.status
+    existingRank > incomingRank ? existing.status : summary.status
+  const nextTotalPrice =
+    summary.total_price !== undefined
+      ? summary.total_price
+      : existing.total_price
 
   if (
     existing.status === nextStatus &&
-    existing.created_at === summary.created_at
+    existing.created_at === summary.created_at &&
+    existing.total_price === nextTotalPrice
   ) {
     return orders
   }
 
   const next = [...orders]
-  next[existingIndex] = {
+  const updatedRow: OrderSummary = {
     id: existing.id,
     status: nextStatus,
     created_at: summary.created_at || existing.created_at,
   }
+  if (nextTotalPrice !== undefined) {
+    updatedRow.total_price = nextTotalPrice
+  }
+  next[existingIndex] = updatedRow
   return next
+}
+
+/**
+ * Reconciles an order status update from PUT /orders/{id} or an `order_updated`
+ * Socket.IO event, updating matching rows in place, removing rows that no longer
+ * match an active statusFilter, or inserting newly matching rows on page 1.
+ */
+export function reconcileUpdatedOrder(
+  orders: OrderSummary[],
+  payload: unknown,
+  options?: ReconcileOptions
+): OrderSummary[] {
+  if (!payload || typeof payload !== 'object') {
+    return orders
+  }
+
+  const record = payload as Record<string, unknown>
+  const rawId =
+    typeof record.id === 'number'
+      ? record.id
+      : typeof record.order_id === 'number'
+        ? record.order_id
+        : null
+  const nextStatus =
+    typeof record.status === 'string' && record.status ? record.status : null
+
+  if (rawId === null || nextStatus === null) {
+    return orders
+  }
+
+  const incomingCreatedAt =
+    typeof record.created_at === 'string' && record.created_at
+      ? record.created_at
+      : null
+  const incomingTotalPrice = extractFiniteTotalPrice(record)
+
+  const existingIndex = orders.findIndex((o) => o.id === rawId)
+  if (existingIndex !== -1) {
+    if (options?.statusFilter && nextStatus !== options.statusFilter) {
+      return [
+        ...orders.slice(0, existingIndex),
+        ...orders.slice(existingIndex + 1),
+      ]
+    }
+    const existing = orders[existingIndex]
+    const resolvedCreatedAt = incomingCreatedAt ?? existing.created_at
+    const resolvedTotalPrice =
+      incomingTotalPrice !== undefined
+        ? incomingTotalPrice
+        : existing.total_price
+    if (
+      existing.status === nextStatus &&
+      existing.created_at === resolvedCreatedAt &&
+      existing.total_price === resolvedTotalPrice
+    ) {
+      return orders
+    }
+    const next = [...orders]
+    const updatedRow: OrderSummary = {
+      id: existing.id,
+      status: nextStatus,
+      created_at: resolvedCreatedAt,
+    }
+    if (resolvedTotalPrice !== undefined) {
+      updatedRow.total_price = resolvedTotalPrice
+    }
+    next[existingIndex] = updatedRow
+    return next
+  }
+
+  if (incomingCreatedAt) {
+    if ((options?.page ?? 1) > 1) {
+      return orders
+    }
+    if (options?.statusFilter && nextStatus !== options.statusFilter) {
+      return orders
+    }
+    if (
+      options?.dateFilter &&
+      incomingCreatedAt.slice(0, 10) !== options.dateFilter
+    ) {
+      return orders
+    }
+    const candidate: OrderSummary = {
+      id: rawId,
+      status: nextStatus,
+      created_at: incomingCreatedAt,
+    }
+    if (incomingTotalPrice !== undefined) {
+      candidate.total_price = incomingTotalPrice
+    }
+    const pageFull =
+      Boolean(options?.hasMore) ||
+      Boolean(options?.pageSize && orders.length >= options.pageSize)
+    if (pageFull && orders.length > 0) {
+      const oldestOnPage = orders[orders.length - 1]
+      if (compareOrderSummariesDesc(candidate, oldestOnPage) > 0) {
+        return orders
+      }
+    }
+    return insertDescending(orders, candidate, options?.pageSize)
+  }
+
+  return orders
 }
 
 /**
@@ -166,6 +308,7 @@ export function reconcileCancelledOrder(
     typeof record.created_at === 'string' && record.created_at
       ? record.created_at
       : null
+  const incomingTotalPrice = extractFiniteTotalPrice(record)
 
   const existingIndex = orders.findIndex((o) => o.id === rawId)
   if (existingIndex !== -1) {
@@ -177,18 +320,27 @@ export function reconcileCancelledOrder(
     }
     const existing = orders[existingIndex]
     const resolvedCreatedAt = incomingCreatedAt ?? existing.created_at
+    const resolvedTotalPrice =
+      incomingTotalPrice !== undefined
+        ? incomingTotalPrice
+        : existing.total_price
     if (
       existing.status === nextStatus &&
-      existing.created_at === resolvedCreatedAt
+      existing.created_at === resolvedCreatedAt &&
+      existing.total_price === resolvedTotalPrice
     ) {
       return orders
     }
     const next = [...orders]
-    next[existingIndex] = {
+    const updatedRow: OrderSummary = {
       id: existing.id,
       status: nextStatus,
       created_at: resolvedCreatedAt,
     }
+    if (resolvedTotalPrice !== undefined) {
+      updatedRow.total_price = resolvedTotalPrice
+    }
+    next[existingIndex] = updatedRow
     return next
   }
 
@@ -209,6 +361,9 @@ export function reconcileCancelledOrder(
       id: rawId,
       status: nextStatus,
       created_at: incomingCreatedAt,
+    }
+    if (incomingTotalPrice !== undefined) {
+      candidate.total_price = incomingTotalPrice
     }
     const pageFull =
       Boolean(options?.hasMore) ||

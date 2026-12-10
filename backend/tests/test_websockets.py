@@ -299,6 +299,7 @@ def test_engineio_polling_to_websocket_upgrade_and_live_broadcasts(live_server):
                     "id": order_id,
                     "status": "cancelled",
                     "created_at": cancel_res.json()["created_at"],
+                    "total_price": 10.5,
                     "order_id": order_id,
                 }
 

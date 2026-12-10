@@ -233,7 +233,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })
     ).toBeVisible()
-    await expect(page.getByLabel('Order Status')).toBeVisible()
+    await expect(page.getByLabel('Status Filter')).toBeVisible()
     await assertEveryControlHasUniqueIdAndAccessibleName(page)
     await page.getByRole('button', { name: 'Create Order' }).click()
     await expect(page.locator('#orders-form-error')).toBeVisible()
