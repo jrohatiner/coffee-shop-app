@@ -48,7 +48,12 @@ steps:
       - |
         set -euo pipefail
         npm ci --no-audit --no-fund
-        npm run check
+        npm run typecheck
+        npm run lint
+        npm run lint:css
+        npm run format:check
+        npm run test:unit
+        node --test __tests__/orderState.test.mjs
         npm run build
         expected_pages=(
           "index.html"
@@ -95,6 +100,7 @@ steps:
           sha256sum -c manifest.sha256
         )
         exec ./node_modules/.bin/firebase deploy --only hosting --project "$PROJECT_ID"
+timeout: '1200s'
 artifacts:
   objects:
     location: 'gs://${_ARTIFACT_BUCKET}/frontend/$BUILD_ID/'

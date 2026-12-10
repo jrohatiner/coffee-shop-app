@@ -22,7 +22,7 @@ from sqlalchemy import event  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import auth, models, schemas  # noqa: E402
-from app.database import get_db  # noqa: E402
+from app import websockets as websockets_module  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import inventory as inventory_router  # noqa: E402
 from app.routers import orders as orders_router  # noqa: E402

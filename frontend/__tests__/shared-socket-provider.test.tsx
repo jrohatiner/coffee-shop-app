@@ -352,6 +352,7 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
       path: '/ws/socket.io',
       transports: ['websocket', 'polling'],
       tryAllTransports: true,
+      auth: { token: initialToken },
     })
     const firstSocket = createdSockets[0]
     assert.equal(firstSocket.disconnectCount, 0)
@@ -580,7 +581,8 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
         router={currentRouter as unknown as Router}
       />
     )
-    assert.equal(ioCalls.length, 0)
+    try {
+      assert.equal(ioCalls.length, 0)
 
     await act(async () => {
       renderer.update(
@@ -597,119 +599,120 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     assert.equal(firstSocket.connected, true)
     assert.equal(getActiveSocketId(), 'sid-shared-1')
 
-    // 3. Clicking Logout in Navbar disconnects immediately and opens 0 sockets on /login
-    const logoutBtn = renderer.root
-      .findAllByType('button')
-      .find((b) => getText(b).trim() === 'Logout')
-    assert.ok(logoutBtn, 'Expected Logout button in Navbar')
+      // 3. Clicking Logout in Navbar disconnects immediately and opens 0 sockets on /login
+      const logoutBtn = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b).trim() === 'Logout')
+      assert.ok(logoutBtn, 'Expected Logout button in Navbar')
 
-    await act(async () => {
-      logoutBtn.props.onClick()
-      await flushPromises()
-    })
-
-    assert.equal(firstSocket.disconnectCount, 1)
-    assert.equal(firstSocket.connected, false)
-    assert.equal(firstSocket.listenerCount('new_order'), 0)
-    assert.equal(getActiveSocketId(), null)
-    assert.ok(pushedRoutes.includes('/login'))
-
-    await act(async () => {
-      renderer.update(
-        <App
-          Component={Login}
-          pageProps={{}}
-          router={currentRouter as unknown as Router}
-        />
-      )
-      await flushPromises()
-    })
-    assert.equal(
-      ioCalls.length,
-      1,
-      'Expected 0 new socket connections on /login'
-    )
-
-    // 4. Signing back in on /login keeps /login socket-free until navigating to /orders, then opens a fresh session
-    const loginForm = renderer.root.findByType('form')
-    await act(async () => {
-      await loginForm.props.onSubmit({ preventDefault: () => {} })
-      await flushPromises()
-    })
-    assert.equal(currentRouter.pathname, '/orders')
-
-    await act(async () => {
-      renderer.update(
-        <App
-          Component={Orders}
-          pageProps={{}}
-          router={currentRouter as unknown as Router}
-        />
-      )
-      await flushPromises()
-    })
-    assert.equal(ioCalls.length, 2)
-    const secondSocket = createdSockets[1]
-    assert.equal(secondSocket.connected, true)
-    assert.equal(getActiveSocketId(), 'sid-shared-2')
-
-    // 5. Cross-tab storage sign-out disconnects immediately
-    storage.removeItem('token')
-    await act(async () => {
-      storageListeners.forEach((fn) => fn({ key: 'token', newValue: null }))
-      await flushPromises()
-    })
-    assert.equal(secondSocket.disconnectCount, 1)
-    assert.equal(secondSocket.connected, false)
-    assert.equal(getActiveSocketId(), null)
-
-    // 6. Holding a short-lived token disconnects immediately when token expires
-    const shortExpSeconds = Math.ceil(Date.now() / 1000) + 1
-    const header = Buffer.from(
-      JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-    ).toString('base64url')
-    const payload = Buffer.from(
-      JSON.stringify({
-        sub: 'expiring@coffee.test',
-        user_id: 3,
-        is_manager: false,
-        exp: shortExpSeconds,
+      await act(async () => {
+        logoutBtn.props.onClick()
+        await flushPromises()
       })
-    ).toString('base64url')
-    const expiringToken = `${header}.${payload}.sig`
 
-    currentRouter = {
-      ...currentRouter,
-      pathname: '/orders',
-      asPath: '/orders',
-    }
-    await act(async () => {
-      setAuthToken(expiringToken)
-      renderer.update(
-        <App
-          Component={Orders}
-          pageProps={{}}
-          router={currentRouter as unknown as Router}
-        />
+      assert.equal(firstSocket.disconnectCount, 1)
+      assert.equal(firstSocket.connected, false)
+      assert.equal(firstSocket.listenerCount('new_order'), 0)
+      assert.equal(getActiveSocketId(), null)
+      assert.ok(pushedRoutes.includes('/login'))
+
+      await act(async () => {
+        renderer.update(
+          <App
+            Component={Login}
+            pageProps={{}}
+            router={currentRouter as unknown as Router}
+          />
+        )
+        await flushPromises()
+      })
+      assert.equal(
+        ioCalls.length,
+        1,
+        'Expected 0 new socket connections on /login'
       )
-      await flushPromises()
-    })
-    assert.equal(ioCalls.length, 3)
-    const thirdSocket = createdSockets[2]
-    assert.equal(thirdSocket.connected, true)
 
-    const waitMs = Math.max(20, shortExpSeconds * 1000 - Date.now() + 40)
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, waitMs))
-      await flushPromises()
-    })
-    assert.equal(thirdSocket.disconnectCount, 1)
-    assert.equal(thirdSocket.connected, false)
-    assert.equal(getActiveSocketId(), null)
+      // 4. Signing back in on /login keeps /login socket-free until navigating to /orders, then opens a fresh session
+      const loginForm = renderer.root.findByType('form')
+      await act(async () => {
+        await loginForm.props.onSubmit({ preventDefault: () => {} })
+        await flushPromises()
+      })
+      assert.equal(currentRouter.pathname, '/orders')
 
-    await act(async () => {
-      renderer.unmount()
-    })
+      await act(async () => {
+        renderer.update(
+          <App
+            Component={Orders}
+            pageProps={{}}
+            router={currentRouter as unknown as Router}
+          />
+        )
+        await flushPromises()
+      })
+      assert.equal(ioCalls.length, 2)
+      const secondSocket = createdSockets[1]
+      assert.equal(secondSocket.connected, true)
+      assert.equal(getActiveSocketId(), 'sid-shared-2')
+
+      // 5. Cross-tab storage sign-out disconnects immediately
+      storage.removeItem('token')
+      await act(async () => {
+        storageListeners.forEach((fn) => fn({ key: 'token', newValue: null }))
+        await flushPromises()
+      })
+      assert.equal(secondSocket.disconnectCount, 1)
+      assert.equal(secondSocket.connected, false)
+      assert.equal(getActiveSocketId(), null)
+
+      // 6. Holding a short-lived token disconnects immediately when token expires
+      const shortExpSeconds = Math.ceil(Date.now() / 1000) + 1
+      const header = Buffer.from(
+        JSON.stringify({ alg: 'HS256', typ: 'JWT' })
+      ).toString('base64url')
+      const payload = Buffer.from(
+        JSON.stringify({
+          sub: 'expiring@coffee.test',
+          user_id: 3,
+          is_manager: false,
+          exp: shortExpSeconds,
+        })
+      ).toString('base64url')
+      const expiringToken = `${header}.${payload}.sig`
+
+      currentRouter = {
+        ...currentRouter,
+        pathname: '/orders',
+        asPath: '/orders',
+      }
+      await act(async () => {
+        setAuthToken(expiringToken)
+        renderer.update(
+          <App
+            Component={Orders}
+            pageProps={{}}
+            router={currentRouter as unknown as Router}
+          />
+        )
+        await flushPromises()
+      })
+      assert.equal(ioCalls.length, 3)
+      const thirdSocket = createdSockets[2]
+      assert.equal(thirdSocket.connected, true)
+
+      const waitMs = Math.max(20, shortExpSeconds * 1000 - Date.now() + 40)
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, waitMs))
+        await flushPromises()
+      })
+      assert.equal(thirdSocket.disconnectCount, 1)
+      assert.equal(thirdSocket.connected, false)
+      assert.equal(getActiveSocketId(), null)
+    } finally {
+      await act(async () => {
+        renderer.unmount()
+      })
+    }
   })
 
   it('does not leak a socket when unmounted immediately before async Socket.IO import resolves', async () => {
