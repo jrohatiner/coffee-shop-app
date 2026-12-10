@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { getActiveSocketId } from '../hooks/useSocket'
+import { getActiveSocketId } from './socketId'
 
 export const SOCKET_ID_HEADER = 'X-Socket-Id'
 
