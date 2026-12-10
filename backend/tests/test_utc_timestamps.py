@@ -76,7 +76,6 @@ Session = sessionmaker(bind=engine)
 db = Session()
 user = None
 order = None
-report = None
 try:
     user = models.User(
         username="barista_utc_dep_check", hashed_password="h", is_manager=False
@@ -85,20 +84,15 @@ try:
     db.flush()
 
     order = models.Order(user_id=user.id, status="pending")
-    report = models.SalesReport(report_type="daily", total_sales=125.50)
-    db.add_all([order, report])
+    db.add(order)
     db.commit()
     db.refresh(order)
-    db.refresh(report)
 
     assert order.created_at.tzinfo == timezone.utc
-    assert report.created_at.tzinfo == timezone.utc
 finally:
     db.rollback()
     if order is not None and order.id is not None:
         db.query(models.Order).filter_by(id=order.id).delete()
-    if report is not None and report.id is not None:
-        db.query(models.SalesReport).filter_by(id=report.id).delete()
     if user is not None and user.id is not None:
         db.query(models.User).filter_by(id=user.id).delete()
     db.commit()
@@ -167,38 +161,36 @@ def test_jwt_access_token_epoch_conversion_without_offset_drift():
 
 @pytest.fixture()
 def utc_db_session():
-    with isolated_db_env("sqlite:///:memory:", poolclass=StaticPool) as (_, Session):
-        db = Session()
-        try:
-            yield db
-        finally:
-            db.rollback()
-            db.query(models.OrderItem).delete()
-            db.query(models.Order).delete()
-            db.query(models.SalesReport).delete()
-            db.commit()
-            db.close()
+    engine = build_test_engine("sqlite:///:memory:", poolclass=StaticPool)
+    reset_test_database(engine)
+    Session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    db = Session()
+    try:
+        yield db
+    finally:
+        db.rollback()
+        db.query(models.OrderItem).delete()
+        db.query(models.Order).delete()
+        db.commit()
+        db.close()
+        engine.dispose()
 
 
-def test_order_and_sales_report_persist_timezone_aware_utc_accurately(utc_db_session):
+def test_order_persists_timezone_aware_utc_accurately(utc_db_session):
     """Ensure SQLAlchemy defaults and UTC timestamps round-trip without drift."""
     db = utc_db_session
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         before_utc = datetime.now(UTC)
         order = models.Order(user_id=None, status="pending")
-        report = models.SalesReport(report_type="weekly", total_sales=540.25)
-        db.add_all([order, report])
+        db.add(order)
         db.flush()
         after_utc = datetime.now(UTC)
 
         assert order.created_at.tzinfo == UTC
-        assert report.created_at.tzinfo == UTC
         assert before_utc <= order.created_at <= after_utc
-        assert before_utc <= report.created_at <= after_utc
 
         flushed_order_ts = order.created_at
-        flushed_report_ts = report.created_at
 
         # Explicit non-UTC offset timestamp must normalize to UTC on persistence
         pst_tz = timezone(timedelta(hours=-8))
@@ -212,18 +204,14 @@ def test_order_and_sales_report_persist_timezone_aware_utc_accurately(utc_db_ses
         db.commit()
 
         order_id = order.id
-        report_id = report.id
         offset_order_id = offset_order.id
 
     db.expire_all()
     reloaded_order = db.query(models.Order).filter_by(id=order_id).one()
-    reloaded_report = db.query(models.SalesReport).filter_by(id=report_id).one()
     reloaded_offset_order = db.query(models.Order).filter_by(id=offset_order_id).one()
 
     assert reloaded_order.created_at.tzinfo == UTC
-    assert reloaded_report.created_at.tzinfo == UTC
     assert reloaded_order.created_at == flushed_order_ts
-    assert reloaded_report.created_at == flushed_report_ts
 
     expected_utc = datetime(2026, 11, 20, 17, 15, 30, 123456, tzinfo=UTC)
     assert reloaded_offset_order.created_at.tzinfo == UTC
@@ -233,15 +221,8 @@ def test_order_and_sales_report_persist_timezone_aware_utc_accurately(utc_db_ses
 def test_database_schema_column_types_remain_unchanged():
     """Ensure SQL column DDL types remain DATETIME / TIMESTAMP WITHOUT TIME ZONE."""
     orders_table = Base.metadata.tables["orders"]
-    reports_table = Base.metadata.tables["sales_reports"]
     pg_orders_ddl = str(CreateTable(orders_table).compile(dialect=postgresql.dialect()))
-    pg_reports_ddl = str(
-        CreateTable(reports_table).compile(dialect=postgresql.dialect())
-    )
     sq_orders_ddl = str(CreateTable(orders_table).compile(dialect=sqlite.dialect()))
-    sq_reports_ddl = str(CreateTable(reports_table).compile(dialect=sqlite.dialect()))
 
     assert "created_at TIMESTAMP WITHOUT TIME ZONE" in pg_orders_ddl
-    assert "created_at TIMESTAMP WITHOUT TIME ZONE" in pg_reports_ddl
     assert "created_at DATETIME" in sq_orders_ddl
-    assert "created_at DATETIME" in sq_reports_ddl

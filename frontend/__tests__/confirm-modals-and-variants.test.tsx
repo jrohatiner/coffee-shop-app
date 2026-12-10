@@ -58,8 +58,10 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
-  const originalLocalStorage = (globalThis as Record<string, unknown>)
-    .localStorage
+  const globalWithStorage = globalThis as unknown as {
+    localStorage?: ReturnType<typeof createMemoryStorage>
+  }
+  const originalLocalStorage = globalWithStorage.localStorage
 
   let pushedRoutes: string[] = []
   const fakeRouter = {
@@ -84,7 +86,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
       'token',
       createTestJwt({ sub: 'alice', is_manager: true, user_id: 1 })
     )
-    ;(globalThis as Record<string, unknown>).localStorage = storage
+    globalWithStorage.localStorage = storage
 
     routerModule.useRouter = () => fakeRouter
     socketIoModule.io = () => fakeSocket
@@ -98,7 +100,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete
-    ;(globalThis as Record<string, unknown>).localStorage = originalLocalStorage
+    globalWithStorage.localStorage = originalLocalStorage
   })
 
   it('Orders: Cancel uses destructive variant, opens modal with safe button focused first, sends no request before confirm, and disables confirm while pending', async () => {
@@ -329,7 +331,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   })
 
   it('Users: disables Delete for the sole remaining manager even if their ID differs from the JWT subject', async () => {
-    ;((globalThis as Record<string, unknown>).localStorage as Storage).setItem(
+    globalWithStorage.localStorage?.setItem(
       'token',
       createTestJwt({ sub: 'other-admin', is_manager: true, user_id: 99 })
     )
@@ -376,12 +378,7 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
         await flushPromises()
       })
 
-      assert.equal(
-        (
-          (globalThis as Record<string, unknown>).localStorage as Storage
-        ).getItem('token'),
-        null
-      )
+      assert.equal(globalWithStorage.localStorage?.getItem('token'), null)
       assert.ok(pushedRoutes.includes('/login'))
       const toasts = getToastsSnapshot()
       assert.ok(

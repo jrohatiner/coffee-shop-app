@@ -692,7 +692,7 @@ def test_post_commit_select_detector_catches_same_and_new_checkout_selects(
                 ),
                 lambda: client.put(
                     f"/orders/{oid}",
-                    params={"status": "completed"},
+                    params={"status": "in_progress"},
                     headers=headers,
                 ),
             ):

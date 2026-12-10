@@ -102,6 +102,14 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     engine, _, _ = db_env
     inspector = inspect(engine)
 
+    assert set(Base.metadata.tables) == {"users", "products", "orders", "order_items"}
+    assert set(inspector.get_table_names()) == {
+        "users",
+        "products",
+        "orders",
+        "order_items",
+    }
+
     order_indexes = inspector.get_indexes("orders")
     order_index_cols = {tuple(idx["column_names"]) for idx in order_indexes}
     order_index_by_name = {
@@ -129,11 +137,6 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     }
     assert ("order_id",) in order_item_index_cols
     assert ("product_id",) in order_item_index_cols
-
-    report_index_cols = {
-        tuple(idx["column_names"]) for idx in inspector.get_indexes("sales_reports")
-    }
-    assert ("report_type", "created_at") in report_index_cols
 
 
 def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_factory):
@@ -191,18 +194,6 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
         )
         conn.execute(
             text(
-                """
-                CREATE TABLE sales_reports (
-                    id INTEGER NOT NULL PRIMARY KEY,
-                    report_type VARCHAR,
-                    total_sales FLOAT,
-                    created_at DATETIME
-                )
-                """
-            )
-        )
-        conn.execute(
-            text(
                 "INSERT INTO users (id, username, hashed_password, is_manager) "
                 "VALUES (1, 'legacy_mgr', 'hash', 1)"
             )
@@ -225,7 +216,7 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
     assert ("user_id", "status", "created_at", "id") not in before_orders
 
     # Startup ensure_indexes creates all missing indexes on 1 connection checkout
-    # and is idempotent on repeat runs (1 checkout, 21 reflection queries, 0 DDL)
+    # and is idempotent on repeat runs (1 checkout, 18 reflection queries, 0 DDL)
     backfill_checkouts = []
     backfill_statements = []
 
@@ -245,14 +236,14 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
             for stmt in backfill_statements
             if stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
         ]
-        assert len(created_ddl) == 15
+        assert len(created_ddl) == 13
 
         backfill_checkouts.clear()
         backfill_statements.clear()
 
         ensure_indexes(bind_engine=legacy_engine)
         assert len(backfill_checkouts) == 1
-        assert len(backfill_statements) == 21
+        assert len(backfill_statements) == 18
         assert not any(
             stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             for stmt in backfill_statements
@@ -272,11 +263,6 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
     assert {tuple(i["column_names"]) for i in inspector.get_indexes("order_items")} >= {
         ("order_id",),
         ("product_id",),
-    }
-    assert {
-        tuple(i["column_names"]) for i in inspector.get_indexes("sales_reports")
-    } >= {
-        ("report_type", "created_at"),
     }
 
     # Existing records remain intact
@@ -306,10 +292,10 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
     def _record_statement(_conn, _cursor, statement, _params, _context, _executemany):
         statements.append(statement)
 
-    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 21 queries
+    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 18 queries
     ensure_indexes(bind_engine=warm_engine)
     assert len(checkouts) == 1
-    assert len(statements) == 21
+    assert len(statements) == 18
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
@@ -320,7 +306,7 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ensure_indexes(bind_engine=conn)
 
     assert len(checkouts) == 1
-    assert len(statements) == 26
+    assert len(statements) == 22
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     warm_engine.dispose()
@@ -445,13 +431,29 @@ def test_orders_date_filter_utc_boundaries_and_combined_status(db_env):
 
     # Verify OrderSummaryOut list response and OrderOut detail schema preservation
     sample = resp_date.json()[0]
-    assert set(sample.keys()) == {"id", "status", "created_at"}
+    assert set(sample.keys()) == {"id", "status", "created_at", "total_price"}
+    assert sample["total_price"] == 9.0
     detail_resp = client.get(f"/orders/{sample['id']}", headers=headers)
     assert detail_resp.status_code == 200
     detail = detail_resp.json()
-    assert set(detail.keys()) == {"id", "user_id", "status", "created_at", "items"}
+    assert set(detail.keys()) == {
+        "id",
+        "user_id",
+        "status",
+        "created_at",
+        "items",
+        "total_price",
+    }
+    assert detail["total_price"] == 9.0
     assert len(detail["items"]) == 1
-    assert set(detail["items"][0].keys()) == {"id", "product_id", "quantity", "product"}
+    assert set(detail["items"][0].keys()) == {
+        "id",
+        "product_id",
+        "quantity",
+        "product",
+        "subtotal",
+    }
+    assert detail["items"][0]["subtotal"] == 9.0
     assert set(detail["items"][0]["product"].keys()) == {"id", "name", "price", "stock"}
 
     # 2. Combined status + date_filter
@@ -521,16 +523,6 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(sqlite_db_env):
                 .filter(models.OrderItem.product_id == 1)
                 .limit(1)
             ),
-            "reports_by_type": (
-                db.query(models.SalesReport)
-                .filter(models.SalesReport.report_type == "daily")
-                .order_by(
-                    models.SalesReport.created_at.desc(),
-                    models.SalesReport.id.desc(),
-                )
-                .offset(0)
-                .limit(21)
-            ),
             "users_fk_orders_by_user_id": (
                 db.query(models.Order.id).filter(models.Order.user_id == 1)
             ),
@@ -599,7 +591,6 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(sqlite_db_env):
             "orders_by_status_and_date_range": "ix_orders_status_created_at",
             "order_items_by_order_id": "ix_order_items_order_id",
             "inventory_order_items_by_product_id": "ix_order_items_product_id",
-            "reports_by_type": "ix_sales_reports_report_type_created_at",
             "users_fk_orders_by_user_id": "ix_orders_user_id",
             "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
             "staff_orders_by_date_range": "ix_orders_user_id_created_at_id",
@@ -888,11 +879,8 @@ def test_all_routers_preserve_contracts_and_foreign_keys(db_env):
     assert del_user_resp.status_code == 403
 
 
-def test_reports_pagination_ordering_has_more_and_exact_multiples(
-    db_env, sqlite_db_env
-):
+def test_reports_pagination_ordering_has_more_and_exact_multiples(db_env):
     _, SessionLocal, client = db_env
-    sqlite_engine, _ = sqlite_db_env
     db = SessionLocal()
     try:
         mgr = models.User(
@@ -968,30 +956,6 @@ def test_reports_pagination_ordering_has_more_and_exact_multiples(
             reverse=True,
         )
         assert len(expected_daily_dates) == 45
-        # Verify EXPLAIN QUERY PLAN for paginated non-zero offset report queries
-        # across report types using isolated SQLite fixture
-        with sqlite_engine.connect() as conn:
-            for rtype in ("daily", "weekly", "monthly"):
-                q = (
-                    db.query(models.SalesReport)
-                    .filter(models.SalesReport.report_type == rtype)
-                    .order_by(
-                        models.SalesReport.created_at.desc(),
-                        models.SalesReport.id.desc(),
-                    )
-                    .offset(20)
-                    .limit(21)
-                )
-                compiled = q.statement.compile(
-                    dialect=sqlite.dialect(),
-                    compile_kwargs={"literal_binds": True},
-                )
-                plan_rows = conn.execute(
-                    text(f"EXPLAIN QUERY PLAN {compiled}")
-                ).fetchall()
-                details = " | ".join(str(row[-1]) for row in plan_rows)
-                assert "ix_sales_reports_report_type_created_at" in details
-                assert "TEMP B-TREE" not in details
     finally:
         db.close()
 
