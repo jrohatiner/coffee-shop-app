@@ -10,7 +10,6 @@ if str(BACKEND_DIR) not in sys.path:
 from tests.harness import (  # noqa: E402
     CONFIGURED_DATABASE_URL_ENV,
     build_test_engine,
-    get_configured_database_url,
     override_app_db,
     reset_test_database,
 )
@@ -42,17 +41,6 @@ from app import models  # noqa: E402
 from app.auth import get_password_hash  # noqa: E402
 from app.database import Base  # noqa: E402
 from app.main import app  # noqa: E402
-
-__all__ = [
-    "CONFIGURED_DATABASE_URL_ENV",
-    "TEST_DATABASE_URL",
-    "TestingSessionLocal",
-    "build_test_engine",
-    "get_configured_database_url",
-    "reset_test_database",
-    "test_engine",
-]
-
 
 _FALLBACK_CONFTEST_URL = (
     f"sqlite:///{_CONFTEST_DB_PATH}" if _CONFTEST_DB_PATH else "sqlite:///:memory:"

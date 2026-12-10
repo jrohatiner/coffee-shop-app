@@ -63,7 +63,7 @@ function getApiPath(url: URL): string | null {
       (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
     )
   ) {
-    return pathname.replace(/\/+$/, '') || '/'
+    return pathname
   }
   return null
 }

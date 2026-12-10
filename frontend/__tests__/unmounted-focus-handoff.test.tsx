@@ -54,6 +54,7 @@ interface MockGetConfig {
     status?: string
     limit?: number
     offset?: number
+    cursor?: string
   }
 }
 
@@ -441,8 +442,8 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
 
     api.get = (async (url: string, config?: MockGetConfig) => {
       if (url === '/orders/') {
-        const offset = config?.params?.offset ?? 0
-        if (offset === 0) {
+        const cursor = config?.params?.cursor
+        if (!cursor) {
           return {
             data: [
               {
@@ -451,14 +452,20 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
                 created_at: '2026-11-18T10:00:00Z',
               },
             ],
-            headers: { 'x-has-more': String(page1HasMore) },
+            headers: {
+              'x-has-more': String(page1HasMore),
+              ...(page1HasMore ? { 'x-next-cursor': 'cursor-page-2' } : {}),
+            },
           }
         }
         return {
           data: [
             { id: 100, status: 'pending', created_at: '2026-11-18T09:00:00Z' },
           ],
-          headers: { 'x-has-more': String(page2HasMore) },
+          headers: {
+            'x-has-more': String(page2HasMore),
+            ...(page2HasMore ? { 'x-next-cursor': 'cursor-page-3' } : {}),
+          },
         }
       }
       if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
@@ -613,9 +620,9 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         fireClick(confirmBobDelete)
         await flushPromises()
       })
-      // Delete has not resolved yet: dialog stays open with confirm disabled
       // Delete has not resolved yet: dialog stays open with confirm disabled and focus hasn't prematurely jumped
       assert.equal(confirmBobDelete.disabled, true)
+      assert.equal(document.activeElement, confirmBobDelete)
 
       await act(async () => {
         deleteGate!.resolve()
