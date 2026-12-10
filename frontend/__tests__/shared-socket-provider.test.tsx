@@ -275,15 +275,13 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
   })
 
   it('keeps 1 WebSocket-first session across /orders <-> /inventory transitions, disconnects on /dashboard, reconnects on return, and fires each toast once', async () => {
-    storage.setItem(
-      'token',
-      createTestJwt({
-        sub: 'manager@coffee.test',
-        expOffsetSeconds: 3600,
-        is_manager: true,
-        user_id: 1,
-      })
-    )
+    const initialToken = createTestJwt({
+      sub: 'manager@coffee.test',
+      expOffsetSeconds: 3600,
+      is_manager: true,
+      user_id: 1,
+    })
+    storage.setItem('token', initialToken)
 
     const routeSteps: Array<{
       path: string
@@ -584,20 +582,20 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     try {
       assert.equal(ioCalls.length, 0)
 
-    await act(async () => {
-      renderer.update(
-        <App
-          Component={Orders}
-          pageProps={{}}
-          router={currentRouter as unknown as Router}
-        />
-      )
-      await flushPromises()
-    })
-    assert.equal(ioCalls.length, 1)
-    const firstSocket = createdSockets[0]
-    assert.equal(firstSocket.connected, true)
-    assert.equal(getActiveSocketId(), 'sid-shared-1')
+      await act(async () => {
+        renderer.update(
+          <App
+            Component={Orders}
+            pageProps={{}}
+            router={currentRouter as unknown as Router}
+          />
+        )
+        await flushPromises()
+      })
+      assert.equal(ioCalls.length, 1)
+      const firstSocket = createdSockets[0]
+      assert.equal(firstSocket.connected, true)
+      assert.equal(getActiveSocketId(), 'sid-shared-1')
 
       // 3. Clicking Logout in Navbar disconnects immediately and opens 0 sockets on /login
       const logoutBtn = renderer.root
