@@ -1,4 +1,10 @@
-export interface TokenMatch {
+export interface ParsedTailwindToken {
+  prefix: string
+  important: string
+  baseToken: string
+}
+
+export interface BannedClassMatch {
   found: string
   replacement: string
   baseToken: string
@@ -6,7 +12,7 @@ export interface TokenMatch {
   offset: number
 }
 
-export interface TokenViolation {
+export interface TsxTokenViolation {
   filePath: string
   line: number
   column: number
@@ -17,28 +23,19 @@ export interface TokenViolation {
 
 export const BANNED_TOKEN_REPLACEMENTS: Readonly<Record<string, string>>
 
-export function parseTailwindToken(token: string): {
-  prefix: string
-  important: string
-  baseToken: string
-}
-
-export function findBannedClassesInString(classString: string): TokenMatch[]
-
+export function parseTailwindToken(token: string): ParsedTailwindToken
+export function findBannedClassesInString(
+  classString: string
+): BannedClassMatch[]
 export function lintTsxSource(
   sourceText: string,
   filePath?: string
-): TokenViolation[]
-
+): TsxTokenViolation[]
 export function lintTsxFiles(
-  files: string[],
+  filePaths: string[],
   baseDir?: string
-): TokenViolation[]
-
-export function collectTsxFiles(rootDir: string): string[]
-
-export function collectDefaultTsxFiles(baseDir?: string): string[]
-
-export function formatViolation(violation: TokenViolation): string
-
+): TsxTokenViolation[]
+export function collectTsxFiles(targetPath: string): string[]
+export function collectDefaultTsxFiles(frontendDir?: string): string[]
+export function formatViolation(violation: TsxTokenViolation): string
 export function main(argv?: string[]): number

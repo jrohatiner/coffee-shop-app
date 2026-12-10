@@ -512,18 +512,25 @@ export function extractOrderStockDelta(payload: unknown): StockDelta | null {
   }
 }
 
+export type ReconcileProductsOptions = {
+  appendUnseen?: boolean
+}
+
 /**
  * Purely merges `StockDelta` into `products`:
  * - Updates matching products in place when values changed, preserving object
  *   identity for unchanged products (and returning `products` unchanged when
  *   the delta is a no-op).
- * - Appends unseen products from `delta.updated` in arrival order.
+ * - Optionally appends unseen products from `delta.updated` in arrival order
+ *   when `options.appendUnseen` is not `false`.
  * - Removes any product whose `id` is in `delta.deleted_ids`.
  */
 export function reconcileProductsDelta<T extends ProductItem>(
   products: T[],
-  delta: StockDelta
+  delta: StockDelta,
+  options?: ReconcileProductsOptions
 ): T[] {
+  const appendUnseen = options?.appendUnseen ?? true
   const deletedSet = new Set<number>(delta.deleted_ids)
   const updatedById = new Map<number, ProductItem>()
   for (const item of delta.updated) {
@@ -569,15 +576,17 @@ export function reconcileProductsDelta<T extends ProductItem>(
     }
   }
 
-  for (const incoming of Array.from(updatedById.values())) {
-    if (!seenIds.has(incoming.id)) {
-      next.push({
-        id: incoming.id,
-        name: incoming.name,
-        price: incoming.price,
-        stock: incoming.stock,
-      } as T)
-      changed = true
+  if (appendUnseen) {
+    for (const incoming of Array.from(updatedById.values())) {
+      if (!seenIds.has(incoming.id)) {
+        next.push({
+          id: incoming.id,
+          name: incoming.name,
+          price: incoming.price,
+          stock: incoming.stock,
+        } as T)
+        changed = true
+      }
     }
   }
 

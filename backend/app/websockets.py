@@ -352,6 +352,7 @@ async def connect(
     request_app = (
         asgi_scope.get("app") if isinstance(asgi_scope, dict) else None
     ) or _fastapi_app
+
     user = await run_in_threadpool(
         auth_mod.get_user_from_token,
         token,

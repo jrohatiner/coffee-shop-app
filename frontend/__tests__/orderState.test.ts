@@ -206,6 +206,37 @@ describe('orderState reconciliation', () => {
     expect(idempotent).toBe(next)
   })
 
+  it('updates loaded slice in place and ignores unseen products when appendUnseen is false', () => {
+    const p1: ProductItem = { id: 1, name: 'Espresso', price: 3.0, stock: 10 }
+    const p2: ProductItem = { id: 2, name: 'Latte', price: 4.5, stock: 20 }
+    const slice = [p1, p2]
+
+    const updated = reconcileProductsDelta(
+      slice,
+      {
+        updated: [
+          { id: 1, name: 'Espresso', price: 3.0, stock: 8 },
+          { id: 99, name: 'Off-Page Tea', price: 3.5, stock: 40 },
+        ],
+        deleted_ids: [2, 100],
+      },
+      { appendUnseen: false }
+    )
+
+    expect(updated).toEqual([{ id: 1, name: 'Espresso', price: 3.0, stock: 8 }])
+
+    // Unseen-only delta returns exact same array reference
+    const noOp = reconcileProductsDelta(
+      updated,
+      {
+        updated: [{ id: 99, name: 'Off-Page Tea', price: 3.5, stock: 39 }],
+        deleted_ids: [100],
+      },
+      { appendUnseen: false }
+    )
+    expect(noOp).toBe(updated)
+  })
+
   it('distinguishes authoritative payloads from legacy/mocked payloads via validation helpers', () => {
     expect(
       toProductItem({ id: 1, name: 'Mocha', price: 4.8, stock: 12 })

@@ -129,7 +129,7 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    /\/users\/?(\?.*)?$/,
+    '**/users',
     fulfillJson([
       {
         id: 1,
