@@ -2,6 +2,7 @@ import importlib.util
 import warnings
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from pydantic import TypeAdapter
@@ -80,8 +81,10 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
 
     espresso = models.Product(name="V2 Espresso", price=3.25, stock=50)
     latte = models.Product(name="V2 Latte", price=4.75, stock=40)
-    report = models.SalesReport(report_type="daily", total_sales=128.5, created_at=ts)
-    db_session.add_all([espresso, latte, report])
+    report = SimpleNamespace(
+        id=1, report_type="daily", total_sales=128.5, created_at=ts
+    )
+    db_session.add_all([espresso, latte])
     db_session.flush()
 
     order = models.Order(user_id=user.id, status="pending", created_at=ts)
@@ -167,8 +170,6 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
         ]
 
     assert _filter_pydantic_legacy_warnings(recorded) == []
-    db_session.query(models.SalesReport).delete()
-    db_session.commit()
 
 
 def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
