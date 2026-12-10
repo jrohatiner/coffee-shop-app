@@ -38,7 +38,7 @@ npm ci
 
 # Verify static analysis, production compilation, and unit tests
 npm run typecheck
-npm run lint
+npm run lint:all
 npm run format:check
 NEXT_PUBLIC_API_URL=/ npm run build
 npm run test:unit

@@ -49,7 +49,7 @@ jobs:
             frontend/cloudbuild.yaml
 
           /tmp/schema-venv/bin/python -c '
-          import pathlib, re, yaml
+          import json, pathlib, re, yaml
 
           raw = pathlib.Path("backend/cloudbuild.yaml").read_text()
           assert "replace-me" not in raw
@@ -115,8 +115,11 @@ jobs:
           assert fe_cb.get("timeout") == "1200s"
           fe_build_step = next(s for s in fe_cb["steps"] if s["id"] == "build-static-export")
           fe_build_script = fe_build_step["args"][1]
-          assert "npm run lint:css" in fe_build_script
-          assert fe_build_script.index("npm run lint:css") < fe_build_script.index("npm run build")
+          assert "npm run lint:all" in fe_build_script
+          assert fe_build_script.index("npm run lint:all") < fe_build_script.index("npm run build")
+          fe_scripts = json.loads(pathlib.Path("frontend/package.json").read_text())["scripts"]
+          assert "npm run lint:css" in fe_scripts["lint:all"]
+          assert "npm run lint:tokens" in fe_scripts["lint:all"]
           assert fe_build_script.count("npm run typecheck") == 1
           assert "tsc --noEmit" not in fe_build_script
           '

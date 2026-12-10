@@ -13,6 +13,7 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import { getApiErrorDetail, getApiErrorStatus, type Token } from '../types/api'
 
 const readQueryParam = (
@@ -44,6 +45,7 @@ export default function Login() {
       ? SESSION_EXPIRED_MESSAGE
       : null
   )
+  const { isSubmitting, run } = useSubmitGuard()
 
   useEffect(() => {
     resetSessionExpiredRedirectState()
@@ -60,102 +62,104 @@ export default function Login() {
 
   const submit = (e?: React.FormEvent) => {
     e?.preventDefault()
-    setFormError(null)
-    try {
-      const form = new URLSearchParams({ username, password })
-      const res = await api.post<Token>('/auth/token', form, {
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      })
-      setErrors({})
-      setSessionNotice(null)
-      const decoded = setAuthToken(res.data.access_token)
-      let isManager = decoded?.is_manager
-      if (decoded && typeof isManager !== 'boolean') {
-        const resolved = await resolveLegacyTokenClaims(res.data.access_token)
-        isManager = resolved?.is_manager
-      }
-      const rawNext = readQueryParam(r?.query, 'next')
-      const destination = isSafeNextPath(rawNext)
-        ? rawNext
-        : isManager
-          ? '/dashboard'
-          : '/orders'
-      r.push(destination)
-    } catch (err: unknown) {
-      const missingUsername = !username.trim()
-      const missingPassword = !password.trim()
-      const status = getApiErrorStatus(err)
-
-      if (status === 503 || (typeof status === 'number' && status >= 500)) {
-        const message =
-          'Authentication service is temporarily busy or unavailable. Please wait a moment and try again.'
-        toast({
-          title: 'Service unavailable',
-          description: message,
-          variant: 'destructive',
+    return run(async () => {
+      setFormError(null)
+      try {
+        const form = new URLSearchParams({ username, password })
+        const res = await api.post<Token>('/auth/token', form, {
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         })
         setErrors({})
-        setFormError(message)
-        return
-      }
+        setSessionNotice(null)
+        const decoded = setAuthToken(res.data.access_token)
+        let isManager = decoded?.is_manager
+        if (decoded && typeof isManager !== 'boolean') {
+          const resolved = await resolveLegacyTokenClaims(res.data.access_token)
+          isManager = resolved?.is_manager
+        }
+        const rawNext = readQueryParam(r?.query, 'next')
+        const destination = isSafeNextPath(rawNext)
+          ? rawNext
+          : isManager
+            ? '/dashboard'
+            : '/orders'
+        r.push(destination)
+      } catch (err: unknown) {
+        const missingUsername = !username.trim()
+        const missingPassword = !password.trim()
+        const status = getApiErrorStatus(err)
 
-      if (status === undefined) {
-        if (missingUsername || missingPassword) {
+        if (status === 503 || (typeof status === 'number' && status >= 500)) {
+          const message =
+            'Authentication service is temporarily busy or unavailable. Please wait a moment and try again.'
+          toast({
+            title: 'Service unavailable',
+            description: message,
+            variant: 'destructive',
+          })
+          setErrors({})
+          setFormError(message)
+          return
+        }
+
+        if (status === undefined) {
+          if (missingUsername || missingPassword) {
+            toast({
+              title: 'Login failed',
+              description: 'Invalid credentials',
+              variant: 'destructive',
+            })
+            setErrors({
+              username: missingUsername ? 'Username is required.' : undefined,
+              password: missingPassword ? 'Password is required.' : undefined,
+            })
+            return
+          }
+          const message =
+            'Unable to reach the server. Check your internet connection and try again.'
+          toast({
+            title: 'Connection error',
+            description: message,
+            variant: 'destructive',
+          })
+          setErrors({})
+          setFormError(message)
+          return
+        }
+
+        if (status === 401 || status === 400) {
           toast({
             title: 'Login failed',
             description: 'Invalid credentials',
             variant: 'destructive',
           })
-          setErrors({
-            username: missingUsername ? 'Username is required.' : undefined,
-            password: missingPassword ? 'Password is required.' : undefined,
-          })
+          if (missingUsername || missingPassword) {
+            setErrors({
+              username: missingUsername ? 'Username is required.' : undefined,
+              password: missingPassword ? 'Password is required.' : undefined,
+            })
+            return
+          }
+          setErrors({})
+          setFormError(
+            'Login failed: Invalid credentials. Check your username and password and try again.'
+          )
           return
         }
-        const message =
-          'Unable to reach the server. Check your internet connection and try again.'
-        toast({
-          title: 'Connection error',
-          description: message,
-          variant: 'destructive',
-        })
-        setErrors({})
-        setFormError(message)
-        return
-      }
 
-      if (status === 401 || status === 400) {
+        const detail = getApiErrorDetail(
+          err,
+          'Unable to sign in right now. Please try again.'
+        )
         toast({
           title: 'Login failed',
-          description: 'Invalid credentials',
+          description: detail,
           variant: 'destructive',
         })
-        if (missingUsername || missingPassword) {
-          setErrors({
-            username: missingUsername ? 'Username is required.' : undefined,
-            password: missingPassword ? 'Password is required.' : undefined,
-          })
-          return
-        }
         setErrors({})
-        setFormError(
-          'Login failed: Invalid credentials. Check your username and password and try again.'
-        )
-        return
+        setFormError(detail)
       }
-
-      const detail = getApiErrorDetail(
-        err,
-        'Unable to sign in right now. Please try again.'
-      )
-      toast({
-        title: 'Login failed',
-        description: detail,
-        variant: 'destructive',
-      })
-      setErrors({})
-      setFormError(detail)
-    }
+    })
   }
 
   return (
