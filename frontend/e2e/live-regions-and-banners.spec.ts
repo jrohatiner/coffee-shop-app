@@ -25,16 +25,17 @@ const API_PREFIXES = [
 ]
 
 function getApiPath(url: URL): string | null {
-  const normalized = url.pathname.replace(/\/+$/, '') || '/'
-  if (normalized === '/api' || normalized.startsWith('/api/')) {
-    return normalized.slice(4) || '/'
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    const stripped = pathname.slice(4).replace(/\/+$/, '')
+    return stripped || '/'
   }
   if (
     API_PREFIXES.some(
-      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
     )
   ) {
-    return normalized
+    return pathname
   }
   return null
 }
