@@ -29,18 +29,17 @@ repos:
           - pydantic==2.14.4
           - sqlalchemy==2.0.58
 
-  - repo: https://github.com/rbubley/mirrors-prettier
-    rev: v3.9.10
-    hooks:
-      - id: prettier
-        files: (^frontend/.*\.(ts|tsx|js|cjs|mjs|json|css)$|\.md$)
-        exclude: ^frontend/package-lock\.json$
-
   - repo: local
     hooks:
+      - id: prettier
+        name: prettier
+        entry: ./frontend/node_modules/.bin/prettier --write --list-different --ignore-unknown
+        language: system
+        files: (^frontend/.*\.(ts|tsx|js|cjs|mjs|json|css)$|\.md$)
+        exclude: ^frontend/package-lock\.json$
       - id: frontend-eslint
         name: frontend-eslint
-        entry: bash -c 'cd frontend && ./node_modules/.bin/next lint --max-warnings 0 --dir pages --dir components --dir lib --dir hooks --dir e2e'
+        entry: bash -c 'cd frontend && ./node_modules/.bin/next lint --max-warnings 0'
         language: system
         pass_filenames: false
         files: ^frontend/.*\.(ts|tsx|js|cjs|mjs|json)$

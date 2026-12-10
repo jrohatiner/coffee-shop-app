@@ -13,7 +13,7 @@ from sqlalchemy.engine import CursorResult, Row
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app import auth, database, models, schemas
+from app import auth, database, models, sales_rollups, schemas
 from app.database import get_db
 from app.websockets import (
     STOCK_ROOMS,
@@ -262,6 +262,16 @@ def _create_order_sync(
                 order_items.append(db_item)
 
         set_committed_value(db_order, "items", order_items)
+        order_total = sum(
+            item.quantity * float(product_map[item.product_id].price)
+            for item in order.items
+        )
+        sales_rollups.record_order_created(
+            db,
+            db_order,
+            order_total,
+            has_active_items=bool(order.items),
+        )
         order_out = _serialize_order(db_order)
         db.commit()
 
@@ -414,6 +424,25 @@ def _cancel_order_sync(
                 "product",
                 product_map.get(it.product_id) if it.product_id is not None else None,
             )
+
+        active_items = [
+            it
+            for it in items
+            if it.product_id is not None and it.product_id in product_map
+        ]
+        cancelled_total = sum(
+            it.quantity * float(product_map[it.product_id].price)
+            for it in active_items
+            if it.product_id is not None
+        )
+        sales_rollups.record_order_status_transition(
+            db,
+            order,
+            was_active=True,
+            is_active=False,
+            order_total=cancelled_total,
+            has_active_items=bool(active_items),
+        )
 
         order_out = _serialize_order(order)
         db.commit()

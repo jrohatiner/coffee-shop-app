@@ -5,7 +5,7 @@ import api from '../lib/api'
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { clearAuthToken } from '../hooks/useAuth'
-import { fireClick, render, TestEvent } from './test-dom'
+import { fireClick, render, TestElement, TestEvent } from './test-dom'
 import {
   createDeferred,
   createMemoryStorage,
@@ -15,6 +15,15 @@ import {
 import Orders from '../pages/orders'
 import Inventory from '../pages/inventory'
 import Users from '../pages/users'
+
+if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'options')) {
+  Object.defineProperty(TestElement.prototype, 'options', {
+    get(this: TestElement) {
+      return this.querySelectorAll('option')
+    },
+    configurable: true,
+  })
+}
 
 const requireModule = createRequire(__filename)
 const { act } = requireModule('react-dom/test-utils')
