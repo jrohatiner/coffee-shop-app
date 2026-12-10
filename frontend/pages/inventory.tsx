@@ -29,6 +29,7 @@ import {
   reconcileProductsDelta,
   toProductItem,
 } from '../lib/orderState'
+import { validatePrice, validateStock } from '../lib/validation'
 import { getApiErrorDetail, getApiErrorStatus, unrefTimer } from '../types/api'
 
 export type Product = ProductItem
