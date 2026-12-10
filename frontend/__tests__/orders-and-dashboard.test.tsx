@@ -365,7 +365,7 @@ describe('Orders page', () => {
       // Only header TableRow + 1 new OrderRow should render (unchanged 10 rows skip)
       assert.equal(tableRowRenderSpy.mock.calls.length, 2)
       assert.equal(tableRowHeaderRenderSpy.mock.calls.length, 1)
-      assert.equal(tableCellRenderSpy.mock.calls.length, 3)
+      assert.equal(tableCellRenderSpy.mock.calls.length, 4)
 
       // Clear spies before emitting a single order_cancelled event for an existing order
       formatOrderDateSpy.mockClear()
@@ -398,7 +398,7 @@ describe('Orders page', () => {
       // Only header TableRow + 1 updated OrderRow should render (unchanged 10 rows skip)
       assert.equal(tableRowRenderSpy.mock.calls.length, 2)
       assert.equal(tableRowHeaderRenderSpy.mock.calls.length, 1)
-      assert.equal(tableCellRenderSpy.mock.calls.length, 3)
+      assert.equal(tableCellRenderSpy.mock.calls.length, 4)
     } finally {
       renderer?.unmount()
     }

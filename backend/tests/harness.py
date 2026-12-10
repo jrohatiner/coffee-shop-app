@@ -89,7 +89,7 @@ def reset_test_database(
             conn.execute(
                 text(
                     "TRUNCATE TABLE order_items, orders, products, "
-                    "sales_reports, users RESTART IDENTITY CASCADE"
+                    "users RESTART IDENTITY CASCADE"
                 )
             )
     else:

@@ -265,7 +265,6 @@ export const OrderCreator = memo(function OrderCreator({
 }) {
   const [cart, setCart] = useState<Record<number, number>>({})
   const [cartProducts, setCartProducts] = useState<Record<number, Product>>({})
-  const [status, setStatus] = useState<OrderStatus>('pending')
   const [orderError, setOrderError] = useState<string | null>(null)
 
   const cartRef = useRef(cart)
@@ -426,7 +425,6 @@ export const OrderCreator = memo(function OrderCreator({
       toast({ title: 'Order created' })
       setCart({})
       setCartProducts({})
-      setStatus('pending')
       if (!reconciledInPlace) {
         await onOrderCreated()
       }
@@ -807,11 +805,17 @@ export default function Orders() {
   const productSearchQueryRef = useRef<string>(productSearchQuery)
   productSearchQueryRef.current = productSearchQuery
 
-  const [page, setPage] = useState<number>(1)
+  const [pagination, setPagination] = useState<{
+    page: number
+    cursorStack: (string | null)[]
+  }>({ page: 1, cursorStack: [null] })
+  const page = pagination.page
+  const currentCursor = pagination.cursorStack[page - 1] ?? null
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE)
   const [statusFilter, setStatusFilter] = useState<string>('')
   const [dateFilter, setDateFilter] = useState<string>('')
   const [hasMore, setHasMore] = useState<boolean>(false)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
 
   const { prepareFocusHandoff, handoffFocus } = useFocusHandoff()
   const ordersHeadingRef = useRef<HTMLHeadingElement>(null)
@@ -910,6 +914,7 @@ export default function Orders() {
   const socketInstanceRef = useRef<Socket | null>(null)
   const echoSuppression = useLocalEchoSuppression()
   const createEcho = echoSuppression.queue('new_order')
+  const updateEcho = echoSuppression.keyed<number>('order_updated')
   const cancelEcho = echoSuppression.keyed<number>('order_cancelled')
   const stockEcho = echoSuppression.queue('stock_update')
 
@@ -921,8 +926,16 @@ export default function Orders() {
     statusFilter,
     dateFilter,
     hasMore,
+    nextCursor,
   })
-  viewStateRef.current = { page, pageSize, statusFilter, dateFilter, hasMore }
+  viewStateRef.current = {
+    page,
+    pageSize,
+    statusFilter,
+    dateFilter,
+    hasMore,
+    nextCursor,
+  }
 
   const applyCreatedOrder = useCallback((payload: unknown) => {
     const view = viewStateRef.current
@@ -1037,8 +1050,8 @@ export default function Orders() {
     setOrdersError(null)
     const params: Record<string, string | number> = {
       limit: pageSize,
-      offset: (page - 1) * pageSize,
     }
+    if (currentCursor) params.cursor = currentCursor
     if (statusFilter) params.status = statusFilter
     if (dateFilter) params.date_filter = dateFilter
 
@@ -1050,6 +1063,7 @@ export default function Orders() {
           ordersRef.current = []
           setOrders([])
           setHasMore(false)
+          setNextCursor(null)
           setOrdersError('Invalid orders response from server')
           setIsOrdersLoading(false)
           if (paginationHandoffRef.current) {
@@ -1062,12 +1076,22 @@ export default function Orders() {
         ordersRef.current = data
         setOrders(data)
         setOrdersError(null)
-        const headerHasMore = r.headers?.['x-has-more']
+        const headerHasMore =
+          r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
+        const headerNextCursor =
+          r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
         const more =
           headerHasMore !== undefined
             ? String(headerHasMore).toLowerCase() === 'true'
             : data.length === pageSize
         setHasMore(more)
+        setNextCursor(
+          more &&
+            typeof headerNextCursor === 'string' &&
+            headerNextCursor.length > 0
+            ? headerNextCursor
+            : null
+        )
         setIsOrdersLoading(false)
         if (paginationHandoffRef.current) {
           paginationHandoffRef.current.commit()
@@ -1081,6 +1105,7 @@ export default function Orders() {
         ordersRef.current = []
         setOrders([])
         setHasMore(false)
+        setNextCursor(null)
         setOrdersError(detail.trim() || fallback)
         setIsOrdersLoading(false)
         if (paginationHandoffRef.current) {
@@ -1093,7 +1118,7 @@ export default function Orders() {
           variant: 'destructive',
         })
       })
-  }, [page, pageSize, statusFilter, dateFilter])
+  }, [currentCursor, pageSize, statusFilter, dateFilter])
 
   const loadProducts = useCallback((options?: { append?: boolean }) => {
     const append = Boolean(options?.append)
@@ -1211,6 +1236,7 @@ export default function Orders() {
       paginationHandoffRef.current?.cancel()
       paginationHandoffRef.current = null
       activeCancels.clear()
+      activeUpdates.clear()
     }
   }, [])
 
@@ -1223,6 +1249,23 @@ export default function Orders() {
           return
         }
         toast({ title: 'New Order' })
+      }
+      const handleOrderUpdated = (payload: unknown) => {
+        applyUpdatedOrderRef.current(payload)
+        const record =
+          payload && typeof payload === 'object'
+            ? (payload as Record<string, unknown>)
+            : null
+        const updatedId =
+          typeof record?.order_id === 'number'
+            ? record.order_id
+            : typeof record?.id === 'number'
+              ? record.id
+              : undefined
+        if (updateEcho.consume(updatedId)) {
+          return
+        }
+        toast({ title: 'Order updated' })
       }
       const handleOrderCancelled = (payload: unknown) => {
         applyCancelledOrderRef.current(payload)
@@ -1257,11 +1300,13 @@ export default function Orders() {
       }
 
       s.on('new_order', handleNewOrder)
+      s.on('order_updated', handleOrderUpdated)
       s.on('order_cancelled', handleOrderCancelled)
       s.on('stock_update', handleStockUpdate)
 
       return () => {
         detachSocketListener(s, 'new_order', handleNewOrder)
+        detachSocketListener(s, 'order_updated', handleOrderUpdated)
         detachSocketListener(s, 'order_cancelled', handleOrderCancelled)
         detachSocketListener(s, 'stock_update', handleStockUpdate)
         if (socketInstanceRef.current === s) {
@@ -1269,7 +1314,7 @@ export default function Orders() {
         }
       }
     },
-    [cancelEcho, createEcho, stockEcho]
+    [cancelEcho, createEcho, stockEcho, updateEcho]
   )
 
   useSocket(handleSocketReady, Boolean(username), 'orders')
@@ -1323,11 +1368,9 @@ export default function Orders() {
         buildCancelFocusTargets(id, ordersRef.current)
       )
       activeUpdateHandoffIdsRef.current.add(id)
-      const trackLocalEcho = !(
-        socketInstanceRef.current?.connected && socketInstanceRef.current?.id
-      )
+      const trackLocalEcho = shouldTrackLocalEcho(socketInstanceRef.current)
       if (trackLocalEcho) {
-        pendingLocalUpdatesRef.current.set(id, null)
+        updateEcho.reserve(id)
       }
 
       try {
@@ -1348,12 +1391,8 @@ export default function Orders() {
             nextStatus === 'in_progress' ? 'Order started' : 'Order completed',
         })
 
-        if (trackLocalEcho && pendingLocalUpdatesRef.current.has(id)) {
-          const expiry = setTimeout(() => {
-            pendingLocalUpdatesRef.current.delete(id)
-          }, LOCAL_SOCKET_ECHO_TTL_MS)
-          unrefTimer(expiry)
-          pendingLocalUpdatesRef.current.set(id, expiry)
+        if (trackLocalEcho) {
+          updateEcho.arm(id)
         }
 
         return (res?.data as OrderDetail) ?? null
@@ -1361,9 +1400,7 @@ export default function Orders() {
         activeUpdateHandoffIdsRef.current.delete(id)
         handoff.cancel()
         if (trackLocalEcho) {
-          const existing = pendingLocalUpdatesRef.current.get(id)
-          if (existing) clearTimeout(existing)
-          pendingLocalUpdatesRef.current.delete(id)
+          updateEcho.disarm(id)
         }
         toast({
           title: 'Error',
@@ -1373,7 +1410,7 @@ export default function Orders() {
         return null
       }
     },
-    [buildCancelFocusTargets, prepareFocusHandoff]
+    [buildCancelFocusTargets, prepareFocusHandoff, updateEcho]
   )
 
   const requestCancelOrder = useCallback((id: number) => {
@@ -1470,21 +1507,24 @@ export default function Orders() {
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = null
     setStatusFilter(value)
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [])
 
   const handleDateFilterChange = useCallback((value: string) => {
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = null
     setDateFilter(value)
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [])
 
   const handlePageSizeChange = useCallback((size: number) => {
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = null
     setPageSize(size)
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [])
 
   const handleClearFilters = useCallback(() => {
@@ -1493,7 +1533,8 @@ export default function Orders() {
     handoffFocus(clearFiltersButtonRef, '#orders-status-filter')
     setStatusFilter('')
     setDateFilter('')
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [handoffFocus])
 
   const handlePrevPage = useCallback(() => {
@@ -1503,17 +1544,27 @@ export default function Orders() {
       prevPageButtonRef,
       () => [nextPageButtonRef, ordersHeadingRef, '#orders-heading']
     )
-    setPage((p) => Math.max(1, p - 1))
+    setPagination((prev) => {
+      const nextPage = Math.max(1, prev.page - 1)
+      return {
+        page: nextPage,
+        cursorStack: prev.cursorStack.slice(0, nextPage),
+      }
+    })
   }, [prepareFocusHandoff])
 
   const handleNextPage = useCallback(() => {
-    if (!viewStateRef.current.hasMore) return
+    const cursorToUse = viewStateRef.current.nextCursor
+    if (!viewStateRef.current.hasMore || !cursorToUse) return
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = prepareFocusHandoff(
       nextPageButtonRef,
       () => [prevPageButtonRef, ordersHeadingRef, '#orders-heading']
     )
-    setPage((p) => p + 1)
+    setPagination((prev) => ({
+      page: prev.page + 1,
+      cursorStack: [...prev.cursorStack.slice(0, prev.page), cursorToUse],
+    }))
   }, [prepareFocusHandoff])
 
   const selected = useMemo(

@@ -72,6 +72,13 @@ jest.mock('../hooks/useSocket', () => ({
     }, [onReady])
     return { current: mockSocket }
   },
+  detachSocketListener: (
+    socket: typeof mockSocket,
+    event: string,
+    cb: Listener
+  ) => {
+    socket.off(event, cb)
+  },
 }))
 
 import Inventory, { ProductRow } from '../pages/inventory'
@@ -332,7 +339,9 @@ describe('Server-side inventory pagination and search on staff pages', () => {
 
       expect(
         renderer.root.findByType('ul').findAllByType('li').map(getText)
-      ).toEqual([`${firstProduct.name}× 2`])
+      ).toEqual([
+        `${firstProduct.name} × 2$${(firstProduct.price * 2).toFixed(2)}`,
+      ])
 
       // Click "Load more products" -> fetches offset=20 and hides button once X-Has-More is false
       const loadMoreBtn = findButtonByLabel(renderer.root, 'Load more products')
@@ -361,7 +370,9 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       })
       expect(
         renderer.root.findByType('ul').findAllByType('li').map(getText)
-      ).toEqual([`${firstProduct.name}× 2`])
+      ).toEqual([
+        `${firstProduct.name} × 2$${(firstProduct.price * 2).toFixed(2)}`,
+      ])
 
       // Incoming stock_update must NOT append unrelated off-page products, and removes deleted cart items
       const pickerCountBefore =

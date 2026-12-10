@@ -10,7 +10,6 @@ if str(BACKEND_DIR) not in sys.path:
 from tests.harness import (  # noqa: E402
     CONFIGURED_DATABASE_URL_ENV,
     build_test_engine,
-    get_configured_database_url,
     override_app_db,
     reset_test_database,
 )
@@ -40,83 +39,8 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 from app import database as database_module  # noqa: E402
 from app import models  # noqa: E402
 from app.auth import get_password_hash  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
-from app.main import app, ensure_indexes  # noqa: E402
-
-
-def get_configured_database_url() -> str | None:
-    if CONFIGURED_DATABASE_URL_ENV in os.environ:
-        val = os.environ[CONFIGURED_DATABASE_URL_ENV].strip()
-        return val or None
-    val = (os.environ.get("DATABASE_URL") or "").strip()
-    return val or None
-
-
-def build_test_engine(
-    fallback_sqlite_url: str,
-    *,
-    sqlite_connect_args: dict[str, Any] | None = None,
-    **extra_engine_kwargs: Any,
-) -> Engine:
-    configured_url = get_configured_database_url()
-    raw_url = configured_url or fallback_sqlite_url
-    normalized_url = database_module._normalize_database_url(raw_url)
-    kwargs = database_module._build_engine_kwargs(normalized_url)
-    if normalized_url.startswith("sqlite") and sqlite_connect_args:
-        kwargs["connect_args"] = {
-            **kwargs.get("connect_args", {}),
-            **sqlite_connect_args,
-        }
-    if not normalized_url.startswith("sqlite"):
-        if extra_engine_kwargs.get("poolclass") is StaticPool:
-            extra_engine_kwargs = {
-                k: v for k, v in extra_engine_kwargs.items() if k != "poolclass"
-            }
-    kwargs.update(extra_engine_kwargs)
-    eng = create_engine(normalized_url, **kwargs)
-    return database_module.enable_sqlite_foreign_keys(eng)
-
-
-def reset_test_database(
-    target_engine: Engine,
-    *,
-    drop_on_sqlite: bool = True,
-) -> None:
-    if target_engine.dialect.name == "postgresql":
-        with target_engine.begin() as conn:
-            inspector = inspect(conn)
-            if "order_items" in inspector.get_table_names():
-                cols = {c["name"]: c for c in inspector.get_columns("order_items")}
-                fks = inspector.get_foreign_keys("order_items")
-                product_fk_set_null = False
-                for fk in fks:
-                    fk_opts = fk.get("options")
-                    ondelete_val = str(fk_opts.get("ondelete") or "") if fk_opts else ""
-                    if (
-                        fk.get("referred_table") == "products"
-                        and ondelete_val.upper() == "SET NULL"
-                    ):
-                        product_fk_set_null = True
-                        break
-                product_col = cols.get("product_id")
-                product_id_nullable = bool(product_col and product_col.get("nullable"))
-                if not product_id_nullable or not product_fk_set_null:
-                    Base.metadata.drop_all(bind=conn)
-            Base.metadata.create_all(bind=conn)
-            ensure_indexes(bind_engine=conn)
-            conn.execute(
-                text(
-                    "TRUNCATE TABLE order_items, orders, products, "
-                    "users RESTART IDENTITY CASCADE"
-                )
-            )
-    else:
-        with target_engine.begin() as conn:
-            if drop_on_sqlite:
-                Base.metadata.drop_all(bind=conn)
-            Base.metadata.create_all(bind=conn)
-            ensure_indexes(bind_engine=conn)
-
+from app.database import Base  # noqa: E402
+from app.main import app  # noqa: E402
 
 _FALLBACK_CONFTEST_URL = (
     f"sqlite:///{_CONFTEST_DB_PATH}" if _CONFTEST_DB_PATH else "sqlite:///:memory:"

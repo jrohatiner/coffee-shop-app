@@ -161,19 +161,19 @@ def test_jwt_access_token_epoch_conversion_without_offset_drift():
 
 @pytest.fixture()
 def utc_db_session():
-    engine = build_test_engine("sqlite:///:memory:", poolclass=StaticPool)
-    reset_test_database(engine)
-    Session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = Session()
-    try:
-        yield db
-    finally:
-        db.rollback()
-        db.query(models.OrderItem).delete()
-        db.query(models.Order).delete()
-        db.commit()
-        db.close()
-        engine.dispose()
+    with isolated_db_env("sqlite:///:memory:", poolclass=StaticPool) as (
+        _engine,
+        Session,
+    ):
+        db = Session()
+        try:
+            yield db
+        finally:
+            db.rollback()
+            db.query(models.OrderItem).delete()
+            db.query(models.Order).delete()
+            db.commit()
+            db.close()
 
 
 def test_order_persists_timezone_aware_utc_accurately(utc_db_session):

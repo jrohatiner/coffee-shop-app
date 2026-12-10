@@ -48,61 +48,56 @@ def test_context(monkeypatch):
     with isolated_db_env(
         "sqlite:///:memory:",
         poolclass=StaticPool,
-    )
-    reset_test_database(engine)
-    LocalSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-    db = LocalSession()
-    try:
-        staff = models.User(
-            username="staff",
-            hashed_password=auth.get_password_hash("staff123"),
-            is_manager=False,
-        )
-        espresso = models.Product(name="Espresso", price=3.0, stock=100)
-        latte = models.Product(name="Latte", price=4.5, stock=80)
-        db.add_all([staff, espresso, latte])
-        db.commit()
-        db.refresh(staff)
-        db.refresh(espresso)
-        db.refresh(latte)
-
-        def local_override_get_db():
-            s = LocalSession()
-            try:
-                yield s
-            finally:
-                s.close()
-
-        from app import websockets as websockets_module
-
-        prev_fastapi_app = websockets_module._fastapi_app
-        local_app = FastAPI()
-        local_app.include_router(orders_router.router, prefix="/orders")
-        local_app.include_router(inventory_router.router, prefix="/inventory")
-        init_websockets(local_app)
-        local_app.dependency_overrides[get_db] = local_override_get_db
-        local_app.dependency_overrides[auth.get_current_user] = lambda: staff
-
-        emit_mock = AsyncMock()
-        monkeypatch.setattr(sio, "emit", emit_mock)
-
-        test_client = TestClient(local_app)
+        drop_on_exit=True,
+    ) as (_engine, LocalSession):
+        db = LocalSession()
         try:
-            yield {
-                "client": test_client,
-                "SessionLocal": LocalSession,
-                "user": staff,
-                "products": {"espresso": espresso, "latte": latte},
-                "emit_mock": emit_mock,
-            }
+            staff = models.User(
+                username="staff",
+                hashed_password=auth.get_password_hash("staff123"),
+                is_manager=False,
+            )
+            espresso = models.Product(name="Espresso", price=3.0, stock=100)
+            latte = models.Product(name="Latte", price=4.5, stock=80)
+            db.add_all([staff, espresso, latte])
+            db.commit()
+            db.refresh(staff)
+            db.refresh(espresso)
+            db.refresh(latte)
+
+            def local_override_get_db():
+                s = LocalSession()
+                try:
+                    yield s
+                finally:
+                    s.close()
+
+            from app import websockets as websockets_module
+
+            prev_fastapi_app = websockets_module._fastapi_app
+            local_app = FastAPI()
+            local_app.include_router(orders_router.router, prefix="/orders")
+            local_app.include_router(inventory_router.router, prefix="/inventory")
+            init_websockets(local_app)
+            local_app.dependency_overrides[get_db] = local_override_get_db
+            local_app.dependency_overrides[auth.get_current_user] = lambda: staff
+
+            emit_mock = AsyncMock()
+            monkeypatch.setattr(sio, "emit", emit_mock)
+
+            test_client = TestClient(local_app)
+            try:
+                yield {
+                    "client": test_client,
+                    "SessionLocal": LocalSession,
+                    "user": staff,
+                    "products": {"espresso": espresso, "latte": latte},
+                    "emit_mock": emit_mock,
+                }
+            finally:
+                websockets_module._fastapi_app = prev_fastapi_app
         finally:
-            websockets_module._fastapi_app = prev_fastapi_app
-    finally:
-        db.close()
-        if engine.dialect.name != "postgresql":
-            models.Base.metadata.drop_all(bind=engine)
-        engine.dispose()
+            db.close()
 
 
 def test_list_orders_returns_lightweight_summaries_only(test_context):
