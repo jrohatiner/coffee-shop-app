@@ -446,79 +446,83 @@ export const OrderCreator = memo(function OrderCreator({
   }, [onOrderCreated, onSubmitOrder])
 
   return (
-    <section className="border rounded p-4 flex flex-col gap-3 max-w-3xl">
-      <h2 className="font-semibold text-lg">Create New Order</h2>
-      <div className="grid md:grid-cols-2 gap-4">
-        <div className="flex flex-col gap-2">
-          <div className="font-medium">Pick Products</div>
-          {onProductSearchChange && (
-            <Input
-              id="order-product-search"
-              label="Search products"
-              type="search"
-              placeholder="Filter products by name..."
-              value={productSearch}
-              onChange={(e) =>
-                onProductSearchChange((e.target as HTMLInputElement).value)
-              }
-            />
-          )}
-          {isProductsLoading && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="text-sm text-gray-700"
-            >
-              Loading products...
-            </div>
-          )}
-          {!isProductsLoading && productsError && (
-            <FormErrorBanner message={productsError} />
-          )}
-          {!isProductsLoading && !productsError && products.length === 0 && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="text-sm text-gray-700"
-            >
-              {productSearch.trim()
-                ? 'No matching products.'
-                : 'No products available.'}
-            </div>
-          )}
-          {!productsError && (
-            <ProductPickerList
-              products={products}
-              cart={cart}
-              onChangeQty={setQty}
-            />
-          )}
-          {!productsError && productsHasMore && onLoadMoreProducts && (
+    <div className="w-full min-w-0 order-creator-container">
+      <section className="border rounded p-4 flex flex-col gap-3 max-w-3xl">
+        <h2 className="font-semibold text-lg">Create New Order</h2>
+        <div className="order-creator-grid gap-4">
+          <div className="flex flex-col gap-2">
+            <div className="font-medium">Pick Products</div>
+            {onProductSearchChange && (
+              <Input
+                id="order-product-search"
+                label="Search products"
+                type="search"
+                placeholder="Filter products by name..."
+                value={productSearch}
+                onChange={(e) =>
+                  onProductSearchChange((e.target as HTMLInputElement).value)
+                }
+              />
+            )}
+            {isProductsLoading && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="text-sm text-gray-700"
+              >
+                Loading products...
+              </div>
+            )}
+            {!isProductsLoading && productsError && (
+              <FormErrorBanner message={productsError} />
+            )}
+            {!isProductsLoading && !productsError && products.length === 0 && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="text-sm text-gray-700"
+              >
+                {productSearch.trim()
+                  ? 'No matching products.'
+                  : 'No products available.'}
+              </div>
+            )}
+            {!productsError && (
+              <ProductPickerList
+                products={products}
+                cart={cart}
+                onChangeQty={setQty}
+              />
+            )}
+            {!productsError && productsHasMore && onLoadMoreProducts && (
+              <Button
+                type="button"
+                disabled={isLoadingMoreProducts}
+                className="self-start disabled:opacity-50 disabled:pointer-events-none"
+                onClick={onLoadMoreProducts}
+              >
+                {isLoadingMoreProducts
+                  ? 'Loading more...'
+                  : 'Load more products'}
+              </Button>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-3">
+            <CartSummary cartLines={cartLines} cartTotal={cartTotal} />
+
+            <FormErrorBanner id="orders-form-error" message={orderError} />
             <Button
-              type="button"
-              disabled={isLoadingMoreProducts}
-              className="self-start disabled:opacity-50 disabled:pointer-events-none"
-              onClick={onLoadMoreProducts}
+              variant="primary"
+              className="self-start"
+              onClick={createOrder}
             >
-              {isLoadingMoreProducts ? 'Loading more...' : 'Load more products'}
+              Create Order
             </Button>
-          )}
+          </div>
         </div>
-
-        <div className="flex flex-col gap-3">
-          <CartSummary cartLines={cartLines} cartTotal={cartTotal} />
-
-          <FormErrorBanner id="orders-form-error" message={orderError} />
-          <Button
-            variant="primary"
-            className="self-start"
-            onClick={createOrder}
-          >
-            Create Order
-          </Button>
-        </div>
-      </div>
-    </section>
+      </section>
+    </div>
   )
 })
 
