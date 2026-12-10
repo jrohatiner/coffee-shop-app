@@ -2,6 +2,7 @@ import importlib.util
 import warnings
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from pydantic import TypeAdapter
@@ -80,8 +81,10 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
 
     espresso = models.Product(name="V2 Espresso", price=3.25, stock=50)
     latte = models.Product(name="V2 Latte", price=4.75, stock=40)
-    report = models.SalesReport(report_type="daily", total_sales=128.5, created_at=ts)
-    db_session.add_all([espresso, latte, report])
+    report = SimpleNamespace(
+        id=1, report_type="daily", total_sales=128.5, created_at=ts
+    )
+    db_session.add_all([espresso, latte])
     db_session.flush()
 
     order = models.Order(user_id=user.id, status="pending", created_at=ts)
@@ -116,6 +119,7 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
             "id": order.items[0].id,
             "product_id": espresso.id,
             "quantity": 2,
+            "subtotal": 6.5,
             "product": {
                 "id": espresso.id,
                 "name": "V2 Espresso",
@@ -154,6 +158,7 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
             "id": order.id,
             "status": "pending",
             "created_at": ts,
+            "total_price": 0.0,
         }
 
         adapter = TypeAdapter(list[schemas.OrderSummaryOut])
@@ -161,12 +166,10 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
         validated_from_attrs = adapter.validate_python(rows, from_attributes=True)
         assert validated_default == validated_from_attrs
         assert adapter.dump_python(validated_default) == [
-            {"id": order.id, "status": "pending", "created_at": ts}
+            {"id": order.id, "status": "pending", "created_at": ts, "total_price": 0.0}
         ]
 
     assert _filter_pydantic_legacy_warnings(recorded) == []
-    db_session.query(models.SalesReport).delete()
-    db_session.commit()
 
 
 def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
@@ -215,13 +218,17 @@ def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
                 "status",
                 "created_at",
                 "items",
+                "total_price",
             }
+            assert created_order["total_price"] == 23.0
 
             list_resp = client.get("/orders/", headers=headers)
             assert list_resp.status_code == 200
             summaries = list_resp.json()
             assert any(
-                s["id"] == order_id and set(s.keys()) == {"id", "status", "created_at"}
+                s["id"] == order_id
+                and set(s.keys()) == {"id", "status", "created_at", "total_price"}
+                and s["total_price"] == 23.0
                 for s in summaries
             )
 

@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 
 # ---------- Users ----------
@@ -48,6 +48,13 @@ class OrderStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+CREATABLE_ORDER_STATUSES = {
+    OrderStatus.PENDING.value,
+    OrderStatus.IN_PROGRESS.value,
+    OrderStatus.COMPLETED.value,
+}
+
+
 class OrderItemBase(BaseModel):
     product_id: int
     quantity: int
@@ -59,14 +66,34 @@ class OrderItemCreate(OrderItemBase):
 
 # Order creation no longer requires user_id; we take it from token
 class OrderCreate(BaseModel):
-    status: str | None = "pending"
+    status: str | None = OrderStatus.PENDING.value
     items: list[OrderItemCreate]
+
+    @field_validator("status")
+    @classmethod
+    def validate_initial_status(cls, value: str | None) -> str:
+        if value is None:
+            return OrderStatus.PENDING.value
+        if value not in CREATABLE_ORDER_STATUSES:
+            raise ValueError(
+                "Initial order status must be one of: pending, in_progress, completed"
+            )
+        return value
 
 
 class OrderItemOut(OrderItemBase):
     id: int
     product: ProductOut
+    subtotal: float = 0.0
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def compute_subtotal(self) -> "OrderItemOut":
+        if self.product is not None:
+            self.subtotal = round(float(self.product.price) * self.quantity, 2)
+        else:
+            self.subtotal = 0.0
+        return self
 
 
 class OrderBase(BaseModel):
@@ -77,7 +104,17 @@ class OrderSummaryOut(BaseModel):
     id: int
     status: str | None = "pending"
     created_at: datetime
+    total_price: float = 0.0
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("total_price", mode="before")
+    @classmethod
+    def normalize_total_price(cls, value: object) -> float:
+        if value is None:
+            return 0.0
+        if isinstance(value, (int, float)):
+            return round(float(value), 2)
+        return round(float(str(value)), 2)
 
 
 class OrderOut(OrderBase):
@@ -85,7 +122,13 @@ class OrderOut(OrderBase):
     user_id: int | None = None
     created_at: datetime
     items: list[OrderItemOut]
+    total_price: float = 0.0
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def compute_total_price(self) -> "OrderOut":
+        self.total_price = round(sum(item.subtotal for item in self.items), 2)
+        return self
 
 
 # ---------- Reports ----------

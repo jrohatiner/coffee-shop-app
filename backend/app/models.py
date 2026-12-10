@@ -64,7 +64,9 @@ class Product(Base):
 class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
+        Index("ix_orders_created_at_id", "created_at", "id"),
         Index("ix_orders_status_created_at", "status", "created_at"),
+        Index("ix_orders_status_created_at_id", "status", "created_at", "id"),
         Index("ix_orders_user_id_created_at_id", "user_id", "created_at", "id"),
         Index(
             "ix_orders_user_id_status_created_at_id",
@@ -103,22 +105,3 @@ class OrderItem(Base):
     quantity: Mapped[int] = mapped_column(Integer)
     order: Mapped[Order] = relationship("Order", back_populates="items")
     product: Mapped[Product | None] = relationship("Product")
-
-
-class SalesReport(Base):
-    __tablename__ = "sales_reports"
-    __table_args__ = (
-        Index(
-            "ix_sales_reports_report_type_created_at",
-            "report_type",
-            "created_at",
-            unique=True,
-        ),
-    )
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    report_type: Mapped[str] = mapped_column(String)  # daily/weekly/monthly/lifetime
-    total_sales: Mapped[float] = mapped_column(Float)
-    active_order_count: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
-    )
-    created_at: Mapped[datetime] = mapped_column(_UTCDateTime, default=_utc_now)

@@ -1,11 +1,14 @@
+import base64
+import binascii
+import json
 from collections.abc import Sequence
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import Select, case, false, insert, select, update
+from sqlalchemy import Select, case, false, func, insert, select, tuple_, update
 from sqlalchemy.engine import CursorResult, Row
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -24,12 +27,77 @@ router = APIRouter()
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+MAX_LEGACY_OFFSET = 1000
 WRITE_BATCH_SIZE = 500
 ALLOWED_ORDER_STATUSES = {s.value for s in schemas.OrderStatus}
+ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    schemas.OrderStatus.PENDING.value: {schemas.OrderStatus.IN_PROGRESS.value},
+    schemas.OrderStatus.IN_PROGRESS.value: {schemas.OrderStatus.COMPLETED.value},
+}
+
+
+def _encode_order_cursor(created_at: datetime, order_id: int) -> str:
+    utc_dt = (
+        created_at.replace(tzinfo=UTC)
+        if created_at.tzinfo is None
+        else created_at.astimezone(UTC)
+    )
+    payload = json.dumps(
+        {"created_at": utc_dt.isoformat(), "id": order_id},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_order_cursor(cursor: str) -> tuple[datetime, int]:
+    if not cursor or cursor.strip() != cursor:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid cursor") from None
+
+    if not isinstance(data, dict) or set(data.keys()) != {"created_at", "id"}:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+
+    raw_created_at = data.get("created_at")
+    raw_id = data.get("id")
+    if (
+        not isinstance(raw_created_at, str)
+        or isinstance(raw_id, bool)
+        or not isinstance(raw_id, int)
+        or raw_id <= 0
+    ):
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+
+    try:
+        parsed_dt = datetime.fromisoformat(raw_created_at)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid cursor") from None
+
+    if parsed_dt.tzinfo is not None:
+        parsed_dt = parsed_dt.astimezone(UTC).replace(tzinfo=None)
+    return parsed_dt, raw_id
+
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
 AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context)]
+
+
+def _compute_order_total(order: models.Order | schemas.OrderOut) -> float:
+    if isinstance(order, schemas.OrderOut):
+        return round(float(order.total_price), 2)
+    return round(
+        sum(
+            float(it.product.price) * it.quantity
+            for it in order.items
+            if it.product is not None
+        ),
+        2,
+    )
 
 
 def _serialize_order_summary(
@@ -39,6 +107,7 @@ def _serialize_order_summary(
         id=order.id,
         status=order.status,
         created_at=order.created_at,
+        total_price=_compute_order_total(order),
     )
     encoded: dict[str, Any] = jsonable_encoder(summary)
     return encoded
@@ -78,6 +147,7 @@ def _serialize_order(order: models.Order) -> schemas.OrderOut:
                 product_id=it.product_id,
                 quantity=it.quantity,
                 product=None,
+                subtotal=0.0,
             )
         items_out.append(item_out)
 
@@ -87,6 +157,7 @@ def _serialize_order(order: models.Order) -> schemas.OrderOut:
         status=order.status,
         created_at=order.created_at,
         items=items_out,
+        total_price=round(sum(item.subtotal for item in items_out), 2),
     )
 
 
@@ -466,64 +537,73 @@ def get_order(
     return _serialize_order(order)
 
 
-@router.put("/{order_id}", response_model=schemas.OrderOut)
-def update_order(
+def _update_order_sync(
     order_id: int,
     status: str,
-    db: DbSession,
-    current_user: CurrentUser,
+    auth_ctx: auth.AsyncAuthContext,
+    request: Request,
+) -> tuple[schemas.OrderOut, dict[str, Any]]:
+    with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        order = (
+            db.scalars(_orders_with_details_query().where(models.Order.id == order_id))
+            .unique()
+            .first()
+        )
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found")
+
+        if not (current_user.is_manager or order.user_id == current_user.id):
+            raise HTTPException(
+                status_code=403, detail="Not authorized to update this order"
+            )
+
+        if status not in ALLOWED_ORDER_STATUSES:
+            raise HTTPException(status_code=400, detail="Invalid order status")
+
+        if status == schemas.OrderStatus.CANCELLED.value:
+            raise HTTPException(
+                status_code=400,
+                detail="Use the cancel endpoint to cancel an order",
+            )
+
+        allowed_next = ALLOWED_STATUS_TRANSITIONS.get(order.status, set())
+        if status not in allowed_next:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot transition order from '{order.status}' to '{status}'",
+            )
+
+        order.status = status
+        db.flush()
+        order_out = _serialize_order(order)
+        db.commit()
+
+    order_summary = _serialize_order_summary(order_out)
+    return order_out, order_summary
+
+
+@router.put("/{order_id}", response_model=schemas.OrderOut)
+async def update_order(
+    order_id: int,
+    status: str,
+    request: Request,
+    auth_ctx: AsyncAuth,
 ) -> schemas.OrderOut:
-    order = db.scalars(
-        select(models.Order).where(models.Order.id == order_id).with_for_update()
-    ).first()
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found")
-
-    if not (current_user.is_manager or order.user_id == current_user.id):
-        raise HTTPException(
-            status_code=403, detail="Not authorized to update this order"
-        )
-
-    if status not in ALLOWED_ORDER_STATUSES:
-        raise HTTPException(status_code=400, detail="Invalid order status")
-
-    items = list(
-        db.scalars(
-            select(models.OrderItem)
-            .options(joinedload(models.OrderItem.product))
-            .where(models.OrderItem.order_id == order_id)
-            .order_by(models.OrderItem.id)
-        )
-        .unique()
-        .all()
+    order_out, order_summary = await run_in_threadpool(
+        _update_order_sync,
+        order_id,
+        status,
+        auth_ctx,
+        request,
     )
-    set_committed_value(order, "items", items)
-
-    previous_status = order.status
-    was_active = previous_status != schemas.OrderStatus.CANCELLED.value
-    is_active = status != schemas.OrderStatus.CANCELLED.value
-
-    order.status = status
-    db.flush()
-
-    if was_active != is_active:
-        active_items = [it for it in items if it.product is not None]
-        order_total = sum(
-            it.quantity * float(it.product.price)
-            for it in active_items
-            if it.product is not None
-        )
-        sales_rollups.record_order_status_transition(
-            db,
-            order,
-            was_active=was_active,
-            is_active=is_active,
-            order_total=order_total,
-            has_active_items=bool(active_items),
-        )
-
-    order_out = _serialize_order(order)
-    db.commit()
+    skip_sid = get_request_socket_id(request)
+    enqueue_broadcast(
+        "order_updated",
+        order_summary,
+        room=get_order_event_rooms(order_out.user_id),
+        skip_sid=skip_sid,
+    )
     return order_out
 
 
@@ -547,11 +627,44 @@ def list_orders(
         int,
         Query(
             ge=0,
-            description="Number of orders to skip (must be >= 0)",
+            le=MAX_LEGACY_OFFSET,
+            description=(
+                f"Legacy offset (0..{MAX_LEGACY_OFFSET}); prefer cursor pagination"
+            ),
         ),
     ] = 0,
-) -> Sequence[Row[tuple[int, str, datetime]]]:
-    stmt = select(models.Order.id, models.Order.status, models.Order.created_at)
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
+        ),
+    ] = None,
+) -> Sequence[Row[tuple[int, str, datetime, float]]]:
+    if cursor is not None and offset > 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot combine 'cursor' with non-zero 'offset'",
+        )
+
+    total_price_subquery = (
+        select(
+            func.coalesce(
+                func.sum(models.OrderItem.quantity * models.Product.price),
+                0.0,
+            )
+        )
+        .select_from(models.OrderItem)
+        .join(models.Product, models.Product.id == models.OrderItem.product_id)
+        .where(models.OrderItem.order_id == models.Order.id)
+        .correlate(models.Order)
+        .scalar_subquery()
+    )
+    stmt = select(
+        models.Order.id,
+        models.Order.status,
+        models.Order.created_at,
+        total_price_subquery.label("total_price"),
+    )
     if not current_user.is_manager:
         if current_user.id is None:
             stmt = stmt.where(false())
@@ -566,11 +679,23 @@ def list_orders(
             models.Order.created_at >= start_dt,
             models.Order.created_at < next_day_dt,
         )
-    rows = db.execute(
-        stmt.order_by(models.Order.created_at.desc(), models.Order.id.desc())
-        .offset(offset)
-        .limit(limit + 1)
-    ).all()
+    if cursor is not None:
+        cursor_created_at, cursor_id = _decode_order_cursor(cursor)
+        stmt = stmt.where(
+            tuple_(models.Order.created_at, models.Order.id)
+            < (cursor_created_at, cursor_id)
+        )
+
+    ordered_stmt = stmt.order_by(models.Order.created_at.desc(), models.Order.id.desc())
+    if cursor is None and offset > 0:
+        ordered_stmt = ordered_stmt.offset(offset)
+    rows = db.execute(ordered_stmt.limit(limit + 1)).all()
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
     response.headers["X-Has-More"] = "true" if has_more else "false"
-    return rows[:limit]
+    if has_more and page_rows:
+        last_row = page_rows[-1]
+        response.headers["X-Next-Cursor"] = _encode_order_cursor(
+            last_row[2], last_row[0]
+        )
+    return page_rows

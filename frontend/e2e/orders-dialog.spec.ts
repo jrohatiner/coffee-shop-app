@@ -442,6 +442,8 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
       const dlg = document.querySelector('dialog')
       const card = dlg?.firstElementChild as HTMLElement | null
       const ul = dlg?.querySelector('ul')
+      const contentBottomEl =
+        (ul?.nextElementSibling as HTMLElement | null) ?? ul
       const closeBtn = dlg?.querySelector('button')
       return {
         scrollWidth: document.documentElement.scrollWidth,
@@ -449,10 +451,10 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
           ? Math.round(routeRoot.getBoundingClientRect().width)
           : null,
         closeButtonGap:
-          closeBtn && ul
+          closeBtn && contentBottomEl
             ? Math.round(
                 closeBtn.getBoundingClientRect().top -
-                  ul.getBoundingClientRect().bottom
+                  contentBottomEl.getBoundingClientRect().bottom
               )
             : null,
         closeButtonWidth: closeBtn?.getBoundingClientRect().width ?? 0,
