@@ -224,13 +224,12 @@ test.describe('500-product catalog pagination and windowing', () => {
       Math.abs(midMetrics.scrollHeight - initialMetrics.scrollHeight)
     ).toBeLessThanOrEqual(16)
 
-    // Select quantity on mid-catalog row and change Order Status
+    // Select quantity on mid-catalog row and verify off-screen cart selection is preserved
     const row201 = pickerScroller
       .locator('div.border.rounded.p-2')
       .filter({ hasText: 'Catalog Drink #201' })
       .first()
     await row201.locator('input[type="number"]').fill('1')
-    await page.getByLabel('Order Status').selectOption('in_progress')
 
     await expect(page.locator('main ul')).toContainText('Catalog Drink #1')
     await expect(page.locator('main ul')).toContainText('Catalog Drink #201')

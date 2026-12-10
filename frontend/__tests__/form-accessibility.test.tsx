@@ -321,7 +321,7 @@ describe('Reconciled page forms accessibility and error handling', () => {
     })
 
     assertUniqueControlIdsAndLabels(renderer.root)
-    assert.equal(renderer.root.findAllByType('select').length, 3)
+    assert.equal(renderer.root.findAllByType('select').length, 2)
 
     // Submitting empty cart shows FormErrorBanner; adding qty > 0 clears it
     const createOrderBtn = renderer.root

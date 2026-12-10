@@ -1,15 +1,10 @@
 from unittest.mock import AsyncMock, patch
 
-from app import auth
-
-
-def _auth_headers(username: str) -> dict[str, str]:
-    token = auth.create_access_token({"sub": username})
-    return {"Authorization": f"Bearer {token}"}
+from tests.harness import auth_headers
 
 
 def test_all_six_rest_routers_mounted_under_api_and_legacy_root(client, db_session):
-    manager_headers = _auth_headers("manager")
+    manager_headers = auth_headers("manager")
 
     # 1. Auth (/api/auth/me and /auth/me)
     for prefix in ("/api", ""):
@@ -44,7 +39,7 @@ def test_all_six_rest_routers_mounted_under_api_and_legacy_root(client, db_sessi
 
 
 def test_inventory_orders_and_users_complete_without_307_redirects(client, db_session):
-    manager_headers = _auth_headers("manager")
+    manager_headers = auth_headers("manager")
 
     with (
         patch("app.routers.inventory.sio.emit", new_callable=AsyncMock),
@@ -175,7 +170,7 @@ def test_inventory_orders_and_users_complete_without_307_redirects(client, db_se
 def test_collection_routes_preserve_auth_and_manager_guards_without_redirects(
     client, db_session
 ):
-    staff_headers = _auth_headers("staff")
+    staff_headers = auth_headers("staff")
 
     # Unauthenticated requests return 401 directly (never 307) on both forms
     for path in (
@@ -266,7 +261,7 @@ def test_cross_origin_canonical_collection_requests_avoid_redirect_preflights(
 ):
     origin = "http://localhost:3000"
     manager_headers = {
-        **_auth_headers("manager"),
+        **auth_headers("manager"),
         "Origin": origin,
     }
 

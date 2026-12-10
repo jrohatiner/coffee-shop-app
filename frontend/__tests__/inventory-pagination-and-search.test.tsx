@@ -65,22 +65,21 @@ const mockSocket = {
   disconnect: jest.fn(),
 }
 
-jest.mock('../hooks/useSocket', () => {
-  const actual = jest.requireActual('../hooks/useSocket')
-  return {
-    ...actual,
-    useSocket: (onReady?: (s: typeof mockSocket) => (() => void) | void) => {
-      React.useEffect(() => {
-        if (onReady) return onReady(mockSocket)
-      }, [onReady])
-      return { current: mockSocket }
-    },
-    useSocketStatus: () => ({
-      status: 'connected',
-      reconnectNow: jest.fn(),
-    }),
-  }
-})
+jest.mock('../hooks/useSocket', () => ({
+  useSocket: (onReady?: (s: typeof mockSocket) => (() => void) | void) => {
+    React.useEffect(() => {
+      if (onReady) return onReady(mockSocket)
+    }, [onReady])
+    return { current: mockSocket }
+  },
+  detachSocketListener: (
+    socket: typeof mockSocket,
+    event: string,
+    cb: Listener
+  ) => {
+    socket.off(event, cb)
+  },
+}))
 
 import Inventory, { ProductRow } from '../pages/inventory'
 import Orders, { ProductPickerRow } from '../pages/orders'
@@ -340,7 +339,9 @@ describe('Server-side inventory pagination and search on staff pages', () => {
 
       expect(
         renderer.root.findByType('ul').findAllByType('li').map(getText)
-      ).toEqual([`${firstProduct.name}× 2`])
+      ).toEqual([
+        `${firstProduct.name} × 2$${(firstProduct.price * 2).toFixed(2)}`,
+      ])
 
       // Click "Load more products" -> fetches offset=20 and hides button once X-Has-More is false
       const loadMoreBtn = findButtonByLabel(renderer.root, 'Load more products')
@@ -369,7 +370,9 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       })
       expect(
         renderer.root.findByType('ul').findAllByType('li').map(getText)
-      ).toEqual([`${firstProduct.name}× 2`])
+      ).toEqual([
+        `${firstProduct.name} × 2$${(firstProduct.price * 2).toFixed(2)}`,
+      ])
 
       // Incoming stock_update must NOT append unrelated off-page products, and removes deleted cart items
       const pickerCountBefore =

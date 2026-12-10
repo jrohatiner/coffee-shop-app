@@ -11,15 +11,15 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': '*',
   'Access-Control-Allow-Methods': '*',
-  'Access-Control-Expose-Headers': 'x-has-more',
+  'Access-Control-Expose-Headers': 'x-has-more, x-next-cursor',
 }
 
 const API_PREFIXES = ['/orders', '/inventory', '/users']
 
 function getApiPath(url: URL): string | null {
-  const pathname = url.pathname.replace(/\/+$/, '') || '/'
-  if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return pathname.slice(4) || '/'
+  const normalized = url.pathname.replace(/\/+$/, '') || '/'
+  if (normalized === '/api' || normalized.startsWith('/api/')) {
+    return normalized.slice(4) || '/'
   }
   if (
     API_PREFIXES.some(
@@ -132,7 +132,10 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
         const urlObj = new URL(route.request().url())
         const status = urlObj.searchParams.get('status') || ''
         const limit = Number(urlObj.searchParams.get('limit') || '20')
-        const offset = Number(urlObj.searchParams.get('offset') || '0')
+        const cursor = urlObj.searchParams.get('cursor')
+        const offset = cursor
+          ? Number(cursor)
+          : Number(urlObj.searchParams.get('offset') || '0')
 
         const filtered = status
           ? allOrders.filter((o) => o.status === status)
@@ -142,7 +145,11 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
 
         await route.fulfill({
           status: 200,
-          headers: { ...CORS_HEADERS, 'x-has-more': String(hasMore) },
+          headers: {
+            ...CORS_HEADERS,
+            'x-has-more': String(hasMore),
+            ...(hasMore ? { 'x-next-cursor': String(offset + limit) } : {}),
+          },
           contentType: 'application/json',
           body: JSON.stringify(slice),
         })

@@ -21,9 +21,8 @@ export interface TsxTokenViolation {
   message: string
 }
 
-export type TokenViolation = TsxTokenViolation
-
 export const BANNED_TOKEN_REPLACEMENTS: Readonly<Record<string, string>>
+
 export function parseTailwindToken(token: string): ParsedTailwindToken
 export function findBannedClassesInString(
   classString: string

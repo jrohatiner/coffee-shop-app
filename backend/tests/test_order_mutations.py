@@ -24,17 +24,17 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from tests.conftest import (  # noqa: E402
-    build_test_engine,
+from tests.harness import (  # noqa: E402
     get_configured_database_url,
-    reset_test_database,
+    isolated_db_env,
+    override_app_db,
 )
 
 if get_configured_database_url() is None:
     os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 
 from app import auth, database, models  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
+from app.database import Base  # noqa: E402
 from app.routers import orders as orders_router  # noqa: E402
 
 SELECT_RE = re.compile(r"^\s*SELECT\b", re.IGNORECASE | re.DOTALL)
@@ -137,42 +137,35 @@ class QueryTracker:
 
 @pytest.fixture()
 def test_env(monkeypatch):
-    engine = build_test_engine(
+    with isolated_db_env(
         "sqlite://",
         poolclass=StaticPool,
-    )
-    TestingSessionLocal = sessionmaker(
-        autocommit=False,
-        autoflush=False,
+        drop_on_exit=True,
         expire_on_commit=True,
-        bind=engine,
-    )
-    reset_test_database(engine)
+    ) as (engine, TestingSessionLocal):
+        tracker = QueryTracker()
 
-    tracker = QueryTracker()
+        @event.listens_for(engine, "before_cursor_execute")
+        def _on_execute(conn, cursor, statement, parameters, context, executemany):
+            tracker.statements.append(statement)
+            tracker.executemany_flags.append(bool(executemany))
 
-    @event.listens_for(engine, "before_cursor_execute")
-    def _on_execute(conn, cursor, statement, parameters, context, executemany):
-        tracker.statements.append(statement)
-        tracker.executemany_flags.append(bool(executemany))
+        @event.listens_for(TestingSessionLocal, "do_orm_execute")
+        def _on_orm_execute(orm_execute_state):
+            if (
+                orm_execute_state.is_select
+                or orm_execute_state.is_insert
+                or orm_execute_state.is_update
+            ):
+                compiled = str(
+                    orm_execute_state.statement.compile(dialect=postgresql.dialect())
+                )
+                tracker.pg_statements.append(compiled)
 
-    @event.listens_for(TestingSessionLocal, "do_orm_execute")
-    def _on_orm_execute(orm_execute_state):
-        if (
-            orm_execute_state.is_select
-            or orm_execute_state.is_insert
-            or orm_execute_state.is_update
-        ):
-            compiled = str(
-                orm_execute_state.statement.compile(dialect=postgresql.dialect())
-            )
-            tracker.pg_statements.append(compiled)
+        @event.listens_for(TestingSessionLocal, "after_commit")
+        def _on_commit(session):
+            tracker.commits += 1
 
-    @event.listens_for(TestingSessionLocal, "after_commit")
-    def _on_commit(session):
-        tracker.commits += 1
-
-    try:
         # Seed user and 15 distinct products
         seed_db = TestingSessionLocal()
         try:
@@ -216,24 +209,15 @@ def test_env(monkeypatch):
         app = FastAPI()
         app.include_router(orders_router.router, prefix="/orders")
 
-        def _override_get_db():
-            db = TestingSessionLocal()
-            try:
-                yield db
-            finally:
-                db.close()
-
         def _override_current_user():
             return models.User(id=user_id, username="barista", is_manager=False)
 
-        previous_overrides = dict(app.dependency_overrides)
-        app.dependency_overrides[get_db] = _override_get_db
         app.dependency_overrides[auth.get_current_user] = _override_current_user
 
-        client = TestClient(app)
-        tracker.reset()
+        with override_app_db(app, TestingSessionLocal):
+            client = TestClient(app)
+            tracker.reset()
 
-        try:
             yield {
                 "app": app,
                 "client": client,
@@ -243,13 +227,6 @@ def test_env(monkeypatch):
                 "emit_mock": emit_mock,
                 "emit_events": emit_events,
             }
-        finally:
-            app.dependency_overrides.clear()
-            app.dependency_overrides.update(previous_overrides)
-    finally:
-        if engine.dialect.name != "postgresql":
-            Base.metadata.drop_all(bind=engine)
-        engine.dispose()
 
 
 def _resolve_reachable_postgres_url() -> str | None:
@@ -362,38 +339,28 @@ def pg_test_env(monkeypatch):
     app = FastAPI()
     app.include_router(orders_router.router, prefix="/orders")
 
-    def _override_get_db():
-        db = PgSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
     def _override_current_user():
         return models.User(id=user_id, username="barista", is_manager=False)
 
-    previous_overrides = dict(app.dependency_overrides)
-    app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[auth.get_current_user] = _override_current_user
 
-    client = TestClient(app)
-    tracker.reset()
-
     try:
-        yield {
-            "app": app,
-            "engine": engine,
-            "client": client,
-            "SessionLocal": PgSessionLocal,
-            "tracker": tracker,
-            "user_id": user_id,
-            "other_user_id": other_user_id,
-            "product_ids": product_ids,
-            "emit_events": emit_events,
-        }
+        with override_app_db(app, PgSessionLocal):
+            client = TestClient(app)
+            tracker.reset()
+
+            yield {
+                "app": app,
+                "engine": engine,
+                "client": client,
+                "SessionLocal": PgSessionLocal,
+                "tracker": tracker,
+                "user_id": user_id,
+                "other_user_id": other_user_id,
+                "product_ids": product_ids,
+                "emit_events": emit_events,
+            }
     finally:
-        app.dependency_overrides.clear()
-        app.dependency_overrides.update(previous_overrides)
         engine.dispose()
         with admin_engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
@@ -427,7 +394,7 @@ def test_multi_item_create_and_cancel_batch_product_queries_and_single_commit(te
     assert len(tracker.order_inserts) == 1
     assert len(tracker.order_item_inserts) == 1
     assert len(tracker.updates) == 1
-    assert len(tracker.inserts) == 2
+    assert len(tracker.inserts) == 6  # orders + order_items + 4 rollup upserts
     assert "FOR UPDATE" in tracker.pg_product_selects[0]
     assert len(tracker.pg_product_updates) == 1
     assert "CASE" in tracker.pg_product_updates[0].upper()
@@ -457,7 +424,7 @@ def test_multi_item_create_and_cancel_batch_product_queries_and_single_commit(te
     assert len(tracker.order_updates) == 1
     assert len(tracker.product_updates) == 1
     assert len(tracker.updates) == 2
-    assert len(tracker.inserts) == 0
+    assert len(tracker.inserts) == 4  # 4 rollup upserts
     assert "FOR UPDATE" in tracker.pg_product_selects[0]
     assert len(tracker.pg_order_updates) == 1
     assert len(tracker.pg_product_updates) == 1
@@ -469,6 +436,7 @@ def test_multi_item_create_and_cancel_batch_product_queries_and_single_commit(te
             "id": order_id,
             "status": "cancelled",
             "created_at": cancelled["created_at"],
+            "total_price": cancelled["total_price"],
             "order_id": order_id,
         },
     )
@@ -525,7 +493,7 @@ def test_constant_product_select_count_across_cart_sizes(test_env, item_count):
     assert len(tracker.order_inserts) == 1
     assert len(tracker.order_item_inserts) == 1
     assert len(tracker.updates) == 1
-    assert len(tracker.inserts) == 2
+    assert len(tracker.inserts) == 6  # orders + order_items + 4 rollup upserts
     assert len(tracker.pg_product_selects) == 1
     assert len(tracker.pg_product_updates) == 1
     assert len(tracker.pg_order_item_inserts) == 1
@@ -544,7 +512,7 @@ def test_constant_product_select_count_across_cart_sizes(test_env, item_count):
     assert len(tracker.order_updates) == 1
     assert len(tracker.product_updates) == 1
     assert len(tracker.updates) == 2
-    assert len(tracker.inserts) == 0
+    assert len(tracker.inserts) == 4  # 4 rollup upserts
     assert len(tracker.pg_product_selects) == 1
     assert len(tracker.pg_order_updates) == 1
     assert len(tracker.pg_product_updates) == 1
@@ -574,7 +542,7 @@ def test_constant_write_and_select_counts_across_cart_sizes_on_postgresql(
     created = create_resp.json()
     assert len(created["items"]) == item_count
     assert [it["product"]["stock"] for it in created["items"]] == [48] * item_count
-    assert len(tracker.statements) == 4
+    assert len(tracker.statements) == 10
     assert len(tracker.product_selects) == 1
     assert "FOR UPDATE" in tracker.product_selects[0].upper()
     assert len(tracker.product_updates) == 1
@@ -593,7 +561,7 @@ def test_constant_write_and_select_counts_across_cart_sizes_on_postgresql(
     assert cancelled["status"] == "cancelled"
     assert len(cancelled["items"]) == item_count
     assert [it["product"]["stock"] for it in cancelled["items"]] == [50] * item_count
-    assert len(tracker.statements) == 5
+    assert len(tracker.statements) == 10
     assert len(tracker.order_selects) == 1
     assert len(tracker.order_item_selects) == 1
     assert len(tracker.product_selects) == 1
@@ -1152,169 +1120,157 @@ def test_large_cart_chunks_bulk_writes_at_500_rows(test_env):
 
 def test_concurrent_cancels_restock_once_and_handle_status_races(tmp_path, monkeypatch):
     db_file = tmp_path / "concurrent_cancel.db"
-    engine = build_test_engine(
+    with isolated_db_env(
         f"sqlite:///{db_file}",
         sqlite_connect_args={"timeout": 30.0},
+        sqlite_wal=True,
+        sqlite_synchronous_normal=True,
         poolclass=QueuePool,
         pool_size=8,
         max_overflow=8,
-    )
-
-    if engine.dialect.name == "sqlite":
-
-        @event.listens_for(engine, "connect")
-        def _set_wal(dbapi_conn, _record):
-            cur = dbapi_conn.cursor()
-            cur.execute("PRAGMA journal_mode=WAL")
-            cur.execute("PRAGMA synchronous=NORMAL")
-            cur.close()
-
-    reset_test_database(engine)
-    ConcurrentSessionLocal = sessionmaker(
-        autocommit=False, autoflush=False, expire_on_commit=True, bind=engine
-    )
-
-    seed_db = ConcurrentSessionLocal()
-    try:
-        user = models.User(username="barista", hashed_password="h", is_manager=False)
-        products = [
-            models.Product(name=f"Concurrent Coffee #{i}", price=4.0, stock=20)
-            for i in range(1, 6)
-        ]
-        seed_db.add_all([user, *products])
-        seed_db.commit()
-        user_id = user.id
-        product_ids = [p.id for p in products]
-    finally:
-        seed_db.close()
-
-    emit_lock = threading.Lock()
-    emitted: list[tuple[str, Any]] = []
-
-    async def _record_emit(event_name: str, data: Any = None, *args, **kwargs):
-        with emit_lock:
-            emitted.append((event_name, data))
-
-    monkeypatch.setattr(orders_router.sio, "emit", _record_emit)
-
-    local_app = FastAPI()
-    local_app.include_router(orders_router.router, prefix="/orders")
-
-    def _override_db():
-        db = ConcurrentSessionLocal()
+        expire_on_commit=True,
+    ) as (_, ConcurrentSessionLocal):
+        seed_db = ConcurrentSessionLocal()
         try:
-            yield db
-        finally:
-            db.close()
-
-    local_app.dependency_overrides[get_db] = _override_db
-    local_app.dependency_overrides[auth.get_current_user] = lambda: models.User(
-        id=user_id, username="barista", is_manager=False
-    )
-
-    try:
-        with TestClient(local_app) as base_client:
-            created = base_client.post(
-                "/orders/",
-                json={
-                    "items": [{"product_id": pid, "quantity": 3} for pid in product_ids]
-                },
-            ).json()
-            order_id = created["id"]
-
-        emitted.clear()
-        worker_count = 6
-        barrier = threading.Barrier(worker_count)
-
-        def _cancel_worker() -> tuple[int, dict[str, Any]]:
-            with TestClient(local_app) as worker_client:
-                barrier.wait(timeout=5.0)
-                r = worker_client.post(f"/orders/{order_id}/cancel")
-                return r.status_code, r.json()
-
-        with ThreadPoolExecutor(max_workers=worker_count) as pool:
-            results = list(pool.map(lambda _: _cancel_worker(), range(worker_count)))
-
-        assert [code for code, _ in results] == [200] * worker_count
-        for _, payload in results:
-            assert payload["status"] == "cancelled"
-            assert [it["product"]["stock"] for it in payload["items"]] == [20] * 5
-
-        assert [name for name, _ in emitted] == ["stock_update", "order_cancelled"]
-
-        check_db = ConcurrentSessionLocal()
-        try:
-            stocks = [
-                p.stock
-                for p in check_db.query(models.Product)
-                .order_by(models.Product.id)
-                .all()
+            user = models.User(
+                username="barista", hashed_password="h", is_manager=False
+            )
+            products = [
+                models.Product(name=f"Concurrent Coffee #{i}", price=4.0, stock=20)
+                for i in range(1, 6)
             ]
-            assert stocks == [20] * 5
+            seed_db.add_all([user, *products])
+            seed_db.commit()
+            user_id = user.id
+            product_ids = [p.id for p in products]
         finally:
-            check_db.close()
+            seed_db.close()
 
-        # Deterministic race: order marked "completed" right before conditional UPDATE
-        with TestClient(local_app) as race_client:
-            created_race = race_client.post(
-                "/orders/",
-                json={
-                    "items": [
-                        {"product_id": product_ids[0], "quantity": 2},
-                        {"product_id": product_ids[1], "quantity": 4},
-                    ]
-                },
-            ).json()
-            race_order_id = created_race["id"]
+        emit_lock = threading.Lock()
+        emitted: list[tuple[str, Any]] = []
+
+        async def _record_emit(event_name: str, data: Any = None, *args, **kwargs):
+            with emit_lock:
+                emitted.append((event_name, data))
+
+        monkeypatch.setattr(orders_router.sio, "emit", _record_emit)
+
+        local_app = FastAPI()
+        local_app.include_router(orders_router.router, prefix="/orders")
+        local_app.dependency_overrides[auth.get_current_user] = lambda: models.User(
+            id=user_id, username="barista", is_manager=False
+        )
+
+        with override_app_db(local_app, ConcurrentSessionLocal):
+            with TestClient(local_app) as base_client:
+                created = base_client.post(
+                    "/orders/",
+                    json={
+                        "items": [
+                            {"product_id": pid, "quantity": 3} for pid in product_ids
+                        ]
+                    },
+                ).json()
+                order_id = created["id"]
+
             emitted.clear()
+            worker_count = 6
+            barrier = threading.Barrier(worker_count)
 
-            flipped = False
+            def _cancel_worker() -> tuple[int, dict[str, Any]]:
+                with TestClient(local_app) as worker_client:
+                    barrier.wait(timeout=5.0)
+                    r = worker_client.post(f"/orders/{order_id}/cancel")
+                    return r.status_code, r.json()
 
-            def _flip_to_completed(orm_execute_state):
-                nonlocal flipped
-                if not flipped and orm_execute_state.is_update:
-                    stmt_str = str(orm_execute_state.statement)
-                    if "orders" in stmt_str:
-                        flipped = True
-                        other_db = ConcurrentSessionLocal()
-                        try:
-                            other_db.query(models.Order).filter(
-                                models.Order.id == race_order_id
-                            ).update({"status": "completed"})
-                            other_db.commit()
-                        finally:
-                            other_db.close()
-
-            event.listen(ConcurrentSessionLocal, "do_orm_execute", _flip_to_completed)
-            try:
-                race_resp = race_client.post(f"/orders/{race_order_id}/cancel")
-            finally:
-                event.remove(
-                    ConcurrentSessionLocal, "do_orm_execute", _flip_to_completed
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                results = list(
+                    pool.map(lambda _: _cancel_worker(), range(worker_count))
                 )
 
-            assert flipped is True
-            assert race_resp.status_code == 400
-            assert race_resp.json()["detail"] == "Cannot cancel order in current status"
-            assert emitted == []
+            assert [code for code, _ in results] == [200] * worker_count
+            for _, payload in results:
+                assert payload["status"] == "cancelled"
+                assert [it["product"]["stock"] for it in payload["items"]] == [20] * 5
 
-        check_db = ConcurrentSessionLocal()
-        try:
-            p0 = (
-                check_db.query(models.Product)
-                .filter(models.Product.id == product_ids[0])
-                .one()
-            )
-            p1 = (
-                check_db.query(models.Product)
-                .filter(models.Product.id == product_ids[1])
-                .one()
-            )
-            assert (p0.stock, p1.stock) == (18, 16)
-        finally:
-            check_db.close()
-    finally:
-        engine.dispose()
+            assert [name for name, _ in emitted] == ["stock_update", "order_cancelled"]
+
+            check_db = ConcurrentSessionLocal()
+            try:
+                stocks = [
+                    p.stock
+                    for p in check_db.query(models.Product)
+                    .order_by(models.Product.id)
+                    .all()
+                ]
+                assert stocks == [20] * 5
+            finally:
+                check_db.close()
+
+            # Deterministic race: order completed right before conditional UPDATE
+            with TestClient(local_app) as race_client:
+                created_race = race_client.post(
+                    "/orders/",
+                    json={
+                        "items": [
+                            {"product_id": product_ids[0], "quantity": 2},
+                            {"product_id": product_ids[1], "quantity": 4},
+                        ]
+                    },
+                ).json()
+                race_order_id = created_race["id"]
+                emitted.clear()
+
+                flipped = False
+
+                def _flip_to_completed(orm_execute_state):
+                    nonlocal flipped
+                    if not flipped and orm_execute_state.is_update:
+                        stmt_str = str(orm_execute_state.statement)
+                        if "orders" in stmt_str:
+                            flipped = True
+                            other_db = ConcurrentSessionLocal()
+                            try:
+                                other_db.query(models.Order).filter(
+                                    models.Order.id == race_order_id
+                                ).update({"status": "completed"})
+                                other_db.commit()
+                            finally:
+                                other_db.close()
+
+                event.listen(
+                    ConcurrentSessionLocal, "do_orm_execute", _flip_to_completed
+                )
+                try:
+                    race_resp = race_client.post(f"/orders/{race_order_id}/cancel")
+                finally:
+                    event.remove(
+                        ConcurrentSessionLocal, "do_orm_execute", _flip_to_completed
+                    )
+
+                assert flipped is True
+                assert race_resp.status_code == 400
+                assert (
+                    race_resp.json()["detail"]
+                    == "Cannot cancel order in current status"
+                )
+                assert emitted == []
+
+            check_db = ConcurrentSessionLocal()
+            try:
+                p0 = (
+                    check_db.query(models.Product)
+                    .filter(models.Product.id == product_ids[0])
+                    .one()
+                )
+                p1 = (
+                    check_db.query(models.Product)
+                    .filter(models.Product.id == product_ids[1])
+                    .one()
+                )
+                assert (p0.stock, p1.stock) == (18, 16)
+            finally:
+                check_db.close()
 
 
 def test_concurrent_cancels_on_postgresql_restock_exactly_once(pg_test_env):
