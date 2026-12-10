@@ -118,7 +118,11 @@ export default function Dashboard() {
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Dashboard</h1>
       {isLoading && !error && (
-        <div role="status" aria-live="polite" className="text-sm text-gray-700">
+        <div
+          role="status"
+          aria-live="polite"
+          className="text-sm text-ink-muted"
+        >
           Loading dashboard summary...
         </div>
       )}

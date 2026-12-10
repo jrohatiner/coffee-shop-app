@@ -149,7 +149,7 @@ export default function OrderDetailModal({
         <div className="break-words">Status: {displayStatus}</div>
         <div>Items:</div>
         {isLoading && !state.error && (
-          <div role="status" className="text-sm text-gray-600">
+          <div role="status" className="text-sm text-ink-subtle">
             Loading order details...
           </div>
         )}
@@ -180,7 +180,7 @@ export default function OrderDetailModal({
                       {it.product?.name ?? 'Item'}
                       {' × '}
                       {it.quantity}{' '}
-                      <span className="text-gray-500">
+                      <span className="text-ink-disabled">
                         ({formatCurrency(unitPrice)} each)
                       </span>
                     </span>
@@ -191,7 +191,7 @@ export default function OrderDetailModal({
                 )
               })}
               {items.length === 0 && (
-                <li className="text-sm text-gray-600">No items</li>
+                <li className="text-sm text-ink-subtle">No items</li>
               )}
             </ul>
             <div className="flex items-center justify-between w-full border-t pt-2 font-semibold">
