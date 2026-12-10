@@ -195,7 +195,7 @@ export default function Users() {
     setIsLoading(true)
     setLoadError(null)
     return api
-      .get('/users')
+      .get('/api/users')
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {

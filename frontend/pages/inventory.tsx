@@ -341,7 +341,7 @@ export default function Inventory() {
     setIsLoading(true)
     setLoadError(null)
     return api
-      .get('/inventory')
+      .get('/api/inventory')
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {

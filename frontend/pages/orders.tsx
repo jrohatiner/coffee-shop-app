@@ -671,7 +671,7 @@ export default function Orders() {
     if (dateFilter) params.date_filter = dateFilter
 
     return api
-      .get('/orders', { params })
+      .get('/api/orders', { params })
       .then((r) => {
         if (seq !== requestSeqRef.current) return
         if (!Array.isArray(r?.data)) {
@@ -728,7 +728,7 @@ export default function Orders() {
     setIsProductsLoading(true)
     setProductsError(null)
     return api
-      .get('/inventory')
+      .get('/api/inventory')
       .then((r) => {
         if (seq !== productsSeqRef.current) return
         if (!Array.isArray(r?.data)) {
