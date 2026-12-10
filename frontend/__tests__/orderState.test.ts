@@ -1,5 +1,6 @@
 import {
   extractOrderStockDelta,
+  formatCurrency,
   hasDeleteDetail,
   OrderSummary,
   parseStockDelta,
@@ -7,6 +8,7 @@ import {
   reconcileCancelledOrder,
   reconcileCreatedOrder,
   reconcileProductsDelta,
+  reconcileUpdatedOrder,
   toOrderSummary,
   toProductItem,
 } from '@/lib/orderState'
@@ -298,5 +300,111 @@ describe('orderState reconciliation', () => {
         items: [{ id: 1, quantity: 2, product: { name: 'Espresso' } }],
       })
     ).toBeNull()
+  })
+
+  it('formats currency values safely and falls back to $0.00', () => {
+    expect(formatCurrency(0)).toBe('$0.00')
+    expect(formatCurrency(11.75)).toBe('$11.75')
+    expect(formatCurrency(3.5)).toBe('$3.50')
+    expect(formatCurrency(undefined)).toBe('$0.00')
+    expect(formatCurrency(null)).toBe('$0.00')
+    expect(formatCurrency(Number.NaN)).toBe('$0.00')
+  })
+
+  it('preserves total_price across toOrderSummary, reconcileCreatedOrder, and reconcileCancelledOrder', () => {
+    const summary = toOrderSummary({
+      id: 50,
+      status: 'pending',
+      created_at: '2026-01-01T12:00:00Z',
+      total_price: 11.75,
+    })
+    expect(summary?.total_price).toBe(11.75)
+
+    const created = reconcileCreatedOrder(
+      [],
+      {
+        id: 51,
+        status: 'pending',
+        created_at: '2026-01-01T12:01:00Z',
+        total_price: 8.5,
+      },
+      { page: 1, pageSize: 20, statusFilter: '' }
+    )
+    expect(created[0].total_price).toBe(8.5)
+
+    const cancelled = reconcileCancelledOrder(
+      created,
+      { order_id: 51 },
+      { statusFilter: '' }
+    )
+    expect(cancelled[0].status).toBe('cancelled')
+    expect(cancelled[0].total_price).toBe(8.5)
+  })
+
+  it('updates status in-place, removes mismatched rows, and inserts into matching page-1 filter via reconcileUpdatedOrder', () => {
+    const base: OrderSummary[] = [
+      {
+        id: 12,
+        status: 'pending',
+        created_at: '2026-01-01T10:12:00Z',
+        total_price: 7.0,
+      },
+      {
+        id: 11,
+        status: 'in_progress',
+        created_at: '2026-01-01T10:11:00Z',
+        total_price: 4.25,
+      },
+    ]
+
+    const unfiltered = reconcileUpdatedOrder(
+      base,
+      {
+        id: 12,
+        status: 'in_progress',
+        created_at: '2026-01-01T10:12:00Z',
+        total_price: 7.0,
+      },
+      { page: 1, pageSize: 20, statusFilter: '' }
+    )
+    expect(unfiltered).toHaveLength(2)
+    expect(unfiltered[0].status).toBe('in_progress')
+    expect(unfiltered[0].total_price).toBe(7.0)
+
+    const removed = reconcileUpdatedOrder(
+      base,
+      {
+        id: 12,
+        status: 'in_progress',
+        created_at: '2026-01-01T10:12:00Z',
+        total_price: 7.0,
+      },
+      { page: 1, pageSize: 20, statusFilter: 'pending' }
+    )
+    expect(removed.map((o) => o.id)).toEqual([11])
+
+    const inserted = reconcileUpdatedOrder(
+      [base[1]],
+      {
+        id: 12,
+        status: 'in_progress',
+        created_at: '2026-01-01T10:12:00Z',
+        total_price: 7.0,
+      },
+      { page: 1, pageSize: 20, statusFilter: 'in_progress' }
+    )
+    expect(inserted.map((o) => o.id)).toEqual([12, 11])
+
+    const duplicate = reconcileUpdatedOrder(
+      inserted,
+      {
+        id: 12,
+        status: 'in_progress',
+        created_at: '2026-01-01T10:12:00Z',
+        total_price: 7.0,
+      },
+      { page: 1, pageSize: 20, statusFilter: 'in_progress' }
+    )
+    expect(duplicate).toBe(inserted)
   })
 })

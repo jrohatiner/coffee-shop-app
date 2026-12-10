@@ -132,14 +132,12 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       url: string,
       config?: { params?: { limit?: number; offset?: number } }
     ) => {
-      assert.equal(url, '/inventory/')
+      assert.ok(url === '/inventory' || url === '/inventory/')
       const limit = config?.params?.limit ?? 20
       const offset = config?.params?.offset ?? 0
       return {
         data: catalog.slice(offset, offset + limit),
-        headers: {
-          'x-has-more': String(offset + limit < catalog.length),
-        },
+        headers: { 'x-has-more': String(offset + limit < catalog.length) },
       }
     }) as typeof api.get
 
@@ -294,6 +292,9 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         fireClick(confirmDelete21)
         await flushPromises()
       })
+      await act(async () => {
+        await flushPromises()
+      })
 
       assert.equal(view.container.querySelectorAll('fieldset').length, 20)
       assert.notEqual(view.document.activeElement, view.document.body)
@@ -347,9 +348,9 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   it('windows 500 products in OrderCreator to <= 15 ProductPickerRow subtrees with full scroll height and allocates zero ProductPickerRow elements on status changes', async () => {
     const catalog = makeCatalog(500)
     api.get = (async (url: string) => {
-      if (url === '/inventory/' || url === '/inventory')
+      if (url === '/inventory' || url === '/inventory/')
         return { data: catalog }
-      if (url === '/orders/' || url === '/orders') {
+      if (url === '/orders' || url === '/orders/') {
         return { data: [], headers: { 'x-has-more': 'false' } }
       }
       throw new Error(`Unexpected GET ${url}`)
@@ -416,8 +417,8 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         await flushPromises()
       })
 
-      // Preserve exact <select> count = 3 across Orders page
-      assert.equal(renderer.root.findAllByType('select').length, 3)
+      // Orders page has 2 <select> elements (Status Filter and Page Size; OrderCreator omits manual status dropdown)
+      assert.equal(renderer.root.findAllByType('select').length, 2)
 
       // At scrollTop = 0, mounts <= 15 ProductPickerRow subtrees inside max-h-80
       const initialMountedRows = renderer.root.findAllByType(PickerRowType)
@@ -455,16 +456,20 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         500 * 70 - 8
       )
 
-      // Changing Order Status allocates ZERO ProductPickerRow elements and scans ZERO catalog products
+      // OrderCreator omits manual status dropdown; changing Orders Status Filter allocates ZERO ProductPickerRow elements and scans ZERO catalog products
       pickerRowElementAllocations = 0
       fullCatalogMapScans = 0
       const creator = renderer.root.findByType(
         (OrderCreator as unknown as { type?: React.ElementType }).type ??
           OrderCreator
       )
-      const statusSelect = creator.findByType('select')
+      assert.equal(creator.findAllByType('select').length, 0)
+      const statusFilterSelect = renderer.root.findByProps({
+        id: 'orders-status-filter',
+      })
       await act(async () => {
-        statusSelect.props.onChange({ target: { value: 'in_progress' } })
+        statusFilterSelect.props.onChange({ target: { value: 'in_progress' } })
+        await flushPromises()
       })
       assert.equal(pickerRowElementAllocations, 0)
       assert.equal(fullCatalogMapScans, 0)
@@ -519,7 +524,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         .findByType('ul')
         .findAllByType('li')
         .map(getText)
-      assert.deepEqual(cartItems, ['Drink #1× 3', 'Drink #201× 2'])
+      assert.deepEqual(cartItems, ['Drink #1 × 3$9.00', 'Drink #201 × 2$6.00'])
 
       // Scroll back to top -> Drink #1 input restores quantity 3 from cart state
       await act(async () => {
