@@ -25,8 +25,14 @@ import {
   TableRowHeader,
   TableCell,
 } from '../components/ui/Table'
+import LiveSyncBanner from '../components/LiveSyncBanner'
 import OrderDetailModal from '../components/OrderDetailModal'
-import { detachSocketListener, useSocket } from '../hooks/useSocket'
+import {
+  detachSocketListener,
+  SocketConnectionStatus,
+  useSocket,
+  useSocketStatus,
+} from '../hooks/useSocket'
 import {
   shouldTrackLocalEcho,
   useLocalEchoSuppression,
@@ -1318,6 +1324,29 @@ export default function Orders() {
   )
 
   useSocket(handleSocketReady, Boolean(username), 'orders')
+  const { status: socketStatus } = useSocketStatus()
+  const prevSocketStatusRef = useRef<SocketConnectionStatus>(socketStatus)
+  const hasConnectedOnceRef = useRef(socketStatus === 'connected')
+
+  useEffect(() => {
+    const prev = prevSocketStatusRef.current
+    prevSocketStatusRef.current = socketStatus
+    if (socketStatus === 'connected') {
+      const wasDisconnected =
+        hasConnectedOnceRef.current &&
+        (prev === 'disconnected' || prev === 'reconnecting')
+      hasConnectedOnceRef.current = true
+      if (username && wasDisconnected) {
+        fetchOrders()
+        loadProducts()
+      }
+    }
+  }, [socketStatus, username, fetchOrders, loadProducts])
+
+  const handleRefreshLiveSync = useCallback(() => {
+    fetchOrders()
+    loadProducts()
+  }, [fetchOrders, loadProducts])
 
   const submitOrder = useCallback(
     async ({
@@ -1583,10 +1612,12 @@ export default function Orders() {
         id="orders-heading"
         ref={ordersHeadingRef}
         tabIndex={-1}
-        className="text-2xl font-bold mb-4"
+        className="text-2xl font-bold"
       >
         Orders
       </h1>
+
+      <LiveSyncBanner onRefresh={handleRefreshLiveSync} />
 
       {/* Create New Order */}
       <OrderCreator
