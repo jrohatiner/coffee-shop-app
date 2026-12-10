@@ -22,6 +22,8 @@ export type SalesReport = Omit<SalesReportOut, 'created_at'> & {
 type TabPageState = {
   items: SalesReport[]
   page: number
+  cursorStack: (string | null)[]
+  nextCursor: string | null
   hasMore: boolean
   loadedPage: number | null
   error: string | null
@@ -38,6 +40,8 @@ const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
   daily: {
     items: [],
     page: 1,
+    cursorStack: [null],
+    nextCursor: null,
     hasMore: false,
     loadedPage: null,
     error: null,
@@ -46,6 +50,8 @@ const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
   weekly: {
     items: [],
     page: 1,
+    cursorStack: [null],
+    nextCursor: null,
     hasMore: false,
     loadedPage: null,
     error: null,
@@ -54,6 +60,8 @@ const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
   monthly: {
     items: [],
     page: 1,
+    cursorStack: [null],
+    nextCursor: null,
     hasMore: false,
     loadedPage: null,
     error: null,
@@ -138,7 +146,12 @@ export default function Reports() {
     const controller = new AbortController()
     const targetTab = tab
     const targetPage = activePage
-    const offset = (targetPage - 1) * DEFAULT_PAGE_SIZE
+    const currentCursor =
+      tabStatesRef.current[targetTab].cursorStack[targetPage - 1] ?? null
+    const params: Record<string, string | number> = {
+      limit: DEFAULT_PAGE_SIZE,
+    }
+    if (currentCursor) params.before_date = currentCursor
 
     if (
       tabStatesRef.current[targetTab].error !== null &&
@@ -156,7 +169,7 @@ export default function Reports() {
 
     Promise.resolve(
       api.get<SalesReport[]>(`/reports/${targetTab}`, {
-        params: { limit: DEFAULT_PAGE_SIZE, offset },
+        params,
         signal: controller.signal,
       })
     )
@@ -166,16 +179,25 @@ export default function Reports() {
         const data: SalesReport[] = Array.isArray(r?.data) ? r.data : []
         const headerHasMore =
           r?.headers?.['x-has-more'] ?? r?.headers?.['X-Has-More']
+        const headerNextCursor =
+          r?.headers?.['x-next-cursor'] ?? r?.headers?.['X-Next-Cursor']
         const more =
           headerHasMore !== undefined
             ? String(headerHasMore).toLowerCase() === 'true'
             : data.length === DEFAULT_PAGE_SIZE
+        const nextCursorValue =
+          more &&
+          typeof headerNextCursor === 'string' &&
+          headerNextCursor.length > 0
+            ? headerNextCursor
+            : null
         setTabStates((prev) => ({
           ...prev,
           [targetTab]: {
             ...prev[targetTab],
             items: data,
             hasMore: more,
+            nextCursor: nextCursorValue,
             loadedPage: targetPage,
             error: null,
             isRetrying: false,
@@ -209,6 +231,7 @@ export default function Reports() {
             ...prev[targetTab],
             items: [],
             hasMore: false,
+            nextCursor: null,
             loadedPage: null,
             error: detail.trim() || fallback,
             isRetrying: false,
@@ -251,6 +274,7 @@ export default function Reports() {
         [tab]: {
           ...current,
           page: nextPage,
+          cursorStack: current.cursorStack.slice(0, nextPage),
           error: null,
         },
       }
@@ -260,12 +284,16 @@ export default function Reports() {
   const handleNextPage = useCallback(() => {
     setTabStates((prev) => {
       const current = prev[tab]
-      if (!current.hasMore) return prev
+      if (!current.hasMore || !current.nextCursor) return prev
       return {
         ...prev,
         [tab]: {
           ...current,
           page: current.page + 1,
+          cursorStack: [
+            ...current.cursorStack.slice(0, current.page),
+            current.nextCursor,
+          ],
           error: null,
         },
       }

@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { getActiveSocketId } from '../hooks/useSocket'
+import { getActiveSocketId } from './socketId'
 import { clearAuthToken } from '../hooks/useAuth'
 import { getApiErrorStatus } from '../types/api'
 import { isAuthTokenUrl, triggerSessionExpiredRedirect } from './authRedirect'
