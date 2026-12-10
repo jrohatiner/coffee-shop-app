@@ -110,7 +110,7 @@ mypy --config-file backend/pyproject.toml backend
 ```bash
 npm --prefix frontend ci --no-audit --no-fund
 (cd frontend && ./node_modules/.bin/tsc --noEmit --incremental false)
-npm --prefix frontend run lint
+npm --prefix frontend run lint:all
 npm --prefix frontend run format:check
 npm --prefix frontend run format
 ```
@@ -137,7 +137,7 @@ Whenever a branch merges `main` (`git merge main`) and resolves any conflict—e
    - `mypy --config-file backend/pyproject.toml backend`
    - `cd backend && JWT_SECRET="local-dev-jwt-secret-key-12345" python -c "import app.main" && PYTHONPATH=. python -m pytest -v`
 2. **Frontend**:
-   - `cd frontend && npm run typecheck && npm run lint && npm run lint:css && npm run format:check && npm run test:unit`
+   - `cd frontend && npm run typecheck && npm run lint:all && npm run format:check && npm run test:unit`
    - `cd frontend && NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build`
    - `cd frontend && npm run test:e2e`
 3. **GitHub Branch Protection & Merge Queue (`main`)**:
@@ -309,7 +309,10 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/coffee_test" \
 cd frontend
 npm ci --no-audit --no-fund
 
-# Static analysis & unit tests: runs typecheck, lint, lint:css, format:check, and test:unit
+# Full local lint checks (ESLint, Stylelint, and TSX token guard)
+npm run lint:all
+
+# Static analysis & unit tests: runs typecheck, lint:all, format:check, and test:unit
 # (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
 npm run check
 
@@ -415,8 +418,10 @@ for step in cb["steps"]:
     assert step["name"] == "node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb"
     assert "secretEnv" not in step
 build_script = next(s for s in cb["steps"] if s["id"] == "build-static-export")["args"][1]
-assert "npm run lint:css" in build_script
-assert build_script.index("npm run lint:css") < build_script.index("npm run build")
+assert "npm run lint:all" in build_script
+assert build_script.index("npm run lint:all") < build_script.index("npm run build")
+assert "npm run lint:css" in pkg["scripts"]["lint:all"]
+assert "npm run lint:tokens" in pkg["scripts"]["lint:all"]
 assert build_script.count("npm run typecheck") == 1
 assert "tsc --noEmit" not in build_script
 
@@ -470,6 +475,6 @@ check-jsonschema --builtin-schema vendor.cloudbuild backend/cloudbuild.yaml fron
 - Keep `"strict": true`, `"skipLibCheck": false`, `"noUnusedLocals": true`, and `"noUnusedParameters": true` enabled in `frontend/tsconfig.json`.
 - Avoid explicit `any` annotations; share API payload interfaces via `frontend/types/api.ts` (matching `backend/app/schemas.py`) and narrow `unknown` errors with `axios.isAxiosError`.
 - Do not add workflow path filters to `.github/workflows/ci.yml` or `pull_request` triggers in `.github/workflows/deploy-backend.yml` that could skip required branch-protection checks.
-- Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions across `.github/workflows/ci.yml`, `.github/workflows/deploy-backend.yml`, and `.github/workflows/deploy-frontend.yml` to 40-character commit SHAs with `persist-credentials: false` on every `actions/checkout` step, install backend container test dependencies with `--require-hashes -r requirements.txt -r requirements-dev.txt`, enforce `timeout: '1200s'` and `npm run lint:css` in `frontend/cloudbuild.yaml`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
+- Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions across `.github/workflows/ci.yml`, `.github/workflows/deploy-backend.yml`, and `.github/workflows/deploy-frontend.yml` to 40-character commit SHAs with `persist-credentials: false` on every `actions/checkout` step, install backend container test dependencies with `--require-hashes -r requirements.txt -r requirements-dev.txt`, enforce `timeout: '1200s'` and `npm run lint:all` in `frontend/cloudbuild.yaml`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
 - Never allow `http://localhost:8000` fallbacks in production frontend builds (`frontend/out`).
 - Remove untracked local artifacts (`backend/dev.db`, `frontend/tsconfig.tsbuildinfo`) before committing.

@@ -49,8 +49,7 @@ steps:
         set -euo pipefail
         npm ci --no-audit --no-fund
         npm run typecheck
-        npm run lint
-        npm run lint:css
+        npm run lint:all
         npm run format:check
         npm run test:unit
         node --test __tests__/orderState.test.mjs
