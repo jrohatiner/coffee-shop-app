@@ -125,6 +125,7 @@ def db_session():
         session.query(models.OrderItem).delete()
         session.query(models.Order).delete()
         session.query(models.Product).delete()
+        session.query(models.SalesReport).delete()
         session.query(models.User).filter(
             ~models.User.username.in_(["manager", "staff"])
         ).delete(synchronize_session=False)
