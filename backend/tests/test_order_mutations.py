@@ -394,7 +394,7 @@ def test_multi_item_create_and_cancel_batch_product_queries_and_single_commit(te
     assert len(tracker.order_inserts) == 1
     assert len(tracker.order_item_inserts) == 1
     assert len(tracker.updates) == 1
-    assert len(tracker.inserts) == 2
+    assert len(tracker.inserts) == 6  # orders + order_items + 4 rollup upserts
     assert "FOR UPDATE" in tracker.pg_product_selects[0]
     assert len(tracker.pg_product_updates) == 1
     assert "CASE" in tracker.pg_product_updates[0].upper()
@@ -424,7 +424,7 @@ def test_multi_item_create_and_cancel_batch_product_queries_and_single_commit(te
     assert len(tracker.order_updates) == 1
     assert len(tracker.product_updates) == 1
     assert len(tracker.updates) == 2
-    assert len(tracker.inserts) == 0
+    assert len(tracker.inserts) == 4  # 4 rollup upserts
     assert "FOR UPDATE" in tracker.pg_product_selects[0]
     assert len(tracker.pg_order_updates) == 1
     assert len(tracker.pg_product_updates) == 1
@@ -493,7 +493,7 @@ def test_constant_product_select_count_across_cart_sizes(test_env, item_count):
     assert len(tracker.order_inserts) == 1
     assert len(tracker.order_item_inserts) == 1
     assert len(tracker.updates) == 1
-    assert len(tracker.inserts) == 2
+    assert len(tracker.inserts) == 6  # orders + order_items + 4 rollup upserts
     assert len(tracker.pg_product_selects) == 1
     assert len(tracker.pg_product_updates) == 1
     assert len(tracker.pg_order_item_inserts) == 1
@@ -512,7 +512,7 @@ def test_constant_product_select_count_across_cart_sizes(test_env, item_count):
     assert len(tracker.order_updates) == 1
     assert len(tracker.product_updates) == 1
     assert len(tracker.updates) == 2
-    assert len(tracker.inserts) == 0
+    assert len(tracker.inserts) == 4  # 4 rollup upserts
     assert len(tracker.pg_product_selects) == 1
     assert len(tracker.pg_order_updates) == 1
     assert len(tracker.pg_product_updates) == 1
@@ -542,7 +542,7 @@ def test_constant_write_and_select_counts_across_cart_sizes_on_postgresql(
     created = create_resp.json()
     assert len(created["items"]) == item_count
     assert [it["product"]["stock"] for it in created["items"]] == [48] * item_count
-    assert len(tracker.statements) == 4
+    assert len(tracker.statements) == 10
     assert len(tracker.product_selects) == 1
     assert "FOR UPDATE" in tracker.product_selects[0].upper()
     assert len(tracker.product_updates) == 1
@@ -561,7 +561,7 @@ def test_constant_write_and_select_counts_across_cart_sizes_on_postgresql(
     assert cancelled["status"] == "cancelled"
     assert len(cancelled["items"]) == item_count
     assert [it["product"]["stock"] for it in cancelled["items"]] == [50] * item_count
-    assert len(tracker.statements) == 5
+    assert len(tracker.statements) == 10
     assert len(tracker.order_selects) == 1
     assert len(tracker.order_item_selects) == 1
     assert len(tracker.product_selects) == 1
