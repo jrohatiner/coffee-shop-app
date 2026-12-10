@@ -20,7 +20,7 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 from app import auth, models  # noqa: E402
 from app.database import Base, enable_sqlite_foreign_keys, get_db  # noqa: E402
 from app.main import app, ensure_indexes  # noqa: E402
-from tests.conftest import build_test_engine, reset_test_database  # noqa: E402
+from tests.harness import build_test_engine, reset_test_database  # noqa: E402
 
 
 @pytest.fixture()

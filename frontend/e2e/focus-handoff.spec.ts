@@ -17,13 +17,10 @@ const CORS_HEADERS = {
 const API_PREFIXES = ['/orders', '/inventory', '/users']
 
 function getApiPath(url: URL): string | null {
-  const { pathname } = url
-  const normalize = (p: string) =>
-    p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p
-  if (pathname === '/api' || pathname.startsWith('/api/')) {
-    return normalize(pathname.slice(4) || '/')
+  const normalized = url.pathname.replace(/\/+$/, '') || '/'
+  if (normalized === '/api' || normalized.startsWith('/api/')) {
+    return normalized.slice(4) || '/'
   }
-  const normalized = normalize(pathname)
   if (
     API_PREFIXES.some(
       (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)

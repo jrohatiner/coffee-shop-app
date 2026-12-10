@@ -105,14 +105,3 @@ class OrderItem(Base):
     quantity: Mapped[int] = mapped_column(Integer)
     order: Mapped[Order] = relationship("Order", back_populates="items")
     product: Mapped[Product | None] = relationship("Product")
-
-
-class SalesReport(Base):
-    __tablename__ = "sales_reports"
-    __table_args__ = (
-        Index("ix_sales_reports_report_type_created_at", "report_type", "created_at"),
-    )
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    report_type: Mapped[str] = mapped_column(String)  # daily/weekly/monthly
-    total_sales: Mapped[float] = mapped_column(Float)
-    created_at: Mapped[datetime] = mapped_column(_UTCDateTime, default=_utc_now)
