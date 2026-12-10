@@ -53,8 +53,8 @@ describe('Button visual variants', () => {
 })
 
 describe('Confirmation modals, button variants, and Users deletion/401 guards', () => {
-  let originalUseRouter: unknown
-  let originalIo: unknown
+  let originalUseRouter: typeof routerModule.useRouter
+  let originalIo: typeof socketIoModule.io
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
@@ -105,7 +105,9 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
 
   it('Orders: Cancel uses destructive variant, opens modal with safe button focused first, sends no request before confirm, and disables confirm while pending', async () => {
     let cancelCalls = 0
-    const cancelGate = createDeferred<{ data: unknown }>()
+    const cancelGate = createDeferred<{
+      data: { id: number; status: string; items?: unknown[] }
+    }>()
     api.get = (async (url: string) => {
       if (url === '/orders' || url === '/orders/') {
         return {

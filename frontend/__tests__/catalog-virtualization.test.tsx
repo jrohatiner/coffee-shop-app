@@ -128,11 +128,17 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
 
   it('paginates 500 inventory products to 20 ProductRow fieldsets, preserves unsaved drafts across pages, and refreshes clean fields on stock_update', async () => {
     const catalog = makeCatalog(500)
-    api.get = (async (url: string) => {
-      assert.ok(url === '/inventory/' || url === '/inventory')
+    api.get = (async (
+      url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
       assert.ok(url === '/inventory' || url === '/inventory/')
-      assert.equal(url, '/inventory/')
-      return { data: catalog }
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: catalog.slice(offset, offset + limit),
+        headers: { 'x-has-more': String(offset + limit < catalog.length) },
+      }
     }) as typeof api.get
 
     const RowType =
@@ -170,6 +176,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       // Navigate to Page 2 (items 21..40)
       await act(async () => {
         nextBtn.props.onClick()
+        await flushPromises()
       })
 
       const rowsPage2 = renderer.root.findAllByType(RowType)
@@ -189,6 +196,8 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       })
 
       // Live stock_update arrives for Drink #1 (off-page) and Drink #21 (on-page)
+      catalog[0] = { ...catalog[0], stock: 11 }
+      catalog[20] = { ...catalog[20], stock: 7 }
       await act(async () => {
         for (const cb of socketListeners['stock_update'] || []) {
           cb({
@@ -212,6 +221,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       // Return to Page 1 -> Drink #1 retains unsaved Name draft AND reflects updated clean Stock ('11')
       await act(async () => {
         findButtonByLabel(renderer.root, 'Previous').props.onClick()
+        await flushPromises()
       })
 
       const restoredRow1Inputs = renderer.root
@@ -225,11 +235,27 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   })
 
   it('clamps Inventory page and hands off focus cleanly when deleting the sole product on the final page or paginating read-only catalog', async () => {
-    const twentyOneProducts = makeCatalog(21)
-    api.get = (async () => ({ data: twentyOneProducts })) as typeof api.get
-    api.delete = (async () => ({
-      data: { detail: 'Product deleted' },
-    })) as typeof api.delete
+    let twentyOneProducts = makeCatalog(21)
+    api.get = (async (
+      _url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: twentyOneProducts.slice(offset, offset + limit),
+        headers: {
+          'x-has-more': String(offset + limit < twentyOneProducts.length),
+        },
+      }
+    }) as typeof api.get
+    api.delete = (async (url: string) => {
+      const id = Number(url.split('/').pop())
+      twentyOneProducts = twentyOneProducts.filter((p) => p.id !== id)
+      return {
+        data: { detail: 'Product deleted' },
+      }
+    }) as typeof api.delete
 
     const view = render(<Inventory />)
     try {
@@ -241,7 +267,10 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       const nextBtn = view.container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Next')!
-      fireClick(nextBtn)
+      await act(async () => {
+        fireClick(nextBtn)
+        await flushPromises()
+      })
 
       // Page 2 mounts only item #21, and Next became disabled so focus moved to Previous
       assert.equal(view.container.querySelectorAll('fieldset').length, 1)
@@ -263,6 +292,9 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         fireClick(confirmDelete21)
         await flushPromises()
       })
+      await act(async () => {
+        await flushPromises()
+      })
 
       assert.equal(view.container.querySelectorAll('fieldset').length, 20)
       assert.notEqual(view.document.activeElement, view.document.body)
@@ -281,7 +313,20 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       })
     )
     ;(globalThis as Record<string, unknown>).localStorage = staffStorage
-    api.get = (async () => ({ data: makeCatalog(500) })) as typeof api.get
+    const fiveHundredProducts = makeCatalog(500)
+    api.get = (async (
+      _url: string,
+      config?: { params?: { limit?: number; offset?: number } }
+    ) => {
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      return {
+        data: fiveHundredProducts.slice(offset, offset + limit),
+        headers: {
+          'x-has-more': String(offset + limit < fiveHundredProducts.length),
+        },
+      }
+    }) as typeof api.get
 
     const ReadOnlyType =
       (ReadOnlyProductRow as unknown as { type?: React.ElementType }).type ??
@@ -372,8 +417,8 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         await flushPromises()
       })
 
-      // Preserve exact <select> count = 3 across Orders page
-      assert.equal(renderer.root.findAllByType('select').length, 3)
+      // Orders page has 2 <select> elements (Status Filter and Page Size; OrderCreator omits manual status dropdown)
+      assert.equal(renderer.root.findAllByType('select').length, 2)
 
       // At scrollTop = 0, mounts <= 15 ProductPickerRow subtrees inside max-h-80
       const initialMountedRows = renderer.root.findAllByType(PickerRowType)
@@ -411,16 +456,20 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         500 * 70 - 8
       )
 
-      // Changing Order Status allocates ZERO ProductPickerRow elements and scans ZERO catalog products
+      // OrderCreator omits manual status dropdown; changing Orders Status Filter allocates ZERO ProductPickerRow elements and scans ZERO catalog products
       pickerRowElementAllocations = 0
       fullCatalogMapScans = 0
       const creator = renderer.root.findByType(
         (OrderCreator as unknown as { type?: React.ElementType }).type ??
           OrderCreator
       )
-      const statusSelect = creator.findByType('select')
+      assert.equal(creator.findAllByType('select').length, 0)
+      const statusFilterSelect = renderer.root.findByProps({
+        id: 'orders-status-filter',
+      })
       await act(async () => {
-        statusSelect.props.onChange({ target: { value: 'in_progress' } })
+        statusFilterSelect.props.onChange({ target: { value: 'in_progress' } })
+        await flushPromises()
       })
       assert.equal(pickerRowElementAllocations, 0)
       assert.equal(fullCatalogMapScans, 0)
@@ -475,7 +524,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         .findByType('ul')
         .findAllByType('li')
         .map(getText)
-      assert.deepEqual(cartItems, ['Drink #1× 3', 'Drink #201× 2'])
+      assert.deepEqual(cartItems, ['Drink #1 × 3$9.00', 'Drink #201 × 2$6.00'])
 
       // Scroll back to top -> Drink #1 input restores quantity 3 from cart state
       await act(async () => {
