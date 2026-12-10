@@ -100,7 +100,8 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
         (n) => typeof n.type === 'string' && n.props.role === 'alert'
       )
       assert.equal(alertNodes.length, 1)
-      assert.equal(getText(alertNodes[0]), 'Database unavailable')
+      assert.match(getText(alertNodes[0]), /Database unavailable/)
+      assert.match(getText(alertNodes[0]), /Retry/)
       assert.doesNotMatch(getText(renderer.root), /\$0(\.00)?/)
     } finally {
       renderer?.unmount()
@@ -162,7 +163,8 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
       })
       const alertBanner = view.container.querySelector('[role="alert"]')
       assert.ok(alertBanner, 'renders FormErrorBanner on weekly failure')
-      assert.equal(alertBanner.textContent, 'Report service offline')
+      assert.match(alertBanner.textContent ?? '', /Report service offline/)
+      assert.match(alertBanner.textContent ?? '', /Retry/)
       assert.equal(view.document.activeElement, weeklyTab)
       assert.doesNotMatch(view.container.textContent, /\$125\.50/)
 
@@ -226,7 +228,8 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
         (n) => typeof n.type === 'string' && n.props.role === 'alert'
       )
       assert.equal(alerts.length, 1)
-      assert.equal(getText(alerts[0]), 'Inventory service unavailable')
+      assert.match(getText(alerts[0]), /Inventory service unavailable/)
+      assert.match(getText(alerts[0]), /Retry/)
 
       const statuses = renderer.root.findAll(
         (n) => typeof n.type === 'string' && n.props.role === 'status'
@@ -294,7 +297,8 @@ describe('Route status live regions and FormErrorBanner alerts', () => {
         (n) => typeof n.type === 'string' && n.props.role === 'alert'
       )
       assert.equal(alerts.length, 1)
-      assert.equal(getText(alerts[0]), 'Failed to fetch inventory list')
+      assert.match(getText(alerts[0]), /Failed to fetch inventory list/)
+      assert.match(getText(alerts[0]), /Retry/)
       assert.equal(renderer.root.findAllByType('fieldset').length, 0)
     } finally {
       renderer?.unmount()

@@ -22,7 +22,7 @@ import {
   reconcileProductsDelta,
   toProductItem,
 } from '../lib/orderState'
-import { getApiErrorDetail, unrefTimer } from '../types/api'
+import { getApiErrorDetail, getApiErrorStatus, unrefTimer } from '../types/api'
 
 export type Product = ProductItem
 
@@ -456,64 +456,73 @@ export default function Inventory() {
     []
   )
 
-  const load = useCallback(() => {
-    const seq = ++requestSeqRef.current
-    setIsLoading(true)
-    setLoadError(null)
-    const params: Record<string, string | number> = {
-      limit: pageSize,
-      offset: (page - 1) * pageSize,
-    }
-    if (searchQuery) {
-      params.q = searchQuery
-    }
-    return api
-      .get('/inventory/', { params })
-      .then((r) => {
-        if (seq !== requestSeqRef.current) return
-        if (!Array.isArray(r?.data)) {
-          productsRef.current = []
-          setProducts([])
-          setHasMore(false)
-          setLoadError('Invalid inventory response from server')
+  const load = useCallback(
+    (preserveError = false) => {
+      const seq = ++requestSeqRef.current
+      setIsLoading(true)
+      if (!preserveError) {
+        setLoadError(null)
+      }
+      const params: Record<string, string | number> = {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      }
+      if (searchQuery) {
+        params.q = searchQuery
+      }
+      return api
+        .get('/inventory/', { params })
+        .then((r) => {
+          if (seq !== requestSeqRef.current) return
+          if (!Array.isArray(r?.data)) {
+            productsRef.current = []
+            setProducts([])
+            setHasMore(false)
+            setLoadError('Invalid inventory response from server')
+            setIsLoading(false)
+            if (paginationHandoffRef.current) {
+              paginationHandoffRef.current.commit()
+              paginationHandoffRef.current = null
+            }
+            return
+          }
+          const loadedProducts: Product[] = r.data
+          const headerHasMore = r.headers?.['x-has-more']
+          const more =
+            headerHasMore !== undefined
+              ? String(headerHasMore).toLowerCase() === 'true'
+              : loadedProducts.length === pageSize
+          productsRef.current = loadedProducts
+          setProducts(loadedProducts)
+          setHasMore(more)
+          setLoadError(null)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
             paginationHandoffRef.current.commit()
             paginationHandoffRef.current = null
           }
-          return
-        }
-        const loadedProducts: Product[] = r.data
-        const headerHasMore = r.headers?.['x-has-more']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : loadedProducts.length === pageSize
-        productsRef.current = loadedProducts
-        setProducts(loadedProducts)
-        setHasMore(more)
-        setLoadError(null)
-        setIsLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-      })
-      .catch((err: unknown) => {
-        if (seq !== requestSeqRef.current) return
-        const fallback = 'Failed to load inventory'
-        const detail = getApiErrorDetail(err, fallback)
-        productsRef.current = []
-        setProducts([])
-        setHasMore(false)
-        setLoadError(detail.trim() || fallback)
-        setIsLoading(false)
-        if (paginationHandoffRef.current) {
-          paginationHandoffRef.current.commit()
-          paginationHandoffRef.current = null
-        }
-      })
-  }, [page, pageSize, searchQuery])
+        })
+        .catch((err: unknown) => {
+          if (seq !== requestSeqRef.current) return
+          if (getApiErrorStatus(err) === 401) {
+            setIsLoading(false)
+            return
+          }
+          const fallback = 'Failed to load inventory'
+          const detail = getApiErrorDetail(err, fallback)
+          productsRef.current = []
+          setProducts([])
+          setHasMore(false)
+          setLoadError(detail.trim() || fallback)
+          setIsLoading(false)
+          if (paginationHandoffRef.current) {
+            paginationHandoffRef.current.commit()
+            paginationHandoffRef.current = null
+          }
+        })
+    },
+    [page, pageSize, searchQuery]
+  )
 
   useEffect(() => {
     const trimmed = searchInput.trim()
@@ -527,6 +536,10 @@ export default function Inventory() {
     unrefTimer(timer)
     return () => clearTimeout(timer)
   }, [searchInput, searchQuery])
+
+  const handleRetryLoad = useCallback(() => {
+    load(true)
+  }, [load])
 
   useEffect(() => {
     if (username) load()
@@ -866,7 +879,7 @@ export default function Inventory() {
             </Button>
           )}
         </div>
-        {isLoading && (
+        {isLoading && !loadError && (
           <div
             role="status"
             aria-live="polite"
@@ -875,7 +888,13 @@ export default function Inventory() {
             Loading inventory...
           </div>
         )}
-        {!isLoading && loadError && <FormErrorBanner message={loadError} />}
+        {loadError && (
+          <FormErrorBanner
+            message={loadError}
+            onRetry={handleRetryLoad}
+            isRetrying={isLoading}
+          />
+        )}
         {!isLoading && !loadError && products.length === 0 && (
           <div
             role="status"

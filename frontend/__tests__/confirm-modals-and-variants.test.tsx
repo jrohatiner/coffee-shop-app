@@ -378,33 +378,47 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     }
   })
 
-  it('Users: clears stored token, redirects to /login, and displays error detail on HTTP 401', async () => {
-    api.get = (async () => {
+  it('Users: clears stored token, redirects to /login?reason=session_expired, and displays session-expired notice on HTTP 401', async () => {
+    resetSessionExpiredRedirectState()
+    const originalAdapter = api.defaults.adapter
+    api.defaults.adapter = (async (config) => {
       throw {
+        isAxiosError: true,
+        config,
         response: {
           status: 401,
           data: { detail: 'Could not validate credentials' },
         },
       }
-    }) as unknown as typeof api.get
+    }) as typeof api.defaults.adapter
 
-    const { unmount } = render(<Users />)
+    const { unmount } = render(
+      <AuthProvider>
+        <Users />
+      </AuthProvider>
+    )
     try {
       await act(async () => {
         await flushPromises()
       })
 
       assert.equal(globalWithStorage.localStorage?.getItem('token'), null)
-      assert.ok(pushedRoutes.includes('/login'))
+      assert.ok(
+        pushedRoutes.some((route) =>
+          route.startsWith('/login?reason=session_expired')
+        )
+      )
       const toasts = getToastsSnapshot()
       assert.ok(
         toasts.some(
           (t) =>
             t.variant === 'destructive' &&
-            t.description === 'Could not validate credentials'
+            t.description === SESSION_EXPIRED_MESSAGE
         )
       )
     } finally {
+      api.defaults.adapter = originalAdapter
+      resetSessionExpiredRedirectState()
       unmount()
     }
   })
