@@ -618,6 +618,23 @@ export default function Inventory() {
     [stockEcho]
   )
   useSocket(handleSocket, Boolean(user), 'inventory')
+  const { status: socketStatus } = useSocketStatus()
+  const prevSocketStatusRef = useRef<SocketConnectionStatus>(socketStatus)
+  const hasConnectedOnceRef = useRef(socketStatus === 'connected')
+
+  useEffect(() => {
+    const prev = prevSocketStatusRef.current
+    prevSocketStatusRef.current = socketStatus
+    if (socketStatus === 'connected') {
+      const wasDisconnected =
+        hasConnectedOnceRef.current &&
+        (prev === 'disconnected' || prev === 'reconnecting')
+      hasConnectedOnceRef.current = true
+      if (user && wasDisconnected) {
+        load()
+      }
+    }
+  }, [socketStatus, user, load])
 
   const createProduct = useCallback(
     async (payload: { name: string; price: number; stock: number }) => {
@@ -818,6 +835,8 @@ export default function Inventory() {
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Inventory</h1>
+
+      <LiveSyncBanner onRefresh={load} />
 
       {/* Create New Product */}
       {!isReadOnly && (

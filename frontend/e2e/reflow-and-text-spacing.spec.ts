@@ -45,7 +45,7 @@ async function mockAllApis(page: Page) {
   }
 
   await page.route(
-    '**/dashboard/summary',
+    /\/dashboard\/summary\/?$/,
     fulfillJson({
       totalSales: 1248.5,
       recentOrders: [
@@ -64,7 +64,10 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    /\/inventory\/?(\?.*)?$/,
+    (url) => {
+      const p = url.pathname.replace(/^\/api/, '')
+      return p === '/inventory' || p === '/inventory/'
+    },
     fulfillJson([
       {
         id: 1,
@@ -77,7 +80,7 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/orders/101',
+    /\/orders\/101\/?$/,
     fulfillJson({
       id: 101,
       status: 'pending',
@@ -99,7 +102,10 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    /\/orders\/?(\?.*)?$/,
+    (url) => {
+      const p = url.pathname.replace(/^\/api/, '')
+      return p === '/orders' || p === '/orders/'
+    },
     fulfillJson(
       [
         {
@@ -118,7 +124,7 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/reports/*',
+    /\/reports\/[^/?]+\/?(?:\?.*)?$/,
     fulfillJson(
       [
         { id: 1, report_type: 'daily', total_sales: 540.25 },
@@ -129,7 +135,10 @@ async function mockAllApis(page: Page) {
   )
 
   await page.route(
-    '**/users',
+    (url) => {
+      const p = url.pathname.replace(/^\/api/, '')
+      return p === '/users' || p === '/users/'
+    },
     fulfillJson([
       {
         id: 1,
@@ -360,5 +369,140 @@ test.describe('WCAG 2.2 SC 1.4.10 Reflow & SC 1.4.12 Text Spacing at 320x640', (
 
     expect(bounds.left).toBeGreaterThanOrEqual(16)
     expect(bounds.right).toBeLessThanOrEqual(304)
+  })
+})
+
+test.describe('CSS container query reflow on desktop 1280x720 viewport', () => {
+  test.use({ viewport: { width: 1280, height: 720 } })
+
+  test('/orders switches Table to stacked cards in a 360px container and OrderCreator to 1 column in a narrow container', async ({
+    page,
+  }) => {
+    await mockAllApis(page)
+    await setAuthSession(page, true)
+    await page.goto('/orders')
+    await expect(
+      page.getByRole('heading', { name: 'Orders', level: 1 })
+    ).toBeVisible()
+    await expect(page.locator('tbody tr').first()).toBeVisible()
+
+    // Full-width desktop: tabular layout and 2-column OrderCreator grid
+    const desktopMetrics = await page.evaluate(() => {
+      const wrapper = document.querySelector(
+        '.table-reflow-container'
+      ) as HTMLElement | null
+      const table = wrapper?.querySelector('table') as HTMLElement | null
+      const thead = table?.querySelector('thead') as HTMLElement | null
+      const firstRow = table?.querySelector('tbody tr')
+      const cells = firstRow
+        ? Array.from(firstRow.querySelectorAll('th, td')).map((el) => ({
+            top: Math.round(el.getBoundingClientRect().top),
+            beforeContent: getComputedStyle(el, '::before').content,
+          }))
+        : []
+      const creatorGrid = document.querySelector(
+        '.order-creator-grid'
+      ) as HTMLElement | null
+      const creatorCols = creatorGrid
+        ? getComputedStyle(creatorGrid).gridTemplateColumns.trim().split(/\s+/)
+            .length
+        : 0
+      return {
+        hasWrapper: Boolean(wrapper),
+        tableDisplay: table ? getComputedStyle(table).display : '',
+        theadDisplay: thead ? getComputedStyle(thead).display : '',
+        cells,
+        creatorCols,
+      }
+    })
+
+    expect(desktopMetrics.hasWrapper).toBe(true)
+    expect(desktopMetrics.tableDisplay).toBe('table')
+    expect(desktopMetrics.theadDisplay).toBe('table-header-group')
+    expect(desktopMetrics.cells.length).toBe(5)
+    for (let i = 1; i < desktopMetrics.cells.length; i++) {
+      expect(
+        Math.abs(desktopMetrics.cells[i].top - desktopMetrics.cells[0].top)
+      ).toBeLessThanOrEqual(4)
+      expect(desktopMetrics.cells[i].beforeContent).toBe('none')
+    }
+    expect(desktopMetrics.creatorCols).toBe(2)
+
+    // Constrain table wrapper to 360px and OrderCreator container to 480px on 1280x720 desktop viewport
+    await page.evaluate(() => {
+      const tableWrapper = document.querySelector(
+        '.table-reflow-container'
+      ) as HTMLElement | null
+      if (tableWrapper) {
+        tableWrapper.style.width = '360px'
+        tableWrapper.style.maxWidth = '360px'
+      }
+      const creatorContainer = document.querySelector(
+        '.order-creator-container'
+      ) as HTMLElement | null
+      if (creatorContainer) {
+        creatorContainer.style.width = '480px'
+        creatorContainer.style.maxWidth = '480px'
+      }
+    })
+
+    const constrainedMetrics = await page.evaluate(() => {
+      const wrapper = document.querySelector(
+        '.table-reflow-container'
+      ) as HTMLElement | null
+      const table = wrapper?.querySelector('table') as HTMLElement | null
+      const firstRow = table?.querySelector('tbody tr')
+      const wrapperRect = wrapper?.getBoundingClientRect()
+      const cells = firstRow
+        ? Array.from(firstRow.querySelectorAll('th, td')).map((el) => {
+            const rect = el.getBoundingClientRect()
+            return {
+              label: el.getAttribute('data-label'),
+              top: Math.round(rect.top),
+              right: Math.round(rect.right),
+              beforeContent: getComputedStyle(el, '::before').content,
+            }
+          })
+        : []
+      const creatorGrid = document.querySelector(
+        '.order-creator-grid'
+      ) as HTMLElement | null
+      const creatorCols = creatorGrid
+        ? getComputedStyle(creatorGrid).gridTemplateColumns.trim().split(/\s+/)
+            .length
+        : 0
+      return {
+        wrapperWidth: wrapperRect ? Math.round(wrapperRect.width) : 0,
+        wrapperRight: wrapperRect ? Math.round(wrapperRect.right) : 0,
+        wrapperScrollWidth: wrapper?.scrollWidth ?? 0,
+        tableDisplay: table ? getComputedStyle(table).display : '',
+        tableScrollWidth: table?.scrollWidth ?? 0,
+        tableClientWidth: table?.clientWidth ?? 0,
+        cells,
+        creatorCols,
+      }
+    })
+
+    expect(constrainedMetrics.wrapperWidth).toBe(360)
+    expect(constrainedMetrics.wrapperScrollWidth).toBeLessThanOrEqual(360)
+    expect(constrainedMetrics.tableDisplay).toBe('block')
+    expect(constrainedMetrics.tableScrollWidth).toBeLessThanOrEqual(
+      constrainedMetrics.tableClientWidth
+    )
+    expect(constrainedMetrics.cells.length).toBe(5)
+    for (let i = 0; i < constrainedMetrics.cells.length; i++) {
+      expect(constrainedMetrics.cells[i].right).toBeLessThanOrEqual(
+        constrainedMetrics.wrapperRight + 1
+      )
+      expect(constrainedMetrics.cells[i].beforeContent).toBe(
+        `"${constrainedMetrics.cells[i].label}"`
+      )
+      if (i > 0) {
+        expect(constrainedMetrics.cells[i].top).toBeGreaterThan(
+          constrainedMetrics.cells[i - 1].top
+        )
+      }
+    }
+    expect(constrainedMetrics.creatorCols).toBe(1)
   })
 })
