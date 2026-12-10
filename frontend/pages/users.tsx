@@ -3,7 +3,6 @@ import { useRouter } from 'next/router'
 import { useAuth } from '../hooks/useAuth'
 import {
   memo,
-  RefObject,
   useCallback,
   useEffect,
   useId,
@@ -16,6 +15,7 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
@@ -76,11 +76,18 @@ export const CreateUserForm = memo(function CreateUserForm({
   const create = () => {
     return run(async () => {
       setCreateError(null)
-      toast({ title: 'User created', description: form.username })
-      setForm({ username: '', password: '', is_manager: false })
-      onCreated(res?.data)
-    } catch (e: unknown) {
-      if (getApiErrorStatus(e) === 401) {
+      const missingUsername = !form.username.trim()
+      const missingPassword = !form.password.trim()
+      if (missingUsername || missingPassword) {
+        setErrors({
+          username: missingUsername ? 'Username is required.' : undefined,
+          password: missingPassword ? 'Password is required.' : undefined,
+        })
+        toast({
+          title: 'Error',
+          description: 'Username and password are required',
+          variant: 'destructive',
+        })
         return
       }
 
@@ -92,8 +99,7 @@ export const CreateUserForm = memo(function CreateUserForm({
         setForm({ username: '', password: '', is_manager: false })
         onCreated(res?.data)
       } catch (e: unknown) {
-        if (getApiErrorStatus(e) === 401 && onUnauthorized) {
-          onUnauthorized(e)
+        if (getApiErrorStatus(e) === 401) {
           return
         }
         const detail = getApiErrorDetail(e, '')
@@ -220,50 +226,6 @@ export const UserRow = memo(function UserRow({
         Delete
       </Button>
     </li>
-  )
-})
-
-export const UsersPagination = memo(function UsersPagination({
-  page,
-  usersCount,
-  hasMore,
-  onPrevPage,
-  onNextPage,
-  prevButtonRef,
-  nextButtonRef,
-}: {
-  page: number
-  usersCount: number
-  hasMore: boolean
-  onPrevPage: () => void
-  onNextPage: () => void
-  prevButtonRef?: RefObject<HTMLButtonElement>
-  nextButtonRef?: RefObject<HTMLButtonElement>
-}) {
-  return (
-    <div className="flex items-center justify-between pt-2">
-      <div role="status" aria-live="polite" className="text-sm text-gray-700">
-        Page {page} · Showing {usersCount} {usersCount === 1 ? 'user' : 'users'}
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          ref={prevButtonRef}
-          disabled={page <= 1}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onPrevPage}
-        >
-          Previous
-        </Button>
-        <Button
-          ref={nextButtonRef}
-          disabled={!hasMore}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onNextPage}
-        >
-          Next
-        </Button>
-      </div>
-    </div>
   )
 })
 
@@ -691,14 +653,17 @@ export default function Users() {
             })}
           </ul>
         )}
-        <UsersPagination
+        <PaginationControls
           page={page}
-          usersCount={users.length}
+          itemCount={users.length}
+          singularLabel="user"
+          pluralLabel="users"
           hasMore={hasMore}
           onPrevPage={handlePrevPage}
           onNextPage={handleNextPage}
           prevButtonRef={prevPageButtonRef}
           nextButtonRef={nextPageButtonRef}
+          announceStatus
         />
       </div>
 
