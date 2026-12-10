@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
 import React from 'react'
-import { createRequire } from 'node:module'
+import { act } from 'react-dom/test-utils'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
 import api from '../lib/api'
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
@@ -62,8 +73,6 @@ describe('Button visual variants', () => {
 })
 
 describe('Confirmation modals, button variants, and Users deletion/401 guards', () => {
-  let originalUseRouter: typeof routerModule.useRouter
-  let originalIo: typeof socketIoModule.io
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiDelete = api.delete
@@ -88,8 +97,6 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
   beforeEach(() => {
     clearToasts()
     pushedRoutes = []
-    originalUseRouter = routerModule.useRouter
-    originalIo = socketIoModule.io
     const storage = createMemoryStorage()
     storage.setItem(
       'token',
@@ -97,15 +104,15 @@ describe('Confirmation modals, button variants, and Users deletion/401 guards', 
     )
     globalWithStorage.localStorage = storage
 
-    routerModule.useRouter = () => fakeRouter
-    socketIoModule.io = () => fakeSocket
+    mockUseRouter.mockImplementation(() => fakeRouter)
+    mockIo.mockImplementation(() => fakeSocket)
   })
 
   afterEach(() => {
     clearAuthToken()
     clearToasts()
-    routerModule.useRouter = originalUseRouter
-    socketIoModule.io = originalIo
+    mockUseRouter.mockReset()
+    mockIo.mockReset()
     api.get = originalApiGet
     api.post = originalApiPost
     api.delete = originalApiDelete

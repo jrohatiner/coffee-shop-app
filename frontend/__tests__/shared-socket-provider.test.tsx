@@ -252,7 +252,8 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
   afterEach(() => {
     clearToasts()
     clearAuthToken()
-    jest.clearAllMocks()
+    mockUseRouter.mockReset()
+    mockIo.mockReset()
     api.defaults.adapter = prevAdapter
 
     const globals = globalThis as Record<string, unknown>

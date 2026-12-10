@@ -125,7 +125,7 @@ async function mockBackendApi(page: Page, validJwt: string) {
         })
         return
       }
-      if (apiPath === '/users') {
+      if (apiPath === '/users' || apiPath === '/users/') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',

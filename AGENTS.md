@@ -291,15 +291,9 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/coffee_test" \
 cd frontend
 npm ci --no-audit --no-fund
 
-# Strict TypeScript typechecking (tsc --noEmit)
-# Static analysis & unit tests (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
-npm run typecheck
-npm run lint
-npm run lint:css
-npm run format:check
-npm run test:unit
-npm run test:e2e
-node --test __tests__/orderState.test.mjs
+# Static analysis & unit tests: runs typecheck, lint, lint:css, format:check, and test:unit
+# (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
+npm run check
 
 # Production Next.js static export build
 NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build

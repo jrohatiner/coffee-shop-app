@@ -1,7 +1,48 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import React from 'react'
 import TestRenderer, { act, ReactTestInstance } from 'react-test-renderer'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
+let onTwMergeCall: (() => void) | null = null
+jest.mock('tailwind-merge', () => {
+  const actual =
+    jest.requireActual<typeof import('tailwind-merge')>('tailwind-merge')
+  return {
+    __esModule: true,
+    ...actual,
+    twMerge: (...args: Parameters<typeof actual.twMerge>) => {
+      onTwMergeCall?.()
+      return actual.twMerge(...args)
+    },
+  }
+})
+
+let onJsxElement: ((type: unknown) => void) | null = null
+jest.mock('react/jsx-runtime', () => {
+  const actual =
+    jest.requireActual<typeof import('react/jsx-runtime')>('react/jsx-runtime')
+  return {
+    ...actual,
+    jsx: (type: unknown, ...rest: unknown[]) => {
+      onJsxElement?.(type)
+      return (actual.jsx as (...a: unknown[]) => unknown)(type, ...rest)
+    },
+    jsxs: (type: unknown, ...rest: unknown[]) => {
+      onJsxElement?.(type)
+      return (actual.jsxs as (...a: unknown[]) => unknown)(type, ...rest)
+    },
+  }
+})
+
 import api from '../lib/api'
 import { clearToasts } from '../components/ui/use-toast'
 import { fireClick, render } from './test-dom'
@@ -17,12 +58,6 @@ import Orders, {
   ProductOrderRow,
   ProductPickerRow,
 } from '../pages/orders'
-
-const requireModule = createRequire(__filename)
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
-const tailwindMergeModule = requireModule('tailwind-merge')
-const jsxRuntimeModule = requireModule('react/jsx-runtime')
 
 type SocketHandler = (...args: unknown[]) => void
 
@@ -55,30 +90,26 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
   const originalApiPost = api.post
   const originalApiPut = api.put
   const originalApiDelete = api.delete
-  let originalUseRouter: unknown
-  let originalSocketIo: unknown
   let originalLocalStorage: unknown
   let socketListeners: Record<string, SocketHandler[]> = {}
 
   beforeEach(() => {
     ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
-    originalUseRouter = routerModule.useRouter
-    originalSocketIo = socketIoModule.io
     originalLocalStorage = (globalThis as Record<string, unknown>).localStorage
 
     socketListeners = {}
-    routerModule.useRouter = () => ({
+    mockUseRouter.mockImplementation(() => ({
       pathname: '/inventory',
       query: {},
       push: () => Promise.resolve(true),
-    })
-    socketIoModule.io = () => ({
+    }))
+    mockIo.mockImplementation(() => ({
       on: (event: string, cb: SocketHandler) => {
         socketListeners[event] = socketListeners[event] || []
         socketListeners[event].push(cb)
       },
       disconnect: () => {},
-    })
+    }))
 
     clearToasts()
     const storage = createMemoryStorage()
@@ -91,18 +122,18 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
     api.post = originalApiPost
     api.put = originalApiPut
     api.delete = originalApiDelete
-    routerModule.useRouter = originalUseRouter
-    socketIoModule.io = originalSocketIo
+    mockUseRouter.mockReset()
+    mockIo.mockReset()
+    onTwMergeCall = null
+    onJsxElement = null
     ;(globalThis as Record<string, unknown>).localStorage = originalLocalStorage
     clearToasts()
   })
 
   it('mounts ProductRow with exactly 8 twMerge calls instead of 16', async () => {
-    const originalTwMerge = tailwindMergeModule.twMerge
     let twMergeCalls = 0
-    tailwindMergeModule.twMerge = (...args: unknown[]) => {
+    onTwMergeCall = () => {
       twMergeCalls += 1
-      return originalTwMerge(...args)
     }
 
     let renderer!: TestRenderer.ReactTestRenderer
@@ -121,7 +152,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       // 3 Input controls (2 twMerge calls each: input + label) + 2 Button controls (1 twMerge call each) = 8 total
       assert.equal(twMergeCalls, 8)
     } finally {
-      tailwindMergeModule.twMerge = originalTwMerge
+      onTwMergeCall = null
       renderer?.unmount()
     }
   })
@@ -360,8 +391,6 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       (ProductPickerRow as unknown as { type?: React.ElementType }).type ??
       ProductPickerRow
 
-    const originalJsx = jsxRuntimeModule.jsx
-    const originalJsxs = jsxRuntimeModule.jsxs
     const originalCreateElement = React.createElement
     let pickerRowElementAllocations = 0
 
@@ -375,14 +404,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
       }
     }
 
-    jsxRuntimeModule.jsx = (type: unknown, ...rest: unknown[]) => {
-      countIfPickerRow(type)
-      return originalJsx(type, ...rest)
-    }
-    jsxRuntimeModule.jsxs = (type: unknown, ...rest: unknown[]) => {
-      countIfPickerRow(type)
-      return originalJsxs(type, ...rest)
-    }
+    onJsxElement = countIfPickerRow
     React.createElement = ((type: unknown, ...rest: unknown[]) => {
       countIfPickerRow(type)
       return (originalCreateElement as (...a: unknown[]) => unknown)(
@@ -537,8 +559,7 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
         .find((r) => r.props.product.id === 1)!
       assert.equal(topRow1.findByType('input').props.value, 3)
     } finally {
-      jsxRuntimeModule.jsx = originalJsx
-      jsxRuntimeModule.jsxs = originalJsxs
+      onJsxElement = null
       React.createElement = originalCreateElement
       Array.prototype.slice = originalArraySlice
       Array.prototype.map = originalArrayMap
