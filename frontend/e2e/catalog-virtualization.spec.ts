@@ -47,12 +47,16 @@ async function setupLargeCatalogRoutes(
     await route.abort()
   })
 
-  const getApiPath = (url: URL): string => {
+  const getApiPath = (url: URL): string | null => {
     const pathname = url.pathname.replace(/\/+$/, '') || '/'
     if (pathname === '/api' || pathname.startsWith('/api/')) {
-      return pathname.slice(4) || '/'
+      const stripped = pathname.slice(4) || '/'
+      return stripped.length > 1 ? stripped.replace(/\/+$/, '') : stripped
     }
-    return pathname
+    if (url.origin === 'http://localhost:8000') {
+      return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+    }
+    return null
   }
 
   await page.route(

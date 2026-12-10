@@ -17,7 +17,7 @@ from app import auth, database, models, sales_rollups, schemas  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.main import app, ensure_indexes  # noqa: E402
 from app.websockets import flush_broadcast_queue, sio  # noqa: E402
-from tests.conftest import build_test_engine, reset_test_database  # noqa: E402
+from tests.harness import build_test_engine, reset_test_database  # noqa: E402
 
 
 @pytest.fixture
@@ -197,30 +197,20 @@ def test_rollups_stay_exact_across_create_cancel_status_update_and_price_change(
     _assert_endpoints_match_live(client, SessionLocal, headers)
 
     # 4. Update order 2 status: pending -> in_progress (no change),
-    #    then -> cancelled (bucket reaches 0 -> excluded)
+    #    and verify PUT ?status=cancelled is rejected without mutating rollups
     u_prog = client.put(f"/orders/{o2_id}?status=in_progress", headers=headers)
     assert u_prog.status_code == 200
     assert (
         client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 12.0
     )
 
-    u_cancel = client.put(f"/orders/{o2_id}?status=cancelled", headers=headers)
-    assert u_cancel.status_code == 200
-    _assert_endpoints_match_live(client, SessionLocal, headers)
-    assert client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 0.0
-    for rtype in sales_rollups.PERIOD_REPORT_TYPES:
-        assert client.get(f"/reports/{rtype}", headers=headers).json() == []
-
-    # 5. Re-activate order 2 via PUT /orders/{id}?status=completed
-    #    Bucket reappears with $12.00
-    u_reactivate = client.put(f"/orders/{o2_id}?status=completed", headers=headers)
-    assert u_reactivate.status_code == 200
-    _assert_endpoints_match_live(client, SessionLocal, headers)
+    u_cancel_rejected = client.put(f"/orders/{o2_id}?status=cancelled", headers=headers)
+    assert u_cancel_rejected.status_code == 400
     assert (
         client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 12.0
     )
 
-    # 6. Lower Espresso price to 2.50 -> affects active order 2 (3 * 2.50 = 7.50)
+    # 5. Lower Espresso price to 2.50 -> affects active order 2 (3 * 2.50 = 7.50)
     #    and ignores cancelled order 1
     down_price = client.put(
         f"/inventory/{espresso_id}",
@@ -230,6 +220,37 @@ def test_rollups_stay_exact_across_create_cancel_status_update_and_price_change(
     assert down_price.status_code == 200
     _assert_endpoints_match_live(client, SessionLocal, headers)
     assert client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 7.5
+
+    # 6. Cancel order 2 via POST /orders/{id}/cancel -> bucket reaches 0 -> excluded
+    c2 = client.post(f"/orders/{o2_id}/cancel", headers=headers)
+    assert c2.status_code == 200
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+    assert client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 0.0
+    for rtype in sales_rollups.PERIOD_REPORT_TYPES:
+        assert client.get(f"/reports/{rtype}", headers=headers).json() == []
+
+    # 7. Create a new order and transition pending -> in_progress -> completed
+    #    Bucket reappears with 2 * 2.50 = $5.00
+    r3 = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [{"product_id": espresso_id, "quantity": 2}],
+        },
+        headers=headers,
+    )
+    assert r3.status_code == 200
+    o3_id = r3.json()["id"]
+    assert (
+        client.put(f"/orders/{o3_id}?status=in_progress", headers=headers).status_code
+        == 200
+    )
+    assert (
+        client.put(f"/orders/{o3_id}?status=completed", headers=headers).status_code
+        == 200
+    )
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+    assert client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 5.0
 
 
 def test_idempotent_startup_backfill_and_legacy_schema_upgrade(tmp_path):

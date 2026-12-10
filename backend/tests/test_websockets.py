@@ -34,7 +34,7 @@ if get_configured_database_url() is None:
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
-from app import websockets as websockets_module  # noqa: E402
+from app import websockets as websockets_mod  # noqa: E402
 from app.main import app  # noqa: E402
 
 test_engine = (

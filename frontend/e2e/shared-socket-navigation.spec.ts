@@ -151,7 +151,7 @@ test.describe('Route-gated dynamic Socket.IO loading, shared realtime session, a
       await route.abort()
     })
 
-    await page.routeWebSocket('**/ws/socket.io/**', (wsRoute) => {
+    await page.routeWebSocket(/\/ws\/socket\.io\//, (wsRoute) => {
       const idx = wsConnections.length + 1
       const entry = {
         url: wsRoute.url(),

@@ -489,7 +489,6 @@ export const useSocket = (
       .catch(() => {
         // Ignore dynamic import failures during teardown or network interruption
       })
-
     return () => {
       disposed = true
       if (typeof cleanup === 'function') {

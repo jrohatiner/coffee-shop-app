@@ -86,36 +86,34 @@ def _list_reports_by_type(
         _parse_before_date(before_date) if before_date is not None else None
     )
 
-    dialect_name = db.get_bind().dialect.name
-    bucket_col = _bucket_expression(dialect_name, report_type).label("bucket")
-    total_col = func.sum(models.OrderItem.quantity * models.Product.price).label(
-        "total_sales"
-    )
-    stmt = (
-        select(bucket_col, total_col)
-        .select_from(models.Order)
-        .join(models.OrderItem, models.OrderItem.order_id == models.Order.id)
-        .join(models.Product, models.Product.id == models.OrderItem.product_id)
-        .where(models.Order.status != schemas.OrderStatus.CANCELLED.value)
+    query = select(models.SalesReport).where(
+        models.SalesReport.report_type == report_type,
+        models.SalesReport.active_order_count > 0,
     )
     if before_bucket_start is not None:
-        stmt = stmt.where(models.Order.created_at < before_bucket_start)
+        query = query.where(models.SalesReport.created_at < before_bucket_start)
 
-    stmt = stmt.group_by(bucket_col).order_by(bucket_col.desc())
+    query = query.order_by(models.SalesReport.created_at.desc())
     if before_bucket_start is None and offset > 0:
-        stmt = stmt.offset(offset)
+        query = query.offset(offset)
+    query = query.limit(limit + 1)
 
-    rows = db.execute(stmt.limit(limit + 1)).all()
+    rows = list(db.scalars(query).all())
+    if not rows and sales_rollups.ensure_rollups_initialized_for_read(db):
+        rows = list(db.scalars(query).all())
+
     has_more = len(rows) > limit
     response.headers["X-Has-More"] = "true" if has_more else "false"
 
-    return [
+    reports = [
         schemas.SalesReportOut(
             id=row.id,
             report_type=row.report_type,
             total_sales=round(float(row.total_sales or 0.0), 2),
             created_at=row.created_at,
         )
+        for row in rows[:limit]
+    ]
     if has_more and reports:
         response.headers["X-Next-Cursor"] = reports[-1].created_at.date().isoformat()
     return reports
