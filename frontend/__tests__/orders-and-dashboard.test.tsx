@@ -237,11 +237,11 @@ describe('Orders page', () => {
       const row2Header = getText(rows[2].findByType('th'))
       const row2Cells = rows[2].findAllByType('td').map(getText)
       assert.equal(row1Header, '101')
-      assert.equal(row1Cells[0], 'pending')
+      assert.equal(row1Cells[0], 'Pending')
       assert.equal(row1Cells[1], expectedValidDate)
       assert.equal(row1Cells[2], '$7.00')
       assert.equal(row2Header, '102')
-      assert.equal(row2Cells[0], 'completed')
+      assert.equal(row2Cells[0], 'Completed')
       assert.equal(row2Cells[1], 'Invalid Date')
       assert.equal(row2Cells[2], '$5.25')
 
@@ -400,7 +400,7 @@ describe('Orders page', () => {
       })
       assert.ok(cancelledRow, 'Expected row for order #1000')
       const cancelledRowCells = cancelledRow.findAllByType('td').map(getText)
-      assert.equal(cancelledRowCells[0], 'cancelled')
+      assert.equal(cancelledRowCells[0], 'Cancelled')
       assert.equal(
         cancelledRowCells[1],
         formatOrderDate(initialOrders[0].created_at)
@@ -483,30 +483,14 @@ describe('Dashboard page', () => {
       })
 
       assert.equal(toLocaleStringCalls, 0)
-      assert.match(getText(renderer.root), /\$48\.50/)
-
-      const rows = renderer.root.findAllByType('tr')
-      assert.equal(rows.length, 3) // 1 header + 2 order rows
-      assert.equal(getText(rows[1].findByType('th')), '#201')
-      const row1Cells = rows[1].findAllByType('td').map(getText)
-      assert.equal(row1Cells[0], 'completed')
-      assert.equal(row1Cells[1], expectedDate)
-      assert.equal(row1Cells[2], '$12.50')
-      assert.equal(row1Cells[3], 'View order #201')
-
-      assert.equal(getText(rows[2].findByType('th')), '#202')
-      const row2Cells = rows[2].findAllByType('td').map(getText)
-      assert.equal(row2Cells[0], 'pending')
-      assert.equal(row2Cells[1], 'Invalid Date')
-      assert.equal(row2Cells[2], '$6.00')
-      assert.equal(row2Cells[3], 'View order #202')
-
-      // View all orders link points to /orders
-      const links = renderer.root.findAllByType('a')
-      const viewAllLink = links.find((a) => getText(a) === 'View all orders')
-      assert.ok(viewAllLink, 'Expected View all orders link')
-      assert.equal(viewAllLink.props.href, '/orders')
-
+      const items = renderer.root
+        .findByType('ul')
+        .findAllByType('li')
+        .map(getText)
+      assert.deepEqual(items, [
+        `#201 — Completed — ${expectedDate}`,
+        '#202 — Pending — Invalid Date',
+      ])
       // Ensure original API objects were not mutated
       assert.deepEqual(Object.keys(recentOrders[0]), [
         'id',

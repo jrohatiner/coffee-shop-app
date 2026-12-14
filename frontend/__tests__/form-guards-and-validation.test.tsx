@@ -57,6 +57,10 @@ jest.mock('../hooks/useAuth', () => ({
 
 jest.mock('../hooks/useSocket', () => ({
   useSocket: () => ({ current: null }),
+  useSocketStatus: () => ({
+    status: 'connected',
+    reconnectNow: () => {},
+  }),
 }))
 
 import Login from '../pages/login'

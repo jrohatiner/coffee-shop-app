@@ -104,6 +104,31 @@ jobs:
           set -euo pipefail
           python -m pytest -v
 
+  frontend-css-lint:
+    name: Frontend CSS Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'frontend/package-lock.json'
+
+      - name: Install frontend dependencies and run CSS lint
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run lint:css
+
   frontend-checks-and-unit-tests:
     name: Frontend Checks & Unit Tests
     runs-on: ubuntu-latest
@@ -222,8 +247,17 @@ jobs:
             sha256sum -c manifest.sha256
           )
 
+      - name: Upload verified static export
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: frontend-out-${{ github.run_id }}-${{ github.run_attempt }}
+          path: frontend/out
+          retention-days: 1
+          if-no-files-found: error
+
   frontend-e2e:
     name: Frontend Playwright E2E
+    needs: frontend-checks-and-unit-tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -246,12 +280,29 @@ jobs:
           set -euo pipefail
           npm ci --no-audit --no-fund
 
+      - name: Read locked Playwright version
+        id: playwright-version
+        run: |
+          set -euo pipefail
+          version="$(node -e '
+            const fs = require("node:fs");
+            const lock = JSON.parse(fs.readFileSync("frontend/package-lock.json", "utf8"));
+            const version = lock.packages?.["node_modules/@playwright/test"]?.version;
+            if (!version) {
+              throw new Error("Missing locked @playwright/test version in frontend/package-lock.json");
+            }
+            process.stdout.write(version);
+          ')"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
       - name: Cache Playwright browsers
         id: playwright-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('frontend/package-lock.json') }}
+          key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
 
       - name: Install Playwright Chromium browser
         working-directory: frontend
@@ -265,6 +316,12 @@ jobs:
             npx playwright install --with-deps chromium
           fi
 
+      - name: Download verified static export
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: frontend-out-${{ github.run_id }}-${{ github.run_attempt }}
+          path: frontend/out
+
       - name: Run Playwright E2E suite
         working-directory: frontend
         env:
@@ -272,6 +329,10 @@ jobs:
           NEXT_TELEMETRY_DISABLED: '1'
         run: |
           set -euo pipefail
+          if [ ! -f "out/login.html" ]; then
+            echo "::error::Missing downloaded static export out/login.html" >&2
+            exit 1
+          fi
           npm run test:e2e
 
       - name: Upload Playwright failure traces
@@ -284,3 +345,40 @@ jobs:
             frontend/playwright-report/
           if-no-files-found: ignore
           retention-days: 7
+
+  ci-gate:
+    name: CI Gate
+    needs:
+      - preflight
+      - backend-static-and-tests
+      - frontend-checks-and-unit-tests
+      - frontend-e2e
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all CI jobs succeeded
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          BACKEND_RESULT: ${{ needs.backend-static-and-tests.result }}
+          FRONTEND_CHECKS_RESULT: ${{ needs.frontend-checks-and-unit-tests.result }}
+          FRONTEND_E2E_RESULT: ${{ needs.frontend-e2e.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "preflight:${PREFLIGHT_RESULT}" \
+            "backend-static-and-tests:${BACKEND_RESULT}" \
+            "frontend-checks-and-unit-tests:${FRONTEND_CHECKS_RESULT}" \
+            "frontend-e2e:${FRONTEND_E2E_RESULT}"; do
+            job="${pair%%:*}"
+            result="${pair#*:}"
+            echo "${job}: ${result}"
+            if [ "${result}" != "success" ]; then
+              echo "::error::Upstream CI job '${job}' did not succeed (result: ${result})" >&2
+              failed=1
+            fi
+          done
+          if [ "${failed}" -ne 0 ]; then
+            exit 1
+          fi

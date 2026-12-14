@@ -76,6 +76,40 @@ function extractFiniteTotalPrice(
     : undefined
 }
 
+export type OrderStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'
+
+const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  pending: 'Pending',
+  in_progress: 'In Progress',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+}
+
+export const ORDER_STATUS_OPTIONS: ReadonlyArray<{
+  value: OrderStatus
+  label: string
+}> = [
+  { value: 'pending', label: ORDER_STATUS_LABELS.pending },
+  { value: 'in_progress', label: ORDER_STATUS_LABELS.in_progress },
+  { value: 'completed', label: ORDER_STATUS_LABELS.completed },
+  { value: 'cancelled', label: ORDER_STATUS_LABELS.cancelled },
+]
+
+export function formatOrderStatus(status: string): string {
+  const normalized = status.trim().toLowerCase()
+  if (!normalized) {
+    return ''
+  }
+  if (normalized in ORDER_STATUS_LABELS) {
+    return ORDER_STATUS_LABELS[normalized as OrderStatus]
+  }
+  return normalized
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+}
+
 const STATUS_RANK: Record<string, number> = {
   pending: 0,
   in_progress: 1,
