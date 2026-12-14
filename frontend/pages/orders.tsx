@@ -584,7 +584,7 @@ export const OrderCreator = memo(function OrderCreator({
                 Loading products...
               </div>
             )}
-            {productsError && (
+            {!isProductsLoading && productsError && (
               <FormErrorBanner
                 message={productsError}
                 onRetry={onRetryProducts}

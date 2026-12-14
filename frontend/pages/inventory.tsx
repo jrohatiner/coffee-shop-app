@@ -11,7 +11,7 @@ import LiveSyncBanner from '../components/LiveSyncBanner'
 import PaginationControls from '../components/ui/PaginationControls'
 import {
   detachSocketListener,
-  type SocketConnectionStatus,
+  SocketConnectionStatus,
   useSocket,
   useSocketStatus,
 } from '../hooks/useSocket'
