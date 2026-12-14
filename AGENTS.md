@@ -410,14 +410,30 @@ assert cb["options"]["requestedVerifyOption"] == "VERIFIED"
 assert cb["artifacts"]["objects"]["location"] == "gs://${_ARTIFACT_BUCKET}/frontend/$BUILD_ID/"
 assert "frontend/out/manifest.sha256" in cb["artifacts"]["objects"]["paths"]
 assert "availableSecrets" not in cb
-assert [s["id"] for s in cb["steps"]] == ["validate-substitutions", "build-static-export", "deploy-firebase-hosting"]
+assert [s["id"] for s in cb["steps"]] == [
+    "validate-substitutions",
+    "install-frontend-deps",
+    "lint-css",
+    "typecheck-and-lint",
+    "build-static-export",
+    "deploy-firebase-hosting",
+]
 for step in cb["steps"]:
     assert step["name"] == "node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb"
     assert "secretEnv" not in step
-build_script = next(s for s in cb["steps"] if s["id"] == "build-static-export")["args"][1]
-assert "npm run lint:css" in build_script
-assert build_script.index("npm run lint:css") < build_script.index("npm run build")
-assert build_script.count("npm run typecheck") == 1
+fe_steps = {s["id"]: s for s in cb["steps"]}
+assert fe_steps["install-frontend-deps"].get("waitFor") == ["validate-substitutions"]
+assert fe_steps["lint-css"].get("waitFor") == ["install-frontend-deps"]
+assert fe_steps["typecheck-and-lint"].get("waitFor") == ["install-frontend-deps"]
+assert set(fe_steps["build-static-export"].get("waitFor", [])) == {"lint-css", "typecheck-and-lint"}
+assert fe_steps["deploy-firebase-hosting"].get("waitFor") == ["build-static-export"]
+lint_css_script = fe_steps["lint-css"]["args"][1]
+typecheck_script = fe_steps["typecheck-and-lint"]["args"][1]
+build_script = fe_steps["build-static-export"]["args"][1]
+assert "npm run lint:css" in lint_css_script
+assert typecheck_script.count("npm run typecheck") == 1
+assert "tsc --noEmit" not in typecheck_script
+assert "npm run build" in build_script
 assert "tsc --noEmit" not in build_script
 
 workflow_paths = [
