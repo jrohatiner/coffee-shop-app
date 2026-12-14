@@ -203,7 +203,7 @@ export const TabsTrigger = React.forwardRef<
         data-value={value}
         disabled={disabled}
         className={twMerge(
-          'px-2 py-1 border border-control rounded bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 disabled:cursor-not-allowed',
+          'px-2 py-1 border border-control rounded bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 disabled:cursor-not-allowed',
           isSelected &&
             'border-2 bg-surface-hover font-semibold forced-colors:border-[Highlight]',
           className

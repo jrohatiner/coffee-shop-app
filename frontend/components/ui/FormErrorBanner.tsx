@@ -27,7 +27,7 @@ export const FormErrorBanner = ({
     <div
       id={id}
       role="alert"
-      className={`rounded-lg border border-red-700 bg-red-50 px-4 py-3 text-sm font-medium text-red-900 ${
+      className={`rounded-lg border border-danger-border bg-danger-surface px-4 py-3 text-sm font-medium text-danger-ink ${
         onRetry ? 'flex flex-wrap items-center justify-between gap-3' : ''
       } ${className}`.trim()}
     >

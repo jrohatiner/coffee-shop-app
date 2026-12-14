@@ -447,6 +447,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         if (typeof s.disconnect === 'function') {
           s.disconnect()
         }
+        if (socketRef.current === s) {
+          socketRef.current = null
+        }
         clearActiveSocket(s)
         if (socketRef.current === s) {
           socketRef.current = null

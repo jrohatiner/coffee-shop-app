@@ -114,7 +114,7 @@ def _preserve_database_bindings():
             prev_session_local.configure(bind=prev_bind)
 
 
-def _cleanup_test_rows(session) -> None:
+def _cleanup_test_tables(session) -> None:
     session.rollback()
     session.query(models.OrderItem).delete()
     session.query(models.Order).delete()
@@ -129,7 +129,7 @@ def _cleanup_test_rows(session) -> None:
 @pytest.fixture
 def db_session():
     session = TestingSessionLocal()
-    _cleanup_test_rows(session)
+    _cleanup_test_tables(session)
     _ensure_default_users()
     try:
         yield session

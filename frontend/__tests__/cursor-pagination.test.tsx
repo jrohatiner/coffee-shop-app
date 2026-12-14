@@ -138,6 +138,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     // Page 1 sends no cursor and no offset
     expect(mockApi.get).toHaveBeenCalledWith('/orders/', {
       params: { limit: 20 },
+      signal: expect.any(AbortSignal),
     })
 
     // Next -> Page 2 uses cursor-p2
@@ -147,6 +148,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
       params: { limit: 20, cursor: 'cursor-p2' },
+      signal: expect.any(AbortSignal),
     })
 
     // Next -> Page 3 uses cursor-p3 and disables Next
@@ -156,6 +158,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
       params: { limit: 20, cursor: 'cursor-p3' },
+      signal: expect.any(AbortSignal),
     })
     expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
@@ -166,6 +169,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
       params: { limit: 20, cursor: 'cursor-p2' },
+      signal: expect.any(AbortSignal),
     })
 
     // Changing page size resets cursor stack back to Page 1 (no cursor)
@@ -178,6 +182,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
       params: { limit: 50 },
+      signal: expect.any(AbortSignal),
     })
 
     // Advance to Page 2 again, then change date filter -> resets cursor stack
@@ -187,6 +192,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
       params: { limit: 50, cursor: 'cursor-p2' },
+      signal: expect.any(AbortSignal),
     })
 
     const dateInput = renderer.root.findByProps({ id: 'orders-date-filter' })
@@ -196,6 +202,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
       params: { limit: 50, date_filter: '2026-11-18' },
+      signal: expect.any(AbortSignal),
     })
 
     renderer.unmount()
