@@ -1,4 +1,5 @@
 'use client'
+import '../styles/tokens.css'
 import '../styles/globals.css'
 import type { NextPage } from 'next'
 import type { AppProps } from 'next/app'
