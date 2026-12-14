@@ -21,7 +21,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.pool import QueuePool  # noqa: E402
 
 from tests.harness import (  # noqa: E402
+    bind_app_database,
     build_test_engine,
+    create_user,
     get_configured_database_url,
     reset_test_database,
 )
@@ -34,7 +36,7 @@ if get_configured_database_url() is None:
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
-from app import websockets as websockets_mod  # noqa: E402
+from app import websockets as websockets_module  # noqa: E402
 from app.main import app  # noqa: E402
 
 test_engine = (
