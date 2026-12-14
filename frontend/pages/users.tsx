@@ -2,7 +2,6 @@
 import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   memo,
-  RefObject,
   useCallback,
   useEffect,
   useId,
@@ -15,6 +14,7 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
@@ -680,14 +680,17 @@ export default function Users() {
             })}
           </ul>
         )}
-        <UsersPagination
+        <PaginationControls
           page={page}
-          usersCount={users.length}
+          itemCount={users.length}
+          singularLabel="user"
+          pluralLabel="users"
           hasMore={hasMore}
           onPrevPage={handlePrevPage}
           onNextPage={handleNextPage}
           prevButtonRef={prevPageButtonRef}
           nextButtonRef={nextPageButtonRef}
+          announceStatus
         />
       </div>
 
