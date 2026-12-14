@@ -1,4 +1,3 @@
-import json
 import re
 import subprocess
 import sys
@@ -591,10 +590,10 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
     }
     for env_name, (sub_name, output_name) in pool_var_map.items():
         expected_default = cb_subs[sub_name]
-        assert (
-            validate_step["env"][env_name]
-            == f"${{{{ vars.{env_name} || '{expected_default}' }}}}"
+        expected_expr = (
+            f"${{{{ vars.{env_name} || secrets.{env_name} || '{expected_default}' }}}}"
         )
+        assert validate_step["env"][env_name] == expected_expr
         assert f"{output_name}=%s" in validate_step["run"]
         assert (
             deploy_step["env"][env_name]
@@ -716,6 +715,7 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert "preflight" not in jobs
     assert list(jobs.keys()) == [
         "backend-static-and-tests",
+        "frontend-css-lint",
         "frontend-checks-and-unit-tests",
         "frontend-e2e",
     ]

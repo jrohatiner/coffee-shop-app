@@ -56,7 +56,7 @@ jobs:
             frontend/cloudbuild.yaml
 
           python -c '
-          import pathlib, re, yaml
+          import json, pathlib, re, yaml
 
           raw = pathlib.Path("backend/cloudbuild.yaml").read_text()
           assert "replace-me" not in raw
@@ -143,8 +143,12 @@ jobs:
           fe_pkg = json.loads(pathlib.Path("frontend/package.json").read_text())
           fe_scripts = fe_pkg.get("scripts", {})
           fe_check_cmds = [cmd.strip() for cmd in fe_scripts.get("check", "").split("&&")]
+          fe_lint_all_cmds = [cmd.strip() for cmd in fe_scripts.get("lint:all", "").split("&&")]
+          effective_check_cmds = fe_check_cmds + (
+              fe_lint_all_cmds if "npm run lint:all" in fe_check_cmds else []
+          )
           for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit"):
-              assert f"npm run {req_script}" in fe_check_cmds
+              assert f"npm run {req_script}" in effective_check_cmds
               assert req_script in fe_scripts
           '
 

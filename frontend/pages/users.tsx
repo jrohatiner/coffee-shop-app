@@ -2,6 +2,7 @@
 import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   memo,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -56,7 +57,6 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
-  onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
 }) {

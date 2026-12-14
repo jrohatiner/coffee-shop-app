@@ -107,14 +107,16 @@ describe('frontend lint script unification and pipeline parity', () => {
       "- id: 'deploy-firebase-hosting'"
     )
 
+    const checkToken = buildSection.includes('npm run check')
+      ? 'npm run check'
+      : 'npm run lint:all'
     assert.ok(
-      buildSection.includes('npm run lint:all'),
-      'frontend/cloudbuild.yaml must invoke npm run lint:all'
+      buildSection.includes(checkToken),
+      'frontend/cloudbuild.yaml must invoke npm run check or npm run lint:all'
     )
     assert.ok(
-      buildSection.indexOf('npm run lint:all') <
-        buildSection.indexOf('npm run build'),
-      'frontend/cloudbuild.yaml must run npm run lint:all before npm run build'
+      buildSection.indexOf(checkToken) < buildSection.indexOf('npm run build'),
+      `frontend/cloudbuild.yaml must run ${checkToken} before npm run build`
     )
 
     const leafCommands = expandNpmRunCommands(buildSection, scripts)
@@ -152,7 +154,7 @@ describe('frontend lint script unification and pipeline parity', () => {
     const verifyJob = extractYamlSection(
       deployWorkflow,
       '  verify:',
-      '  deploy:'
+      deployWorkflow.includes('  verify-css:') ? '  verify-css:' : '  deploy:'
     )
 
     const leafCommands = expandNpmRunCommands(verifyJob, scripts)

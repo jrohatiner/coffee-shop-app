@@ -631,8 +631,6 @@ export const OrderCreator = memo(function OrderCreator({
             <Button
               variant="primary"
               className="self-start"
-              isLoading={isSubmitting}
-              loadingText="Creating Order..."
               onClick={createOrder}
               isLoading={isSubmitting}
               loadingText="Creating Order..."
@@ -1239,7 +1237,7 @@ export default function Orders() {
       if (append && !productsNextCursorRef.current) {
         return Promise.resolve()
       }
-      const seq = ++productsSeqRef.current
+      const { signal, isCurrent, settle } = productsRequest.begin()
       if (append) {
         setIsLoadingMoreProducts(true)
       } else {

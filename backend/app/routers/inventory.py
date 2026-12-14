@@ -188,6 +188,12 @@ def get_inventory(
     db: DbSession,
     current_user: CurrentUser,
     pagination: Pagination,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
+        ),
+    ] = None,
     q: Annotated[
         str | None,
         Query(
@@ -195,7 +201,7 @@ def get_inventory(
         ),
     ] = None,
 ) -> list[models.Product]:
-    if cursor is not None and offset > 0:
+    if cursor is not None and pagination.offset > 0:
         raise HTTPException(
             status_code=422,
             detail="Cannot combine 'cursor' with non-zero 'offset'",
@@ -206,12 +212,23 @@ def get_inventory(
     if search_term:
         escaped = _escape_like_pattern(search_term)
         stmt = stmt.where(models.Product.name.ilike(f"%{escaped}%", escape="\\"))
-    rows = db.scalars(
-        stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
-        .offset(pagination.offset)
-        .limit(pagination.fetch_limit)
-    ).all()
-    return apply_lookahead_page(rows, pagination.limit, response)
+    if cursor is not None:
+        cursor_name, cursor_id = _decode_product_cursor(cursor)
+        stmt = stmt.where(
+            tuple_(models.Product.name, models.Product.id) > (cursor_name, cursor_id)
+        )
+
+    ordered_stmt = stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
+    if cursor is None and pagination.offset > 0:
+        ordered_stmt = ordered_stmt.offset(pagination.offset)
+    rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
+    page_rows = apply_lookahead_page(rows, pagination.limit, response)
+    if len(rows) > pagination.limit and page_rows:
+        last_row = page_rows[-1]
+        response.headers["X-Next-Cursor"] = _encode_product_cursor(
+            last_row.name, last_row.id
+        )
+    return page_rows
 
 
 @router.post("/", response_model=schemas.ProductOut, status_code=201)
