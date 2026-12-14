@@ -92,6 +92,10 @@ def reset_test_database(
                     "users RESTART IDENTITY CASCADE"
                 )
             )
+            if table_names:
+                conn.execute(
+                    text(f"TRUNCATE TABLE {table_names} RESTART IDENTITY CASCADE")
+                )
     else:
         with target_engine.begin() as conn:
             if drop_on_sqlite:

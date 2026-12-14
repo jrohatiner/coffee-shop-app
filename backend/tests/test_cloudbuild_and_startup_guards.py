@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import sys
@@ -17,6 +18,8 @@ CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DEPLOY_BACKEND_WORKFLOW_PATH = (
     REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml"
 )
+FRONTEND_CLOUDBUILD_PATH = REPO_ROOT / "frontend" / "cloudbuild.yaml"
+FRONTEND_PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
 REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
 

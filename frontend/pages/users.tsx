@@ -58,7 +58,6 @@ export const CreateUserForm = memo(function CreateUserForm({
   onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
-  onUnauthorized?: (err: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
