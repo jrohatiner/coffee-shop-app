@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
 import api from '../lib/api'
 import { resolveLegacyTokenClaims, setAuthToken } from '../hooks/useAuth'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   isSafeNextPath,
   resetSessionExpiredRedirectState,
