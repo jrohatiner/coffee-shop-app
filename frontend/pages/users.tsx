@@ -2,7 +2,6 @@
 import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   memo,
-  RefObject,
   useCallback,
   useEffect,
   useId,
@@ -15,8 +14,10 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   getApiErrorDetail,
@@ -55,9 +56,9 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
+  onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
-  onUnauthorized?: (err: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -247,7 +248,7 @@ export const UsersPagination = memo(function UsersPagination({
 }) {
   return (
     <div className="flex items-center justify-between pt-2">
-      <div role="status" aria-live="polite" className="text-sm text-gray-700">
+      <div role="status" aria-live="polite" className="text-sm text-ink-muted">
         Page {page} · Showing {usersCount} {usersCount === 1 ? 'user' : 'users'}
       </div>
       <div className="flex items-center gap-2">
@@ -285,7 +286,7 @@ export default function Users() {
   const [page, setPage] = useState<number>(1)
   const [pageSize] = useState<number>(DEFAULT_PAGE_SIZE)
   const [hasMore, setHasMore] = useState<boolean>(false)
-  const requestSeqRef = useRef(0)
+  const usersRequest = useLatestRequest()
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
   const viewStateRef = useRef({ page, pageSize, hasMore })
@@ -312,7 +313,7 @@ export default function Users() {
 
   const load = useCallback(
     (preserveError = false) => {
-      const seq = ++requestSeqRef.current
+      const { signal, isCurrent, settle } = usersRequest.begin()
       setIsLoading(true)
       if (!preserveError) {
         setLoadError(null)
@@ -322,9 +323,10 @@ export default function Users() {
         offset: (page - 1) * pageSize,
       }
       return api
-        .get('/users/', { params })
+        .get('/users/', { params, signal })
         .then((r) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (!isCurrent()) return
           if (!Array.isArray(r?.data)) {
             usersRef.current = []
             setUsers([])
@@ -357,7 +359,8 @@ export default function Users() {
           }
         })
         .catch((err: unknown) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
           if (getApiErrorStatus(err) === 401) {
             setIsLoading(false)
             return
@@ -385,7 +388,7 @@ export default function Users() {
           })
         })
     },
-    [page, pageSize]
+    [page, pageSize, usersRequest]
   )
 
   const handleRetryLoad = useCallback(() => {
@@ -629,7 +632,7 @@ export default function Users() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading users...
           </div>
@@ -646,7 +649,7 @@ export default function Users() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             No users found.
           </div>
@@ -680,14 +683,17 @@ export default function Users() {
             })}
           </ul>
         )}
-        <UsersPagination
+        <PaginationControls
           page={page}
-          usersCount={users.length}
+          itemCount={users.length}
+          singularLabel="user"
+          pluralLabel="users"
           hasMore={hasMore}
           onPrevPage={handlePrevPage}
           onNextPage={handleNextPage}
           prevButtonRef={prevPageButtonRef}
           nextButtonRef={nextPageButtonRef}
+          announceStatus
         />
       </div>
 
