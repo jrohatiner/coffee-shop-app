@@ -281,7 +281,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
       })
       expect(mockApi.post).toHaveBeenLastCalledWith('/inventory/', {
         name: 'Flat White',
@@ -458,7 +458,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(5)
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
       })
       mockApi.get.mockClear()
       expect(mockToast).toHaveBeenCalledTimes(1)
@@ -687,6 +687,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
+        signal: expect.any(AbortSignal),
       })
       expect(mockApi.post).toHaveBeenLastCalledWith('/users/', {
         username: 'dave',
@@ -741,6 +742,7 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.get).toHaveBeenCalledTimes(1)
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
+        signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(3)
 
@@ -828,10 +830,10 @@ describe('Staff pages state isolation and row memoization', () => {
       mockApi.get.mockImplementation(
         (
           url: string,
-          cfg?: { params?: { limit?: number; offset?: number } }
+          cfg?: { params?: { limit?: number; cursor?: string } }
         ) => {
           if (url === '/users/') {
-            if (cfg?.params?.offset === 20) {
+            if (cfg?.params?.cursor === 'cursor-p2') {
               return Promise.resolve({
                 data: page2Users,
                 headers: { 'x-has-more': 'false' },
@@ -839,7 +841,12 @@ describe('Staff pages state isolation and row memoization', () => {
             }
             return Promise.resolve({
               data: page1Users,
-              headers: { 'x-has-more': String(serverHasMoreOnPage1) },
+              headers: {
+                'x-has-more': String(serverHasMoreOnPage1),
+                ...(serverHasMoreOnPage1
+                  ? { 'x-next-cursor': 'cursor-p2' }
+                  : {}),
+              },
             })
           }
           return Promise.resolve({ data: [] })
@@ -854,6 +861,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
+        signal: expect.any(AbortSignal),
       })
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         true
@@ -888,14 +896,15 @@ describe('Staff pages state isolation and row memoization', () => {
       ).toHaveLength(0)
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
 
-      // Navigate Next -> loads page 2 (offset: 20)
+      // Navigate Next -> refreshes cursor on full last page, then loads page 2 with cursor-p2
       await act(async () => {
-        findButtonByText(renderer.root, 'Next').props.onClick()
+        await findButtonByText(renderer.root, 'Next').props.onClick()
         await flushPromises()
       })
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
         params: { limit: 20, offset: 20 },
+        signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
       expect(findAllMemo(renderer.root, UserRow)[0].props.user.id).toBe(21)
@@ -904,23 +913,27 @@ describe('Staff pages state isolation and row memoization', () => {
       )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
-      // Navigate Previous -> loads page 1 (offset: 0), then Next back to page 2
+      // Navigate Previous -> loads page 1 (no cursor), then Next back to page 2
       await act(async () => {
         findButtonByText(renderer.root, 'Previous').props.onClick()
         await flushPromises()
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
+        signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
 
       await act(async () => {
-        findButtonByText(renderer.root, 'Next').props.onClick()
+        await findButtonByText(renderer.root, 'Next').props.onClick()
         await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
+        params: { limit: 20, cursor: 'cursor-p2' },
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
 
-      // Deleting the final row on page 2 decrements page to 1 and loads page 1
+      // Deleting the final row on page 2 decrements page to 1, slices cursorStack, and loads page 1
       mockApi.get.mockClear()
       page2Users = []
       serverHasMoreOnPage1 = false
@@ -950,12 +963,52 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.get).toHaveBeenCalledTimes(1)
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
         params: { limit: 20, offset: 0 },
+        signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         true
       )
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+
+      renderer.unmount()
+    })
+
+    test('renders shared PaginationControls with responsive reflow classes and polite status region', async () => {
+      mockApi.get.mockImplementation((url: string) => {
+        if (url === '/users/') {
+          return Promise.resolve({
+            data: [
+              { id: 1, username: 'alice', is_manager: true },
+              { id: 2, username: 'bob', is_manager: false },
+            ],
+            headers: { 'x-has-more': 'false' },
+          })
+        }
+        return Promise.resolve({ data: [] })
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Users />)
+        await flushPromises()
+      })
+
+      const statusEl = renderer.root.find(
+        (node) =>
+          node.type === 'div' &&
+          node.props.role === 'status' &&
+          node.props['aria-live'] === 'polite' &&
+          typeof node.props.className === 'string' &&
+          node.props.className.includes('min-w-0') &&
+          node.props.className.includes('break-words')
+      )
+      expect(statusEl.children.join('')).toBe('Page 1 · Showing 2 users')
+
+      const paginationContainer = statusEl.parent
+      expect(paginationContainer).toBeTruthy()
+      expect(paginationContainer?.props.className).toContain('flex-wrap')
+      expect(paginationContainer?.props.className).toContain('gap-2')
 
       renderer.unmount()
     })
@@ -1178,6 +1231,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledWith('/orders/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
 
       resetAllSpies()
@@ -1193,6 +1247,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
         params: { limit: 20, cursor: 'orders-cursor-page-2' },
+        signal: expect.any(AbortSignal),
       })
 
       await act(async () => {
@@ -1201,6 +1256,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
         params: { limit: 20, status: 'pending' },
+        signal: expect.any(AbortSignal),
       })
 
       // Changing pagination and filters did not re-render OrderCreator's picker inputs
@@ -1399,7 +1455,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
       })
 
       renderer.unmount()
@@ -1946,7 +2002,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
       })
       expect(findAllMemo(renderer.root, CreateProductForm)).toHaveLength(0)
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(0)

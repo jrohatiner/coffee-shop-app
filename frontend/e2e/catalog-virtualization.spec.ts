@@ -4,7 +4,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': '*',
   'Access-Control-Allow-Methods': '*',
-  'Access-Control-Expose-Headers': 'x-has-more',
+  'Access-Control-Expose-Headers': 'x-has-more, x-next-cursor',
 }
 
 function createMockJwt(is_manager = true, user_id = 1): string {
@@ -73,13 +73,18 @@ async function setupLargeCatalogRoutes(
       const reqUrl = new URL(route.request().url())
       if (paginateInventory) {
         const limit = Number(reqUrl.searchParams.get('limit') ?? '20')
-        const offset = Number(reqUrl.searchParams.get('offset') ?? '0')
+        const cursorParam = reqUrl.searchParams.get('cursor')
+        const offset = cursorParam
+          ? Number(cursorParam)
+          : Number(reqUrl.searchParams.get('offset') ?? '0')
         const pageItems = catalog.slice(offset, offset + limit)
+        const hasMore = offset + limit < catalog.length
         await route.fulfill({
           status: 200,
           headers: {
             ...CORS_HEADERS,
-            'x-has-more': String(offset + limit < catalog.length),
+            'x-has-more': String(hasMore),
+            ...(hasMore ? { 'x-next-cursor': String(offset + limit) } : {}),
           },
           contentType: 'application/json',
           body: JSON.stringify(pageItems),
