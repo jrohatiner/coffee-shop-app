@@ -1,6 +1,5 @@
 'use client'
-import { useRouter } from 'next/router'
-import { useAuth } from '../hooks/useAuth'
+import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   memo,
   RefObject,
@@ -59,7 +58,6 @@ export const CreateUserForm = memo(function CreateUserForm({
   onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
-  onUnauthorized?: (err: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -101,9 +99,6 @@ export const CreateUserForm = memo(function CreateUserForm({
         onCreated(res?.data)
       } catch (e: unknown) {
         if (getApiErrorStatus(e) === 401) {
-          if (onUnauthorized) {
-            onUnauthorized(e)
-          }
           return
         }
         const detail = getApiErrorDetail(e, '')
@@ -278,13 +273,8 @@ export const UsersPagination = memo(function UsersPagination({
 })
 
 export default function Users() {
-  const user = useAuth()
-  const router = useRouter()
-  const routerRef = useRef(router)
-  routerRef.current = router
-  const hasRedirectedRef = useRef(false)
-  const isNonManager = user?.is_manager === false
-  const userKey = user && !isNonManager ? (user.sub ?? true) : null
+  const user = useManagerGuard()
+  const userKey = user ? (user.sub ?? true) : null
   const [users, setUsers] = useState<UserItem[]>([])
   const [pendingDeleteUser, setPendingDeleteUser] = useState<UserItem | null>(
     null
@@ -404,17 +394,6 @@ export default function Users() {
 
   const loadRef = useRef(load)
   loadRef.current = load
-
-  useEffect(() => {
-    if (!isNonManager) {
-      hasRedirectedRef.current = false
-      return
-    }
-    if (!hasRedirectedRef.current) {
-      hasRedirectedRef.current = true
-      routerRef.current?.push('/orders')
-    }
-  }, [isNonManager])
 
   useEffect(() => {
     if (userKey) load()
@@ -629,7 +608,7 @@ export default function Users() {
     })
   }, [prepareFocusHandoff])
 
-  if (!user || isNonManager) return null
+  if (!user) return null
 
   return (
     <div className="flex flex-col gap-6">

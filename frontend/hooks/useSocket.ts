@@ -134,10 +134,18 @@ const isAuthConnectError = (err: unknown): boolean => {
   )
 }
 
+export const SHARED_SOCKET_RECONNECTION_OPTIONS = {
+  reconnectionAttempts: 5,
+  reconnectionDelay: 1000,
+  reconnectionDelayMax: 15000,
+  randomizationFactor: 0.5,
+} as const
+
 export const createSharedSocketOptions = (token?: string) => ({
   path: '/ws/socket.io',
   transports: ['websocket', 'polling'] as ('websocket' | 'polling')[],
   tryAllTransports: true,
+  ...SHARED_SOCKET_RECONNECTION_OPTIONS,
   ...(token ? { auth: { token } } : {}),
 })
 
@@ -319,8 +327,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     let activeInstance: SocketWithManager | null = null
     let cleanupListeners: (() => void) | null = null
 
-    setStatus('connecting')
-
     void import('socket.io-client')
       .then(({ io }) => {
         if (disposed) {
@@ -428,14 +434,14 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         setSocket(s)
       })
       .catch(() => {
-        // Ignore dynamic import failures during teardown or network interruption
+        if (!disposed) {
+          setStatus('disconnected')
+        }
       })
 
     return () => {
       disposed = true
-      if (cleanupListeners) {
-        cleanupListeners()
-      }
+      cleanupListeners?.()
       const s = activeInstance
       if (s) {
         if (typeof s.disconnect === 'function') {
@@ -445,6 +451,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           socketRef.current = null
         }
         clearActiveSocket(s)
+        if (socketRef.current === s) {
+          socketRef.current = null
+        }
         setSocket((prev) => (prev === s ? null : prev))
       }
     }
@@ -466,6 +475,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
       | null
     if (current && typeof current.connect === 'function') {
       current.auth = { token }
+      if (current.io?.opts) {
+        current.io.opts.reconnection = true
+      }
       current.connect()
       return
     }
