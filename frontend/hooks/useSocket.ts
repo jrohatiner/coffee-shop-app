@@ -327,6 +327,8 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     let activeInstance: SocketWithManager | null = null
     let cleanupListeners: (() => void) | null = null
 
+    setStatus('connecting')
+
     void import('socket.io-client')
       .then(({ io }) => {
         if (disposed) {

@@ -56,6 +56,7 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
+  onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
 }) {
@@ -99,6 +100,7 @@ export const CreateUserForm = memo(function CreateUserForm({
         onCreated(res?.data)
       } catch (e: unknown) {
         if (getApiErrorStatus(e) === 401) {
+          onUnauthorized?.(e)
           return
         }
         const detail = getApiErrorDetail(e, '')
@@ -116,7 +118,7 @@ export const CreateUserForm = memo(function CreateUserForm({
 
   return (
     <div className="border rounded p-3 sm:p-4 flex flex-col gap-3 max-w-lg">
-      <h2 className="font-semibold">Create</h2>
+      <h2 className="font-semibold text-lg">Create New User</h2>
       <Input
         label="Username"
         name="username"
@@ -682,9 +684,9 @@ export default function Users() {
           id="existing-users-heading"
           ref={existingUsersHeadingRef}
           tabIndex={-1}
-          className="font-semibold"
+          className="font-semibold text-lg"
         >
-          Existing
+          Existing Users
         </h2>
         {isLoading && !loadError && (
           <div
