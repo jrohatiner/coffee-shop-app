@@ -131,6 +131,13 @@ class OrderOut(OrderBase):
         return self
 
 
+# ---------- Dashboard ----------
+class DashboardSummaryOut(BaseModel):
+    totalSales: float
+    recentOrders: list[OrderSummaryOut]
+    model_config = ConfigDict(from_attributes=True)
+
+
 # ---------- Reports ----------
 class SalesReportOut(BaseModel):
     id: int

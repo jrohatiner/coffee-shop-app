@@ -30,6 +30,7 @@ export type SocketStatusValue = {
 }
 
 export const REALTIME_ROUTES: ReadonlySet<string> = new Set([
+  '/dashboard',
   '/orders',
   '/inventory',
 ])
@@ -316,31 +317,92 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     }
 
     let disposed = false
-    let activeInstance: Socket | null = null
+    let activeInstance: SocketWithManager | null = null
     let handleConnect: (() => void) | null = null
+    let handleDisconnect: (() => void) | null = null
+    let handleConnectError: ((err: unknown) => void) | null = null
+    let handleReconnectAttempt: (() => void) | null = null
+    let handleReconnectFailed: (() => void) | null = null
+
+    setStatus('connecting')
 
     void import('socket.io-client')
       .then(({ io }) => {
         if (disposed) {
           return
         }
-        const s = io(getSocketOrigin(), createSharedSocketOptions())
+        const s = io(
+          getSocketOrigin(),
+          createSharedSocketOptions(activeToken)
+        ) as SocketWithManager
         activeInstance = s
-        setActiveSocket(s)
+        socketRef.current = s
+        if (s.connected) {
+          setActiveSocket(s)
+          setStatus('connected')
+        } else {
+          setStatus('connecting')
+        }
 
         handleConnect = () => {
-          if (!disposed) {
-            setActiveSocket(s)
-          }
+          if (disposed) return
+          setActiveSocket(s)
+          setStatus('connected')
         }
 
-        if (typeof s.on === 'function') {
-          s.on('connect', handleConnect)
+        handleDisconnect = () => {
+          if (disposed) return
+          clearActiveSocket(s)
+          setStatus((prev) =>
+            prev === 'auth_error' ? 'auth_error' : 'disconnected'
+          )
         }
+
+        handleConnectError = (err: unknown) => {
+          if (disposed) return
+          clearActiveSocket(s)
+          if (
+            isAuthConnectError(err) ||
+            (typeof userExpRef.current === 'number' &&
+              userExpRef.current * 1000 <= Date.now())
+          ) {
+            if (s.io?.opts) {
+              s.io.opts.reconnection = false
+            }
+            if (typeof s.disconnect === 'function') {
+              s.disconnect()
+            }
+            setStatus('auth_error')
+            clearAuthToken()
+            if (routerRef.current?.pathname !== '/login') {
+              routerRef.current?.push('/login')
+            }
+            return
+          }
+          setStatus('disconnected')
+        }
+
+        handleReconnectAttempt = () => {
+          if (disposed) return
+          setStatus('reconnecting')
+        }
+
+        handleReconnectFailed = () => {
+          if (disposed) return
+          setStatus('disconnected')
+        }
+
+        attachListener(s, 'connect', handleConnect)
+        attachListener(s, 'disconnect', handleDisconnect)
+        attachListener(s, 'connect_error', handleConnectError)
+        attachListener(s.io, 'reconnect_attempt', handleReconnectAttempt)
+        attachListener(s.io, 'reconnect_failed', handleReconnectFailed)
         setSocket(s)
       })
       .catch(() => {
-        // Ignore dynamic import failures during teardown or network interruption
+        if (!disposed) {
+          setStatus('disconnected')
+        }
       })
 
     return () => {
@@ -350,10 +412,25 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         if (handleConnect) {
           detachSocketListener(s, 'connect', handleConnect)
         }
+        if (handleDisconnect) {
+          detachSocketListener(s, 'disconnect', handleDisconnect)
+        }
+        if (handleConnectError) {
+          detachSocketListener(s, 'connect_error', handleConnectError)
+        }
+        if (handleReconnectAttempt) {
+          detachListener(s.io, 'reconnect_attempt', handleReconnectAttempt)
+        }
+        if (handleReconnectFailed) {
+          detachListener(s.io, 'reconnect_failed', handleReconnectFailed)
+        }
         if (typeof s.disconnect === 'function') {
           s.disconnect()
         }
         clearActiveSocket(s)
+        if (socketRef.current === s) {
+          socketRef.current = null
+        }
         setSocket((prev) => (prev === s ? null : prev))
       }
     }

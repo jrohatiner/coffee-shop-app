@@ -21,6 +21,18 @@ jest.mock('next/router', () => ({
   useRouter: () => mockUseRouter(),
 }))
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string
+    children: React.ReactNode
+  }) => React.createElement('a', { href, ...rest }, children),
+}))
+
 const mockIo = jest.fn(() => ({
   on: (event: string, cb: SocketHandler) => {
     socketListeners[event] = socketListeners[event] || []
@@ -407,24 +419,44 @@ describe('Orders page', () => {
 
 describe('Dashboard page', () => {
   const originalApiGet = api.get
+  const originalApiPut = api.put
+  const originalApiPost = api.post
   const originalToLocaleString = Date.prototype.toLocaleString
 
   beforeEach(() => {
     testGlobal.IS_REACT_ACT_ENVIRONMENT = true
+    socketListeners = {}
+    pushedRoutes = []
     const storage = createMemoryStorage()
-    storage.setItem('token', createTestJwt({ sub: 'barista@coffee.test' }))
+    storage.setItem(
+      'token',
+      createTestJwt({ sub: 'manager@coffee.test', is_manager: true })
+    )
     testGlobal.localStorage = storage
   })
 
   afterEach(() => {
     api.get = originalApiGet
+    api.put = originalApiPut
+    api.post = originalApiPost
     Date.prototype.toLocaleString = originalToLocaleString
+    jest.useRealTimers()
   })
 
-  it('preformats valid and invalid recentOrders dates without calling toLocaleString()', async () => {
+  it('preformats valid and invalid recentOrders dates and renders formatted totals in Table without calling toLocaleString()', async () => {
     const recentOrders = [
-      { id: 201, status: 'completed', created_at: '2026-11-18T12:00:00Z' },
-      { id: 202, status: 'pending', created_at: 'bad-date' },
+      {
+        id: 201,
+        status: 'completed',
+        created_at: '2026-11-18T12:00:00Z',
+        total_price: 12.5,
+      },
+      {
+        id: 202,
+        status: 'pending',
+        created_at: 'bad-date',
+        total_price: 6,
+      },
     ]
     const expectedDate = formatOrderDate(recentOrders[0].created_at)
 
@@ -451,26 +483,43 @@ describe('Dashboard page', () => {
       })
 
       assert.equal(toLocaleStringCalls, 0)
-      const items = renderer.root
-        .findByType('ul')
-        .findAllByType('li')
-        .map(getText)
-      assert.deepEqual(items, [
-        `#201 — completed — ${expectedDate}`,
-        '#202 — pending — Invalid Date',
-      ])
+      assert.match(getText(renderer.root), /\$48\.50/)
+
+      const rows = renderer.root.findAllByType('tr')
+      assert.equal(rows.length, 3) // 1 header + 2 order rows
+      assert.equal(getText(rows[1].findByType('th')), '#201')
+      const row1Cells = rows[1].findAllByType('td').map(getText)
+      assert.equal(row1Cells[0], 'completed')
+      assert.equal(row1Cells[1], expectedDate)
+      assert.equal(row1Cells[2], '$12.50')
+      assert.equal(row1Cells[3], 'View order #201')
+
+      assert.equal(getText(rows[2].findByType('th')), '#202')
+      const row2Cells = rows[2].findAllByType('td').map(getText)
+      assert.equal(row2Cells[0], 'pending')
+      assert.equal(row2Cells[1], 'Invalid Date')
+      assert.equal(row2Cells[2], '$6.00')
+      assert.equal(row2Cells[3], 'View order #202')
+
+      // View all orders link points to /orders
+      const links = renderer.root.findAllByType('a')
+      const viewAllLink = links.find((a) => getText(a) === 'View all orders')
+      assert.ok(viewAllLink, 'Expected View all orders link')
+      assert.equal(viewAllLink.props.href, '/orders')
+
       // Ensure original API objects were not mutated
       assert.deepEqual(Object.keys(recentOrders[0]), [
         'id',
         'status',
         'created_at',
+        'total_price',
       ])
     } finally {
       renderer?.unmount()
     }
   })
 
-  it('renders an empty list safely when summary.recentOrders is missing from API payload', async () => {
+  it('renders an accessible empty state with link to /orders when recentOrders is empty or missing', async () => {
     api.get = (async () => ({
       data: { totalSales: 15 } satisfies DashboardSummary,
     })) as unknown as typeof api.get
@@ -482,8 +531,173 @@ describe('Dashboard page', () => {
         await flushPromises()
       })
 
-      const items = renderer.root.findByType('ul').findAllByType('li')
-      assert.equal(items.length, 0)
+      const statusNodes = renderer.root.findAll(
+        (n) => typeof n.type === 'string' && n.props.role === 'status'
+      )
+      const emptyStatus = statusNodes.find((n) =>
+        getText(n).includes('No recent orders yet.')
+      )
+      assert.ok(emptyStatus, 'Expected polite status region for empty orders')
+      assert.equal(emptyStatus.props['aria-live'], 'polite')
+      const emptyLinks = emptyStatus.findAllByType('a')
+      assert.ok(
+        emptyLinks.some((a) => a.props.href === '/orders'),
+        'Expected link to /orders inside empty state status region'
+      )
+    } finally {
+      renderer?.unmount()
+    }
+  })
+
+  it('opens OrderDetailModal on View, reloads summary after status update/cancel, preserves data on Refresh error, and debounces Socket.IO bursts', async () => {
+    jest.useFakeTimers()
+    let summaryCalls = 0
+    let failNextSummary = false
+    let currentStatus = 'pending'
+
+    api.get = (async (url: string) => {
+      if (url === '/dashboard/summary') {
+        summaryCalls += 1
+        if (failNextSummary) {
+          failNextSummary = false
+          throw { response: { data: { detail: 'Transient backend timeout' } } }
+        }
+        return {
+          data: {
+            totalSales: currentStatus === 'cancelled' ? 0 : 14.75,
+            recentOrders: [
+              {
+                id: 1048,
+                status: currentStatus,
+                created_at: '2026-12-10T14:14:00Z',
+                total_price: 14.75,
+              },
+            ],
+          } satisfies DashboardSummary,
+        }
+      }
+      if (url === '/orders/1048') {
+        return {
+          data: {
+            id: 1048,
+            status: currentStatus,
+            created_at: '2026-12-10T14:14:00Z',
+            total_price: 14.75,
+            items: [
+              {
+                id: 1,
+                product_id: 10,
+                quantity: 2,
+                subtotal: 11.0,
+                product: { id: 10, name: 'Oat Milk Latte', price: 5.5 },
+              },
+              {
+                id: 2,
+                product_id: 11,
+                quantity: 1,
+                subtotal: 3.75,
+                product: { id: 11, name: 'Butter Croissant', price: 3.75 },
+              },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async (url: string, body: { status: string }) => {
+      assert.equal(url, '/orders/1048')
+      currentStatus = body.status
+      return {
+        data: {
+          id: 1048,
+          status: currentStatus,
+          created_at: '2026-12-10T14:14:00Z',
+          total_price: 14.75,
+          items: [],
+        },
+      }
+    }) as unknown as typeof api.put
+
+    api.post = (async (url: string) => {
+      assert.equal(url, '/orders/1048/cancel')
+      currentStatus = 'cancelled'
+      return { data: { id: 1048, status: 'cancelled' } }
+    }) as unknown as typeof api.post
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(<Dashboard />)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+
+      // Click View -> opens OrderDetailModal
+      const viewBtn = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b) === 'View order #1048')
+      assert.ok(viewBtn)
+
+      await act(async () => {
+        viewBtn.props.onClick()
+        await flushPromises()
+      })
+
+      const modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.id, 1048)
+
+      // Update status via modal -> reloads dashboard summary
+      await act(async () => {
+        await modal.props.onUpdateStatus(1048, 'in_progress')
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 2)
+      assert.match(getText(renderer.root), /in_progress/)
+
+      // Cancel via modal -> reloads dashboard summary
+      await act(async () => {
+        await modal.props.onCancel(1048)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 3)
+
+      // Close modal
+      await act(async () => {
+        modal.props.onClose()
+      })
+      assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
+
+      // Clicking Refresh on transient error keeps visible summary data intact
+      failNextSummary = true
+      const refreshBtn = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b).trim() === 'Refresh')
+      assert.ok(refreshBtn)
+
+      await act(async () => {
+        refreshBtn.props.onClick()
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 4)
+      assert.match(getText(renderer.root), /Transient backend timeout/)
+      assert.match(getText(renderer.root), /#1048/)
+
+      // Rapid Socket.IO event burst coalesces into a single reload
+      await act(async () => {
+        for (const fn of socketListeners['new_order'] || []) fn({ id: 1049 })
+        for (const fn of socketListeners['order_updated'] || [])
+          fn({ id: 1049, status: 'in_progress' })
+        for (const fn of socketListeners['order_cancelled'] || [])
+          fn({ id: 1049, status: 'cancelled' })
+      })
+      assert.equal(summaryCalls, 4)
+
+      await act(async () => {
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 5)
     } finally {
       renderer?.unmount()
     }

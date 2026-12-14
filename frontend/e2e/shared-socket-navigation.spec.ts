@@ -126,7 +126,7 @@ async function mockRestApi(
 }
 
 test.describe('Route-gated dynamic Socket.IO loading, shared realtime session, auth teardown, and polling fallback', () => {
-  test('opens 0 connections on /dashboard, shares 1 WebSocket session across /orders <-> /inventory, disconnects on /dashboard, and tears down cleanly on Logout and localStorage clear', async ({
+  test('opens 0 connections on /reports, shares 1 WebSocket session across /orders <-> /inventory <-> /dashboard, disconnects on /reports, and tears down cleanly on Logout and localStorage clear', async ({
     page,
   }) => {
     const validJwt = createJwt('manager@coffeeshop.example', 3600, true, 1)
@@ -188,18 +188,18 @@ test.describe('Route-gated dynamic Socket.IO loading, shared realtime session, a
     })
     await mockRestApi(page, validJwt, capturedSocketHeaders)
 
-    // Non-realtime route (/dashboard) opens 0 Socket.IO connections and omits X-Socket-Id
-    await page.goto('/dashboard')
+    // Non-realtime route (/reports) opens 0 Socket.IO connections and omits X-Socket-Id
+    await page.goto('/reports')
     await expect(
-      page.getByRole('heading', { name: 'Dashboard', level: 1 })
+      page.getByRole('heading', { name: 'Sales Reports', level: 1 })
     ).toBeVisible()
     await page.waitForTimeout(250)
     expect(wsConnections).toHaveLength(0)
     expect(pollingRequests).toEqual([])
-    const dashboardReq = capturedSocketHeaders.find(
-      (r) => r.path === '/dashboard/summary'
+    const reportsReq = capturedSocketHeaders.find(
+      (r) => r.path === '/reports/daily'
     )
-    expect(dashboardReq?.socketId ?? null).toBeNull()
+    expect(reportsReq?.socketId ?? null).toBeNull()
 
     const nav = page.getByRole('navigation', { name: 'Primary' })
 
@@ -228,21 +228,21 @@ test.describe('Route-gated dynamic Socket.IO loading, shared realtime session, a
     expect(wsConnections).toHaveLength(1)
     expect(wsConnections[0].closed).toBe(false)
 
-    // Step 3: /orders — still reuses session #1
-    await nav.getByRole('link', { name: 'Orders' }).click()
-    await expect(page).toHaveURL(/\/orders$/)
-    await expect(
-      page.getByRole('heading', { name: 'Orders', level: 1 })
-    ).toBeVisible()
-    expect(wsConnections).toHaveLength(1)
-    expect(wsConnections[0].closed).toBe(false)
-
-    // Step 4: /dashboard — disconnects session #1 cleanly
-    capturedSocketHeaders.length = 0
+    // Step 3: /dashboard — reuses session #1 with 0 disconnects
     await nav.getByRole('link', { name: 'Dashboard' }).click()
     await expect(page).toHaveURL(/\/dashboard$/)
     await expect(
       page.getByRole('heading', { name: 'Dashboard', level: 1 })
+    ).toBeVisible()
+    expect(wsConnections).toHaveLength(1)
+    expect(wsConnections[0].closed).toBe(false)
+
+    // Step 4: /reports — disconnects session #1 cleanly
+    capturedSocketHeaders.length = 0
+    await nav.getByRole('link', { name: 'Reports' }).click()
+    await expect(page).toHaveURL(/\/reports$/)
+    await expect(
+      page.getByRole('heading', { name: 'Sales Reports', level: 1 })
     ).toBeVisible()
     await expect.poll(() => wsConnections[0].closed).toBe(true)
     expect(wsConnections).toHaveLength(1)
@@ -314,22 +314,22 @@ test.describe('Route-gated dynamic Socket.IO loading, shared realtime session, a
     expect(wsConnections).toHaveLength(2)
     expect(pollingRequests).toEqual([])
 
-    // Sign back in -> lands on /dashboard with 0 new sockets, then navigating to /orders opens session #3
+    // Sign back in -> lands on /dashboard and opens session #3 immediately
     await page.getByLabel('Username').fill('manager@coffeeshop.example')
     await page.getByLabel('Password').fill('secret123')
     await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(page).toHaveURL(/\/dashboard$/)
-    await page.waitForTimeout(250)
-    expect(wsConnections).toHaveLength(2)
-
-    await nav.getByRole('link', { name: 'Orders' }).click()
-    await expect(page).toHaveURL(/\/orders$/)
     await expect.poll(() => wsConnections.length).toBe(3)
     await expect
       .poll(() =>
         wsConnections[2]?.clientFrames.some((f) => f.startsWith('40'))
       )
       .toBe(true)
+    expect(wsConnections[2].closed).toBe(false)
+
+    await nav.getByRole('link', { name: 'Orders' }).click()
+    await expect(page).toHaveURL(/\/orders$/)
+    expect(wsConnections).toHaveLength(3)
     expect(wsConnections[2].closed).toBe(false)
 
     await page.evaluate(() => {
