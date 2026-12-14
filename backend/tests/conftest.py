@@ -134,7 +134,7 @@ def db_session():
     try:
         yield session
     finally:
-        _cleanup_test_rows(session)
+        _cleanup_test_tables(session)
         session.close()
 
 
