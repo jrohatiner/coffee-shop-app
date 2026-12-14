@@ -38,6 +38,7 @@ import {
   useLocalEchoSuppression,
 } from '../hooks/useLocalEchoSuppression'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -110,25 +111,25 @@ export const ProductOrderRow = memo(function ProductOrderRow({
             id={headingId}
             className={
               isOutOfStock
-                ? 'font-medium text-gray-600 break-words'
+                ? 'font-medium text-ink-subtle break-words'
                 : 'font-medium break-words'
             }
           >
             {product.name}
           </span>
           {isOutOfStock && (
-            <span className="inline-flex items-center rounded border border-gray-300 bg-surface-hover px-2 py-0.5 text-xs font-medium text-gray-700">
+            <span className="inline-flex items-center rounded border border-subtle bg-surface-hover px-2 py-0.5 text-xs font-medium text-ink-muted">
               Out of stock
             </span>
           )}
         </div>
-        <span className="text-sm text-gray-600 break-words tabular-nums">
+        <span className="text-sm text-ink-subtle break-words tabular-nums">
           {isOutOfStock
             ? `$${product.price.toFixed(2)}`
             : `$${product.price.toFixed(2)} · stock ${product.stock}`}
         </span>
         {!exceedsStock && atMaxStock && (
-          <span className="text-xs text-gray-600">
+          <span className="text-xs text-ink-subtle">
             Max {product.stock} available
           </span>
         )}
@@ -136,7 +137,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
           <div className="flex flex-wrap items-center gap-2 mt-0.5">
             <span
               id={stockErrorId}
-              className="text-xs font-medium text-red-800"
+              className="text-xs font-medium text-danger-ink-strong"
             >
               {stockError}
             </span>
@@ -144,7 +145,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
               <button
                 type="button"
                 onClick={() => onChangeQty(product.id, 0)}
-                className="text-xs font-medium text-blue-700 underline hover:text-blue-800"
+                className="text-xs font-medium text-accent-solid underline hover:text-accent-solid-hover"
               >
                 Remove
               </button>
@@ -159,7 +160,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
         wrapperClassName="flex items-center gap-2 shrink-0"
         labelClassName={
           isOutOfStock
-            ? 'inline text-sm font-normal text-gray-500'
+            ? 'inline text-sm font-normal text-ink-disabled'
             : 'inline text-sm font-normal'
         }
         aria-labelledby={`${headingId} ${qtyLabelId}`}
@@ -180,7 +181,7 @@ export const ProductOrderRow = memo(function ProductOrderRow({
         }}
         className={
           isOutOfStock
-            ? 'w-20 bg-surface-hover text-gray-500 cursor-not-allowed'
+            ? 'w-20 bg-surface-hover text-ink-disabled cursor-not-allowed'
             : 'w-20'
         }
       />
@@ -294,7 +295,7 @@ const CartSummary = memo(function CartSummary({
           </li>
         ))}
         {cartLines.length === 0 && (
-          <li className="text-gray-600 text-sm">No items added</li>
+          <li className="text-ink-subtle text-sm">No items added</li>
         )}
       </ul>
       <div className="flex items-center justify-between border-t pt-2 font-semibold">
@@ -575,16 +576,16 @@ export const OrderCreator = memo(function OrderCreator({
                 }
               />
             )}
-            {isProductsLoading && (
+            {isProductsLoading && !productsError && (
               <div
                 role="status"
                 aria-live="polite"
-                className="text-sm text-gray-700"
+                className="text-sm text-ink-muted"
               >
                 Loading products...
               </div>
             )}
-            {!isProductsLoading && productsError && (
+            {productsError && (
               <FormErrorBanner
                 message={productsError}
                 onRetry={onRetryProducts}
@@ -595,7 +596,7 @@ export const OrderCreator = memo(function OrderCreator({
               <div
                 role="status"
                 aria-live="polite"
-                className="text-sm text-gray-700"
+                className="text-sm text-ink-muted"
               >
                 {productSearch.trim()
                   ? 'No matching products.'
@@ -791,7 +792,7 @@ export const OrdersTable = memo(function OrdersTable({
         ))}
         {orders.length === 0 && (
           <TableRow>
-            <TableCell colSpan={5} className="p-4 text-center text-gray-700">
+            <TableCell colSpan={5} className="p-4 text-center text-ink-muted">
               <div role="status" aria-live="polite">
                 No orders found.
               </div>
@@ -873,39 +874,6 @@ const OrdersFilters = memo(function OrdersFilters({
   )
 })
 
-const OrdersPagination = memo(function OrdersPagination({
-  page,
-  ordersCount,
-  hasMore,
-  onPrevPage,
-  onNextPage,
-  prevButtonRef,
-  nextButtonRef,
-}: {
-  page: number
-  ordersCount: number
-  hasMore: boolean
-  onPrevPage: () => void
-  onNextPage: () => void
-  prevButtonRef?: RefObject<HTMLButtonElement>
-  nextButtonRef?: RefObject<HTMLButtonElement>
-}) {
-  return (
-    <PaginationControls
-      page={page}
-      itemCount={ordersCount}
-      singularLabel="order"
-      pluralLabel="orders"
-      hasMore={hasMore}
-      onPrevPage={onPrevPage}
-      onNextPage={onNextPage}
-      prevButtonRef={prevButtonRef}
-      nextButtonRef={nextButtonRef}
-      announceStatus
-    />
-  )
-})
-
 export default function Orders() {
   const user = useAuth()
   const username = user?.sub ?? null
@@ -929,6 +897,7 @@ export default function Orders() {
     useState<Set<number> | null>(null)
   const productsRef = useRef<Product[]>(products)
   productsRef.current = products
+  const productsNextCursorRef = useRef<string | null>(null)
   const productSearchQueryRef = useRef<string>(productSearchQuery)
   productSearchQueryRef.current = productSearchQuery
 
@@ -1036,8 +1005,8 @@ export default function Orders() {
     []
   )
 
-  const requestSeqRef = useRef(0)
-  const productsSeqRef = useRef(0)
+  const ordersRequest = useLatestRequest()
+  const productsRequest = useLatestRequest()
   const socketInstanceRef = useRef<Socket | null>(null)
   const echoSuppression = useLocalEchoSuppression()
   const createEcho = echoSuppression.queue('new_order')
@@ -1173,7 +1142,7 @@ export default function Orders() {
 
   const fetchOrders = useCallback(
     (preserveError = false) => {
-      const seq = ++requestSeqRef.current
+      const { signal, isCurrent, settle } = ordersRequest.begin()
       setIsOrdersLoading(true)
       if (!preserveError) {
         setOrdersError(null)
@@ -1186,9 +1155,10 @@ export default function Orders() {
       if (dateFilter) params.date_filter = dateFilter
 
       return api
-        .get('/orders/', { params })
+        .get('/orders/', { params, signal })
         .then((r) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (!isCurrent()) return
           if (!Array.isArray(r?.data)) {
             ordersRef.current = []
             setOrders([])
@@ -1229,7 +1199,8 @@ export default function Orders() {
           }
         })
         .catch((err: unknown) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
           if (getApiErrorStatus(err) === 401) {
             setIsOrdersLoading(false)
             return
@@ -1253,7 +1224,7 @@ export default function Orders() {
           })
         })
     },
-    [currentCursor, pageSize, statusFilter, dateFilter]
+    [currentCursor, dateFilter, ordersRequest, pageSize, statusFilter]
   )
 
   const handleRetryOrders = useCallback(() => {
@@ -1263,10 +1234,14 @@ export default function Orders() {
   const loadProducts = useCallback(
     (options?: { append?: boolean; preserveError?: boolean }) => {
       const append = Boolean(options?.append)
+      if (append && !productsNextCursorRef.current) {
+        return Promise.resolve()
+      }
       const seq = ++productsSeqRef.current
       if (append) {
         setIsLoadingMoreProducts(true)
       } else {
+        productsNextCursorRef.current = null
         setIsProductsLoading(true)
       }
       if (!options?.preserveError) {
@@ -1274,21 +1249,25 @@ export default function Orders() {
       }
       const params: Record<string, string | number> = {
         limit: PRODUCTS_PAGE_SIZE,
-        offset: append ? productsRef.current.length : 0,
+      }
+      if (append && productsNextCursorRef.current) {
+        params.cursor = productsNextCursorRef.current
       }
       const query = productSearchQueryRef.current
       if (query) {
         params.q = query
       }
       return api
-        .get('/inventory/', { params })
+        .get('/inventory/', { params, signal })
         .then((r) => {
-          if (seq !== productsSeqRef.current) return
+          settle()
+          if (!isCurrent()) return
           if (!Array.isArray(r?.data)) {
             if (!append) {
               productsRef.current = []
               setProducts([])
             }
+            productsNextCursorRef.current = null
             setProductsHasMore(false)
             setProductsError('Invalid products response from server')
             setIsProductsLoading(false)
@@ -1296,11 +1275,20 @@ export default function Orders() {
             return
           }
           const loaded: Product[] = r.data
-          const headerHasMore = r.headers?.['x-has-more']
+          const headerHasMore =
+            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
+          const headerNextCursor =
+            r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
           const more =
             headerHasMore !== undefined
               ? String(headerHasMore).toLowerCase() === 'true'
               : loaded.length === PRODUCTS_PAGE_SIZE
+          productsNextCursorRef.current =
+            more &&
+            typeof headerNextCursor === 'string' &&
+            headerNextCursor.length > 0
+              ? headerNextCursor
+              : null
           if (append) {
             setProducts((prev) => {
               const seenIds = new Set(prev.map((p) => p.id))
@@ -1324,7 +1312,8 @@ export default function Orders() {
           setIsLoadingMoreProducts(false)
         })
         .catch((err: unknown) => {
-          if (seq !== productsSeqRef.current) return
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
           if (getApiErrorStatus(err) === 401) {
             setIsProductsLoading(false)
             setIsLoadingMoreProducts(false)
@@ -1335,6 +1324,7 @@ export default function Orders() {
           if (!append) {
             productsRef.current = []
             setProducts([])
+            productsNextCursorRef.current = null
             setProductsHasMore(false)
           }
           setProductsError(detail.trim() || fallback)
@@ -1342,7 +1332,7 @@ export default function Orders() {
           setIsLoadingMoreProducts(false)
         })
     },
-    []
+    [productsRequest]
   )
 
   const handleRetryProducts = useCallback(() => {
@@ -1377,13 +1367,19 @@ export default function Orders() {
     if (username) {
       fetchOrders()
     }
-  }, [username, fetchOrders])
+    return () => {
+      ordersRequest.abort()
+    }
+  }, [username, fetchOrders, ordersRequest])
 
   useEffect(() => {
     if (username) {
       loadProducts({ append: false })
     }
-  }, [username, productSearchQuery, loadProducts])
+    return () => {
+      productsRequest.abort()
+    }
+  }, [username, productSearchQuery, loadProducts, productsRequest])
 
   useEffect(() => {
     const activeCancels = activeCancelHandoffIdsRef.current
@@ -1803,7 +1799,7 @@ export default function Orders() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading orders...
           </div>
@@ -1830,14 +1826,17 @@ export default function Orders() {
           />
         )}
 
-        <OrdersPagination
+        <PaginationControls
           page={page}
-          ordersCount={orders.length}
+          itemCount={orders.length}
+          singularLabel="order"
+          pluralLabel="orders"
           hasMore={hasMore}
           onPrevPage={handlePrevPage}
           onNextPage={handleNextPage}
           prevButtonRef={prevPageButtonRef}
           nextButtonRef={nextPageButtonRef}
+          announceStatus
         />
       </section>
 

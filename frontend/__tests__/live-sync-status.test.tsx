@@ -16,6 +16,7 @@ import api, { SOCKET_ID_HEADER } from '../lib/api'
 import { AuthProvider, clearAuthToken, setAuthToken } from '../hooks/useAuth'
 import {
   getActiveSocketId,
+  SHARED_SOCKET_RECONNECTION_OPTIONS,
   SocketConnectionStatus,
   SocketProvider,
   useSocketStatus,
@@ -272,8 +273,14 @@ describe('Authenticated SocketProvider, useSocketStatus, and LiveSyncBanner', ()
       path: '/ws/socket.io',
       transports: ['websocket', 'polling'],
       tryAllTransports: true,
+      ...SHARED_SOCKET_RECONNECTION_OPTIONS,
       auth: { token: firstToken },
     })
+    assert.ok(
+      typeof ioCalls[0].options.reconnectionAttempts === 'number' &&
+        Number.isFinite(ioCalls[0].options.reconnectionAttempts) &&
+        ioCalls[0].options.reconnectionAttempts > 0
+    )
     assert.equal(latestStatus, 'connecting')
     assert.equal(getActiveSocketId(), null)
 
@@ -363,11 +370,16 @@ describe('Authenticated SocketProvider, useSocketStatus, and LiveSyncBanner', ()
     assert.equal(storage.getItem('token'), token)
     assert.equal(pushedRoutes.length, 0)
 
-    // Manager emits reconnect_attempt -> reconnecting
+    // Manager emits reconnect_attempt -> reconnecting, reconnect_failed -> disconnected
     await act(async () => {
       sock.io.emitManagerEvent('reconnect_attempt', 1)
     })
     assert.equal(latestStatus, 'reconnecting')
+
+    await act(async () => {
+      sock.io.emitManagerEvent('reconnect_failed')
+    })
+    assert.equal(latestStatus, 'disconnected')
 
     // Disconnect -> disconnected, then manual reconnectNow() invokes socket.connect()
     await act(async () => {
@@ -380,12 +392,13 @@ describe('Authenticated SocketProvider, useSocketStatus, and LiveSyncBanner', ()
     })
     assert.equal(latestStatus, 'reconnecting')
     assert.equal(sock.connectCount, 1)
+    assert.deepEqual(sock.auth, { token })
 
     // Reconnect restores connected status
     await act(async () => {
       sock.connected = true
       sock.id = 'sid-2'
-      sock.emitServerEvent('connect')
+      sock.io.emitManagerEvent('reconnect', 1)
     })
     assert.equal(latestStatus, 'connected')
     assert.equal(getActiveSocketId(), 'sid-2')
@@ -393,6 +406,33 @@ describe('Authenticated SocketProvider, useSocketStatus, and LiveSyncBanner', ()
     await act(async () => {
       renderer.unmount()
     })
+    for (const ev of [
+      'connect',
+      'disconnect',
+      'connect_error',
+      'reconnect_attempt',
+      'reconnect',
+      'reconnect_error',
+      'reconnect_failed',
+    ]) {
+      assert.equal(
+        (sock.listeners[ev] || []).length,
+        0,
+        `Expected 0 socket ${ev} listeners after unmount`
+      )
+    }
+    for (const ev of [
+      'reconnect_attempt',
+      'reconnect',
+      'reconnect_error',
+      'reconnect_failed',
+    ]) {
+      assert.equal(
+        (sock.io.listeners[ev] || []).length,
+        0,
+        `Expected 0 manager ${ev} listeners after unmount`
+      )
+    }
   })
 
   it('stops retries, clears stale token, and redirects to /login on auth connect_error', async () => {
@@ -426,6 +466,54 @@ describe('Authenticated SocketProvider, useSocketStatus, and LiveSyncBanner', ()
       )
       await flushPromises()
     })
+
+    assert.equal(latestStatus, 'auth_error')
+    assert.equal(sock.io.opts.reconnection, false)
+    assert.ok(sock.disconnectCount >= 1)
+    assert.equal(storage.getItem('token'), null)
+    assert.equal(getActiveSocketId(), null)
+    assert.ok(pushedRoutes.includes('/login'))
+
+    await act(async () => {
+      renderer.unmount()
+    })
+  })
+
+  it('stops retries and marks auth_error when connect_error fires after token expiration', async () => {
+    const token = makeJwt('barista@coffee.test', 2, true, 7)
+    storage.setItem('token', token)
+
+    let latestStatus: SocketConnectionStatus = 'disconnected'
+    function StatusProbe() {
+      const { status } = useSocketStatus()
+      latestStatus = status
+      return null
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <AuthProvider>
+          <SocketProvider>
+            <StatusProbe />
+          </SocketProvider>
+        </AuthProvider>
+      )
+      await flushPromises()
+    })
+
+    const sock = createdSockets[0]
+    const dateNowSpy = jest
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.now() + 10_000)
+    try {
+      await act(async () => {
+        sock.emitServerEvent('connect_error', new Error('xhr poll error'))
+        await flushPromises()
+      })
+    } finally {
+      dateNowSpy.mockRestore()
+    }
 
     assert.equal(latestStatus, 'auth_error')
     assert.equal(sock.io.opts.reconnection, false)
