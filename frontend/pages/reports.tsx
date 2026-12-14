@@ -79,32 +79,6 @@ const isCanceledRequest = (err: unknown): boolean => {
   )
 }
 
-export const ReportsPagination = memo(function ReportsPagination({
-  page,
-  reportsCount,
-  hasMore,
-  onPrevPage,
-  onNextPage,
-}: {
-  page: number
-  reportsCount: number
-  hasMore: boolean
-  onPrevPage: () => void
-  onNextPage: () => void
-}) {
-  return (
-    <PaginationControls
-      page={page}
-      itemCount={reportsCount}
-      singularLabel="report"
-      pluralLabel="reports"
-      hasMore={hasMore}
-      onPrevPage={onPrevPage}
-      onNextPage={onNextPage}
-    />
-  )
-})
-
 export default function Reports() {
   const user = useManagerGuard()
   const userKey = user ? (user.sub ?? true) : null
@@ -310,7 +284,7 @@ export default function Reports() {
                     <div
                       role="status"
                       aria-live="polite"
-                      className="mt-4 text-sm text-gray-700"
+                      className="mt-4 text-sm text-ink-muted"
                     >
                       Loading {period} sales reports...
                     </div>
@@ -329,7 +303,7 @@ export default function Reports() {
                       <div
                         role="status"
                         aria-live="polite"
-                        className="mt-4 text-sm text-gray-700"
+                        className="mt-4 text-sm text-ink-muted"
                       >
                         No {period} sales reports available.
                       </div>
@@ -360,9 +334,11 @@ export default function Reports() {
                       )
                     })}
                   </ul>
-                  <ReportsPagination
+                  <PaginationControls
                     page={periodState.page}
-                    reportsCount={visibleItems.length}
+                    itemCount={visibleItems.length}
+                    singularLabel="report"
+                    pluralLabel="reports"
                     hasMore={
                       !isLoading && !periodState.error && periodState.hasMore
                     }

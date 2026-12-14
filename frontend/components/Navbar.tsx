@@ -41,9 +41,9 @@ export default function Navbar() {
               <Link
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
-                className={`inline-flex items-center min-h-[24px] px-2 py-1.5 rounded-full hover:text-blue-600 ${
+                className={`inline-flex items-center min-h-[24px] px-2 py-1.5 rounded-full hover:text-accent-ink ${
                   active
-                    ? 'bg-blue-50 font-bold text-blue-600 underline underline-offset-4'
+                    ? 'bg-accent-surface font-bold text-accent-ink underline underline-offset-4'
                     : ''
                 }`}
               >
