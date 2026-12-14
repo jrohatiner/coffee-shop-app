@@ -21,7 +21,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.pool import QueuePool  # noqa: E402
 
 from tests.harness import (  # noqa: E402
+    bind_app_database,
     build_test_engine,
+    create_user,
     get_configured_database_url,
     reset_test_database,
 )
@@ -61,7 +63,7 @@ def _dispose_ws_test_engine():
 
 @pytest.fixture(autouse=True)
 def reset_db(monkeypatch):
-    monkeypatch.setattr(websockets_module, "_fastapi_app", app)
+    monkeypatch.setattr(websockets_mod, "_fastapi_app", app)
     with bind_app_database(test_engine) as session_local:
         reset_test_database(test_engine)
         db = session_local()
