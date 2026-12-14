@@ -1,3 +1,6 @@
+import base64
+import binascii
+import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -14,7 +17,37 @@ router = APIRouter()
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+MAX_LEGACY_OFFSET = 1000
 _DEFAULT_GET_PASSWORD_HASH = get_password_hash
+
+
+def _encode_user_cursor(user_id: int) -> str:
+    payload = json.dumps(
+        {"id": user_id},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_user_cursor(cursor: str) -> int:
+    if not cursor or cursor.strip() != cursor:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid cursor") from None
+
+    if not isinstance(data, dict) or set(data.keys()) != {"id"}:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+
+    raw_id = data.get("id")
+    if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id <= 0:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+
+    return raw_id
+
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
@@ -112,30 +145,49 @@ def list_users(
         int,
         Query(
             ge=0,
-            description="Number of users to skip (must be >= 0)",
+            le=MAX_LEGACY_OFFSET,
+            description=(
+                f"Legacy offset (0..{MAX_LEGACY_OFFSET}); prefer cursor pagination"
+            ),
         ),
     ] = 0,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
+        ),
+    ] = None,
 ) -> list[models.User]:
     if not current_user.is_manager:
         raise HTTPException(403, "Only managers can view users")
-    rows = list(
-        db.scalars(
-            select(models.User)
-            .options(
-                load_only(
-                    models.User.id,
-                    models.User.username,
-                    models.User.is_manager,
-                )
-            )
-            .order_by(models.User.id.asc())
-            .offset(offset)
-            .limit(limit + 1)
-        ).all()
+    if cursor is not None and offset > 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot combine 'cursor' with non-zero 'offset'",
+        )
+
+    stmt = select(models.User).options(
+        load_only(
+            models.User.id,
+            models.User.username,
+            models.User.is_manager,
+        )
     )
+    if cursor is not None:
+        cursor_id = _decode_user_cursor(cursor)
+        stmt = stmt.where(models.User.id > cursor_id)
+
+    ordered_stmt = stmt.order_by(models.User.id.asc())
+    if cursor is None and offset > 0:
+        ordered_stmt = ordered_stmt.offset(offset)
+
+    rows = list(db.scalars(ordered_stmt.limit(limit + 1)).all())
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
     response.headers["X-Has-More"] = "true" if has_more else "false"
-    return rows[:limit]
+    if has_more and page_rows:
+        response.headers["X-Next-Cursor"] = _encode_user_cursor(page_rows[-1].id)
+    return page_rows
 
 
 @router.delete("/{user_id}")

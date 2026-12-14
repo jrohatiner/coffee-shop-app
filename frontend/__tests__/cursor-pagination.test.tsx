@@ -42,6 +42,7 @@ jest.mock('../components/ui/use-toast', () => ({
 
 import Orders from '../pages/orders'
 import Reports from '../pages/reports'
+import Users from '../pages/users'
 
 const flushPromises = async () => {
   await Promise.resolve()
@@ -311,6 +312,112 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     expect(mockApi.get).toHaveBeenLastCalledWith(
       '/reports/weekly',
       expect.objectContaining({ params: { limit: 20 } })
+    )
+
+    renderer.unmount()
+  })
+
+  test('Users navigates 3 pages forward and back using cursor stack without sending offset', async () => {
+    const pages: Record<
+      string,
+      {
+        data: { id: number; username: string; is_manager: boolean }[]
+        hasMore: boolean
+        nextCursor?: string
+      }
+    > = {
+      root: {
+        data: [
+          { id: 1, username: 'manager', is_manager: true },
+          { id: 2, username: 'barista_1', is_manager: false },
+        ],
+        hasMore: true,
+        nextCursor: 'user-cursor-p2',
+      },
+      'user-cursor-p2': {
+        data: [
+          { id: 3, username: 'barista_2', is_manager: false },
+          { id: 4, username: 'barista_3', is_manager: false },
+        ],
+        hasMore: true,
+        nextCursor: 'user-cursor-p3',
+      },
+      'user-cursor-p3': {
+        data: [{ id: 5, username: 'barista_4', is_manager: false }],
+        hasMore: false,
+      },
+    }
+
+    mockApi.get.mockImplementation(
+      (url: string, cfg?: { params?: { limit?: number; cursor?: string } }) => {
+        if (url === '/users/') {
+          const key = cfg?.params?.cursor ?? 'root'
+          const page = pages[key]
+          return Promise.resolve({
+            data: page.data,
+            headers: {
+              'x-has-more': String(page.hasMore),
+              ...(page.nextCursor ? { 'x-next-cursor': page.nextCursor } : {}),
+            },
+          })
+        }
+        return Promise.resolve({ data: [] })
+      }
+    )
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Users />)
+      await flushPromises()
+    })
+
+    // Page 1 sends only limit (no cursor, no offset)
+    expect(mockApi.get).toHaveBeenCalledWith('/users/', {
+      params: { limit: 20 },
+    })
+    expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+      true
+    )
+    expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
+
+    // Next -> Page 2 uses user-cursor-p2
+    await act(async () => {
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+    expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
+      params: { limit: 20, cursor: 'user-cursor-p2' },
+    })
+
+    // Next -> Page 3 uses user-cursor-p3 and disables Next
+    await act(async () => {
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+    expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
+      params: { limit: 20, cursor: 'user-cursor-p3' },
+    })
+    expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+
+    // Previous -> Page 2 pops stack back to user-cursor-p2
+    await act(async () => {
+      findButtonByText(renderer.root, 'Previous').props.onClick()
+      await flushPromises()
+    })
+    expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
+      params: { limit: 20, cursor: 'user-cursor-p2' },
+    })
+
+    // Previous -> Page 1 pops stack back to root (no cursor)
+    await act(async () => {
+      findButtonByText(renderer.root, 'Previous').props.onClick()
+      await flushPromises()
+    })
+    expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
+      params: { limit: 20 },
+    })
+    expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+      true
     )
 
     renderer.unmount()
