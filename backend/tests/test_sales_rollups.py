@@ -1,4 +1,5 @@
 import asyncio
+import math
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -631,3 +632,261 @@ def test_multi_day_price_update_reconciles_all_affected_buckets(rollup_env):
     assert (
         client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 43.75
     )
+
+
+def test_batch_sales_delta_upsert_compiles_for_sqlite_and_postgresql():
+    batch_stmt = sales_rollups._build_batch_sales_delta_upsert_sql(3)
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        compiled = batch_stmt.compile(dialect=dialect)
+        compiled_sql = str(compiled)
+        assert "INSERT INTO sales_reports" in compiled_sql
+        assert "ON CONFLICT (report_type, created_at) DO UPDATE" in compiled_sql
+        assert "excluded.total_sales" in compiled_sql
+        for idx in range(3):
+            assert f"report_type_{idx}" in compiled.params
+            assert f"created_at_{idx}" in compiled.params
+            assert f"sales_delta_{idx}" in compiled.params
+
+    pg_single = str(
+        sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+    )
+    assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_single
+
+
+def test_price_update_aggregates_daily_in_sql_and_batches_rollup_upserts(
+    rollup_env, monkeypatch
+):
+    engine, SessionLocal, client = rollup_env
+    active_days = 10
+    orders_per_day = 6
+    total_active_items = active_days * orders_per_day
+
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="Cold Brew", price=4.00, stock=500)
+        db.add_all([mgr, prod])
+        db.flush()
+
+        # Span 10 distinct active days across 2 months and 3 ISO weeks
+        base = datetime(2026, 9, 25, 8, 0, 0, tzinfo=UTC)
+        for day_offset in range(active_days):
+            for order_idx in range(orders_per_day):
+                order = models.Order(
+                    status="completed" if order_idx % 2 == 0 else "pending",
+                    created_at=base
+                    + timedelta(days=day_offset, hours=order_idx, minutes=15),
+                )
+                db.add(order)
+                db.flush()
+                db.add(
+                    models.OrderItem(
+                        order_id=order.id,
+                        product_id=prod.id,
+                        quantity=(order_idx % 3) + 1,
+                    )
+                )
+
+        # Add cancelled orders on separate days that must be excluded
+        for cancel_offset in range(10, 15):
+            cancelled = models.Order(
+                status="cancelled",
+                created_at=base + timedelta(days=cancel_offset, hours=2),
+            )
+            db.add(cancelled)
+            db.flush()
+            db.add(
+                models.OrderItem(
+                    order_id=cancelled.id,
+                    product_id=prod.id,
+                    quantity=5,
+                )
+            )
+
+        db.commit()
+        prod_id = prod.id
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+    executed_statements: list[str] = []
+    fetched_order_item_rows: list[int] = []
+    orig_execute = Session.execute
+
+    def _tracking_execute(
+        self: Session, statement: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        result = orig_execute(self, statement, *args, **kwargs)
+        stmt_text = str(statement)
+        if "SELECT" in stmt_text.upper() and "order_items" in stmt_text.lower():
+            orig_all = result.all
+
+            def _counted_all() -> Any:
+                rows = orig_all()
+                fetched_order_item_rows.append(len(rows))
+                return rows
+
+            result.all = _counted_all  # type: ignore[method-assign]
+        return result
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _params: Any,
+        _ctx: Any,
+        _executemany: bool,
+    ) -> None:
+        executed_statements.append(statement)
+
+    monkeypatch.setattr(Session, "execute", _tracking_execute)
+    try:
+        resp = client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Cold Brew", "price": 5.50, "stock": 500},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
+    order_item_selects = [
+        stmt
+        for stmt in executed_statements
+        if "SELECT" in stmt.upper() and "order_items" in stmt.lower()
+    ]
+    assert len(order_item_selects) == 1, (
+        f"Expected 1 grouped order_items query, got {len(order_item_selects)}"
+    )
+    assert "GROUP BY" in order_item_selects[0].upper(), (
+        f"Expected GROUP BY in order_items query: {order_item_selects[0]}"
+    )
+    assert fetched_order_item_rows == [active_days], (
+        f"Expected {active_days} grouped daily rows (< {total_active_items} items), "
+        f"got {fetched_order_item_rows}"
+    )
+
+    upsert_stmts = [
+        stmt for stmt in executed_statements if "INSERT INTO sales_reports" in stmt
+    ]
+    # 10 daily + 3 weekly + 2 monthly + 1 lifetime = 16 buckets -> 1 batched upsert
+    expected_upserts = math.ceil(16 / sales_rollups.ROLLUP_UPSERT_BATCH_SIZE)
+    assert len(upsert_stmts) == expected_upserts, (
+        f"Expected {expected_upserts} batched upsert statement(s), "
+        f"got {len(upsert_stmts)}"
+    )
+
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+
+def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(rollup_env):
+    engine, SessionLocal, _ = rollup_env
+    db = SessionLocal()
+    try:
+        prod = models.Product(name="Flat White", price=4.00, stock=100)
+        db.add(prod)
+        db.flush()
+
+        base = datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC)
+        day_starts: list[datetime] = []
+        for offset in range(5):
+            dt = base + timedelta(days=offset)
+            day_starts.append(datetime(dt.year, dt.month, dt.day, tzinfo=UTC))
+            order = models.Order(status="completed", created_at=dt)
+            db.add(order)
+            db.flush()
+            db.add(models.OrderItem(order_id=order.id, product_id=prod.id, quantity=1))
+
+        db.commit()
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+
+        # Deliberately pass unsorted buckets plus a zero-delta entry
+        bucket_deltas: dict[tuple[str, datetime], float] = {
+            (sales_rollups.LIFETIME_REPORT_TYPE, sales_rollups.LIFETIME_BUCKET_START): (
+                5.0
+            ),
+            ("monthly", datetime(2026, 10, 1, tzinfo=UTC)): 2.0,
+            ("monthly", datetime(2026, 9, 1, tzinfo=UTC)): 3.0,
+            ("weekly", datetime(2026, 9, 28, tzinfo=UTC)): 5.0,
+            ("daily", day_starts[4]): 1.0,
+            ("daily", day_starts[0]): 1.0,
+            ("daily", day_starts[2]): 0.0,  # zero delta must be skipped
+            ("daily", day_starts[1]): 1.0,
+            ("daily", day_starts[3]): 1.0,
+        }
+
+        upsert_calls: list[tuple[str, Any]] = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _capture_upserts(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            parameters: Any,
+            _ctx: Any,
+            _executemany: bool,
+        ) -> None:
+            if "INSERT INTO sales_reports" in statement:
+                upsert_calls.append((statement, parameters))
+
+        try:
+            sales_rollups.apply_multi_bucket_sales_deltas(
+                db, bucket_deltas, batch_size=3
+            )
+            db.commit()
+        finally:
+            event.remove(engine, "before_cursor_execute", _capture_upserts)
+
+        # 8 non-zero buckets with batch_size=3 -> ceil(8 / 3) = 3 statements
+        assert len(upsert_calls) == math.ceil(8 / 3)
+
+        # Verify deterministic lock order (ROLLUP_TYPE_RANK, created_at) across chunks
+        observed_order: list[tuple[str, datetime]] = []
+        for _stmt, params in upsert_calls:
+            if isinstance(params, dict):
+                idx = 0
+                while f"report_type_{idx}" in params:
+                    observed_order.append(
+                        (
+                            params[f"report_type_{idx}"],
+                            sales_rollups.normalize_bucket_start(
+                                params[f"created_at_{idx}"]
+                            ),
+                        )
+                    )
+                    idx += 1
+            else:
+                for pos in range(0, len(params), 3):
+                    observed_order.append(
+                        (
+                            params[pos],
+                            sales_rollups.normalize_bucket_start(params[pos + 1]),
+                        )
+                    )
+
+        expected_order = sorted(
+            (key for key, delta in bucket_deltas.items() if delta != 0.0),
+            key=lambda key: (sales_rollups.ROLLUP_TYPE_RANK[key[0]], key[1]),
+        )
+        assert observed_order == expected_order
+
+        # Verify updated lifetime total: 5 * 4.00 + 5.00 = 25.00
+        lifetime = db.scalars(
+            select(models.SalesReport).where(
+                models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
+                models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
+            )
+        ).one()
+        assert lifetime.total_sales == 25.0
+    finally:
+        db.close()
