@@ -1,7 +1,6 @@
 'use client'
-import { useRouter } from 'next/router'
-import { useAuth } from '../hooks/useAuth'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useManagerGuard } from '../hooks/useManagerGuard'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
 import PaginationControls from '../components/ui/PaginationControls'
 import { formatReportDate } from '../lib/dateFormat'
@@ -81,13 +80,8 @@ const isCanceledRequest = (err: unknown): boolean => {
 }
 
 export default function Reports() {
-  const user = useAuth()
-  const router = useRouter()
-  const routerRef = useRef(router)
-  routerRef.current = router
-  const hasRedirectedRef = useRef(false)
-  const isNonManager = user?.is_manager === false
-  const userKey = user && !isNonManager ? (user.sub ?? true) : null
+  const user = useManagerGuard()
+  const userKey = user ? (user.sub ?? true) : null
   const [tab, setTab] = useState<ReportTab>('daily')
   const [retryCounter, setRetryCounter] = useState(0)
   const [tabStates, setTabStates] = useState<Record<ReportTab, TabPageState>>(
@@ -99,17 +93,6 @@ export default function Reports() {
   tabStatesRef.current = tabStates
 
   const activePage = tabStates[tab].page
-
-  useEffect(() => {
-    if (!isNonManager) {
-      hasRedirectedRef.current = false
-      return
-    }
-    if (!hasRedirectedRef.current) {
-      hasRedirectedRef.current = true
-      routerRef.current?.push('/orders')
-    }
-  }, [isNonManager])
 
   useEffect(() => {
     const seq = ++requestSeqRef.current
@@ -274,7 +257,7 @@ export default function Reports() {
     })
   }, [tab])
 
-  if (!user || isNonManager) return null
+  if (!user) return null
 
   return (
     <div>
@@ -301,7 +284,7 @@ export default function Reports() {
                     <div
                       role="status"
                       aria-live="polite"
-                      className="mt-4 text-sm text-gray-700"
+                      className="mt-4 text-sm text-ink-muted"
                     >
                       Loading {period} sales reports...
                     </div>
@@ -320,7 +303,7 @@ export default function Reports() {
                       <div
                         role="status"
                         aria-live="polite"
-                        className="mt-4 text-sm text-gray-700"
+                        className="mt-4 text-sm text-ink-muted"
                       >
                         No {period} sales reports available.
                       </div>

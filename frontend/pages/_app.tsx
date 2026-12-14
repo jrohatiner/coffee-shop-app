@@ -47,7 +47,7 @@ function AppShell({ Component, pageProps }: AppPropsWithTitle) {
         <a
           href="#main-content"
           onClick={() => document.getElementById('main-content')?.focus()}
-          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:max-w-[calc(100vw-2rem)] focus:whitespace-normal focus:break-words focus:rounded focus:bg-blue-700 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-900"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:max-w-[calc(100vw-2rem)] focus:whitespace-normal focus:break-words focus:rounded focus:bg-accent-solid focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-ink-inverse focus:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring-contrast"
         >
           Skip to main content
         </a>

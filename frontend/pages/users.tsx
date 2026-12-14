@@ -1,6 +1,5 @@
 'use client'
-import { useRouter } from 'next/router'
-import { useAuth } from '../hooks/useAuth'
+import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   memo,
   useCallback,
@@ -56,9 +55,9 @@ export function toUserItem(raw: unknown): UserItem | null {
 
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
+  onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
-  onUnauthorized?: (err: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -229,14 +228,53 @@ export const UserRow = memo(function UserRow({
   )
 })
 
+export const UsersPagination = memo(function UsersPagination({
+  page,
+  usersCount,
+  hasMore,
+  onPrevPage,
+  onNextPage,
+  prevButtonRef,
+  nextButtonRef,
+}: {
+  page: number
+  usersCount: number
+  hasMore: boolean
+  onPrevPage: () => void
+  onNextPage: () => void
+  prevButtonRef?: RefObject<HTMLButtonElement>
+  nextButtonRef?: RefObject<HTMLButtonElement>
+}) {
+  return (
+    <div className="flex items-center justify-between pt-2">
+      <div role="status" aria-live="polite" className="text-sm text-ink-muted">
+        Page {page} · Showing {usersCount} {usersCount === 1 ? 'user' : 'users'}
+      </div>
+      <div className="flex items-center gap-2">
+        <Button
+          ref={prevButtonRef}
+          disabled={page <= 1}
+          className="disabled:opacity-50 disabled:pointer-events-none"
+          onClick={onPrevPage}
+        >
+          Previous
+        </Button>
+        <Button
+          ref={nextButtonRef}
+          disabled={!hasMore}
+          className="disabled:opacity-50 disabled:pointer-events-none"
+          onClick={onNextPage}
+        >
+          Next
+        </Button>
+      </div>
+    </div>
+  )
+})
+
 export default function Users() {
-  const user = useAuth()
-  const router = useRouter()
-  const routerRef = useRef(router)
-  routerRef.current = router
-  const hasRedirectedRef = useRef(false)
-  const isNonManager = user?.is_manager === false
-  const userKey = user && !isNonManager ? (user.sub ?? true) : null
+  const user = useManagerGuard()
+  const userKey = user ? (user.sub ?? true) : null
   const [users, setUsers] = useState<UserItem[]>([])
   const [pendingDeleteUser, setPendingDeleteUser] = useState<UserItem | null>(
     null
@@ -356,17 +394,6 @@ export default function Users() {
 
   const loadRef = useRef(load)
   loadRef.current = load
-
-  useEffect(() => {
-    if (!isNonManager) {
-      hasRedirectedRef.current = false
-      return
-    }
-    if (!hasRedirectedRef.current) {
-      hasRedirectedRef.current = true
-      routerRef.current?.push('/orders')
-    }
-  }, [isNonManager])
 
   useEffect(() => {
     if (userKey) load()
@@ -581,7 +608,7 @@ export default function Users() {
     })
   }, [prepareFocusHandoff])
 
-  if (!user || isNonManager) return null
+  if (!user) return null
 
   return (
     <div className="flex flex-col gap-6">
@@ -602,7 +629,7 @@ export default function Users() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading users...
           </div>
@@ -619,7 +646,7 @@ export default function Users() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             No users found.
           </div>

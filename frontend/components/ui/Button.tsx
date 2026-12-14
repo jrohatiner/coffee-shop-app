@@ -5,11 +5,11 @@ export type ButtonVariant = 'primary' | 'secondary' | 'destructive'
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    'border-blue-700 bg-blue-700 text-white hover:bg-blue-800 focus-visible:outline-blue-700',
+    'border-accent-solid bg-accent-solid text-ink-inverse hover:bg-accent-solid-hover focus-visible:outline-focus-ring-strong',
   secondary:
-    'border-control bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline-blue-600',
+    'border-control bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline-focus-ring',
   destructive:
-    'border-red-700 bg-red-50 text-red-900 hover:bg-red-100 focus-visible:outline-red-800',
+    'border-danger-border bg-danger-surface text-danger-ink hover:bg-danger-surface-hover focus-visible:outline-danger-ink-strong',
 }
 
 export type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {

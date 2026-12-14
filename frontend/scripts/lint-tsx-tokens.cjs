@@ -4,17 +4,67 @@ const path = require('node:path')
 const ts = require('typescript')
 
 /**
- * Exact raw Tailwind utility duplicates for the 6 :root CSS custom properties
+ * Known raw Tailwind color utilities mapped to their semantic token replacements
  * defined in frontend/styles/globals.css and mapped in frontend/tailwind.config.js.
  */
 const BANNED_TOKEN_REPLACEMENTS = Object.freeze({
   'bg-gray-50': 'bg-surface-page',
   'bg-white': 'bg-surface-card',
   'bg-gray-100': 'bg-surface-hover',
+  'bg-black/30': 'bg-surface-backdrop',
   'text-gray-900': 'text-ink-primary',
   'text-gray-800': 'text-ink-secondary',
+  'text-gray-700': 'text-ink-muted',
+  'text-gray-600': 'text-ink-subtle',
+  'text-gray-500': 'text-ink-disabled',
+  'text-white': 'text-ink-inverse',
   'border-gray-500': 'border-control',
+  'border-gray-300': 'border-subtle',
+  'bg-blue-50': 'bg-accent-surface',
+  'bg-blue-700': 'bg-accent-solid',
+  'bg-blue-800': 'bg-accent-solid-hover',
+  'border-blue-700': 'border-accent-solid',
+  'text-blue-600': 'text-accent-ink',
+  'text-blue-700': 'text-accent-solid',
+  'text-blue-800': 'text-accent-solid-hover',
+  'outline-blue-600': 'outline-focus-ring',
+  'outline-blue-700': 'outline-focus-ring-strong',
+  'outline-blue-900': 'outline-focus-ring-contrast',
+  'bg-red-50': 'bg-danger-surface',
+  'bg-red-100': 'bg-danger-surface-hover',
+  'border-red-700': 'border-danger-border',
+  'border-l-red-700': 'border-l-danger-border',
+  'outline-red-700': 'outline-danger-border',
+  'outline-red-800': 'outline-danger-ink-strong',
+  'text-red-900': 'text-danger-ink',
+  'text-red-800': 'text-danger-ink-strong',
+  'text-red-600': 'text-danger-ink-accent',
+  'bg-amber-50': 'bg-warning-surface',
+  'border-amber-300': 'border-warning-border-subtle',
+  'border-amber-700': 'border-warning-border',
+  'bg-amber-800': 'bg-warning-solid',
+  'bg-amber-900': 'bg-warning-solid-hover',
+  'text-amber-800': 'text-warning-solid',
+  'outline-amber-800': 'outline-warning-solid',
+  'text-amber-950': 'text-warning-ink',
+  'border-l-emerald-700': 'border-l-success-border',
+  'text-emerald-800': 'text-success-ink',
 })
+
+const ALLOWED_CSS_COLOR_KEYWORDS = new Set([
+  'transparent',
+  'current',
+  'inherit',
+])
+
+const COLOR_UTILITY_PATTERN =
+  /^(bg|text|border-[trblxyse]|border|outline|ring-offset|ring|divide|from|via|to|fill|stroke|accent|caret|decoration|shadow)-(.+)$/
+
+const RAW_PALETTE_VALUE_PATTERN =
+  /^(?:black|white|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d+)$/
+
+const ARBITRARY_COLOR_VALUE_PATTERN =
+  /^\[(?:color:)?(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch|oklab|hwb|color)\(.*\))\]$/i
 
 const CLASS_HELPER_NAMES = new Set(['twMerge', 'clsx', 'cn', 'cva', 'cx'])
 
@@ -23,9 +73,9 @@ const CLASS_VAR_PATTERN = /(class|classes|className|classNames|styles?)$/i
 
 /**
  * Splits a Tailwind utility token into variant prefix (including trailing `:`),
- * optional `!` important modifier, and base utility name.
- * Colons inside arbitrary bracket expressions (e.g. `[&_a:hover]:bg-white`)
- * are kept inside the variant prefix.
+ * optional `!` important modifier, base utility name, and optional `/opacity` suffix.
+ * Colons and slashes inside arbitrary bracket expressions (e.g. `[&_a:hover]:bg-white`
+ * or `bg-[rgb(0_0_0/30%)]`) are preserved inside their respective segments.
  */
 function parseTailwindToken(token) {
   let bracketDepth = 0
@@ -47,9 +97,80 @@ function parseTailwindToken(token) {
   const remainder =
     lastTopLevelColon >= 0 ? token.slice(lastTopLevelColon + 1) : token
   const important = remainder.startsWith('!') ? '!' : ''
-  const baseToken = important ? remainder.slice(1) : remainder
+  const utilityWithOpacity = important ? remainder.slice(1) : remainder
 
-  return { prefix, important, baseToken }
+  bracketDepth = 0
+  let lastTopLevelSlash = -1
+  for (let i = 0; i < utilityWithOpacity.length; i += 1) {
+    const ch = utilityWithOpacity[i]
+    if (ch === '[') {
+      bracketDepth += 1
+    } else if (ch === ']' && bracketDepth > 0) {
+      bracketDepth -= 1
+    } else if (ch === '/' && bracketDepth === 0) {
+      lastTopLevelSlash = i
+    }
+  }
+
+  const baseToken =
+    lastTopLevelSlash >= 0
+      ? utilityWithOpacity.slice(0, lastTopLevelSlash)
+      : utilityWithOpacity
+  const opacity =
+    lastTopLevelSlash >= 0 ? utilityWithOpacity.slice(lastTopLevelSlash) : ''
+
+  return { prefix, important, baseToken, opacity }
+}
+
+function classifyRawColorToken(found) {
+  const { prefix, important, baseToken, opacity } = parseTailwindToken(found)
+  const tokenWithOpacity = `${baseToken}${opacity}`
+
+  const exactReplacement =
+    BANNED_TOKEN_REPLACEMENTS[tokenWithOpacity] ||
+    (!opacity ? BANNED_TOKEN_REPLACEMENTS[baseToken] : null)
+
+  if (exactReplacement) {
+    return {
+      found,
+      replacement: `${prefix}${important}${exactReplacement}`,
+      baseToken: tokenWithOpacity,
+      targetToken: exactReplacement,
+      reason: 'mapped-raw-color',
+    }
+  }
+
+  const utilityMatch = COLOR_UTILITY_PATTERN.exec(baseToken)
+  if (!utilityMatch) {
+    return null
+  }
+
+  const colorValue = utilityMatch[2]
+  if (ALLOWED_CSS_COLOR_KEYWORDS.has(colorValue)) {
+    return null
+  }
+
+  if (RAW_PALETTE_VALUE_PATTERN.test(colorValue)) {
+    return {
+      found,
+      replacement: null,
+      baseToken: tokenWithOpacity,
+      targetToken: null,
+      reason: opacity ? 'opacity-raw-palette' : 'raw-palette',
+    }
+  }
+
+  if (ARBITRARY_COLOR_VALUE_PATTERN.test(colorValue)) {
+    return {
+      found,
+      replacement: null,
+      baseToken: tokenWithOpacity,
+      targetToken: null,
+      reason: 'arbitrary-color',
+    }
+  }
+
+  return null
 }
 
 function findBannedClassesInString(classString) {
@@ -59,14 +180,10 @@ function findBannedClassesInString(classString) {
 
   while ((match = tokenRegex.exec(classString)) !== null) {
     const found = match[0]
-    const { prefix, important, baseToken } = parseTailwindToken(found)
-    const targetToken = BANNED_TOKEN_REPLACEMENTS[baseToken]
-    if (targetToken) {
+    const classified = classifyRawColorToken(found)
+    if (classified) {
       matches.push({
-        found,
-        replacement: `${prefix}${important}${targetToken}`,
-        baseToken,
-        targetToken,
+        ...classified,
         offset: match.index,
       })
     }
@@ -86,12 +203,15 @@ function getCalleeName(expression) {
 }
 
 function lintTsxSource(sourceText, filePath = '<input>.tsx') {
+  const scriptKind = filePath.endsWith('.ts')
+    ? ts.ScriptKind.TS
+    : ts.ScriptKind.TSX
   const sourceFile = ts.createSourceFile(
     filePath,
     sourceText,
     ts.ScriptTarget.Latest,
     true,
-    ts.ScriptKind.TSX
+    scriptKind
   )
 
   const violations = []
@@ -111,13 +231,19 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
       if (seenKeys.has(dedupeKey)) continue
       seenKeys.add(dedupeKey)
 
+      const message = match.replacement
+        ? `Raw Tailwind color utility "${match.found}" is disallowed; use "${match.replacement}" instead.`
+        : match.reason === 'arbitrary-color'
+          ? `Arbitrary color utility "${match.found}" is disallowed; define and use a semantic color token in frontend/styles/globals.css and frontend/tailwind.config.js instead.`
+          : `Raw Tailwind palette color utility "${match.found}" is disallowed; use a semantic color token defined in frontend/styles/globals.css and frontend/tailwind.config.js instead.`
+
       violations.push({
         filePath,
         line: lineNum,
         column: colNum,
         found: match.found,
         replacement: match.replacement,
-        message: `Raw Tailwind token duplicate "${match.found}" is disallowed; use "${match.replacement}" instead.`,
+        message,
       })
     }
   }
@@ -236,6 +362,13 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
   return violations
 }
 
+function isLintableSourceFile(filePath) {
+  return (
+    (filePath.endsWith('.tsx') || filePath.endsWith('.ts')) &&
+    !filePath.endsWith('.d.ts')
+  )
+}
+
 function collectTsxFiles(targetPath) {
   const results = []
   if (!fs.existsSync(targetPath)) {
@@ -244,7 +377,7 @@ function collectTsxFiles(targetPath) {
 
   const stat = fs.statSync(targetPath)
   if (stat.isFile()) {
-    if (targetPath.endsWith('.tsx')) {
+    if (isLintableSourceFile(targetPath)) {
       results.push(targetPath)
     }
     return results
@@ -257,7 +390,7 @@ function collectTsxFiles(targetPath) {
       const fullPath = path.join(targetPath, entry.name)
       if (entry.isDirectory()) {
         results.push(...collectTsxFiles(fullPath))
-      } else if (entry.isFile() && entry.name.endsWith('.tsx')) {
+      } else if (entry.isFile() && isLintableSourceFile(entry.name)) {
         results.push(fullPath)
       }
     }
@@ -301,13 +434,13 @@ function main(argv = process.argv.slice(2)) {
       console.error(formatViolation(violation))
     }
     console.error(
-      `\nFound ${violations.length} raw Tailwind token duplicate violation${violations.length === 1 ? '' : 's'} across ${files.length} TSX file${files.length === 1 ? '' : 's'}.`
+      `\nFound ${violations.length} raw color token violation${violations.length === 1 ? '' : 's'} across ${files.length} TS/TSX file${files.length === 1 ? '' : 's'}.`
     )
     return 1
   }
 
   console.log(
-    `TSX token lint passed: 0 exact token duplicates found across ${files.length} TSX files.`
+    `TS/TSX token lint passed: 0 raw color violations found across ${files.length} TS/TSX files.`
   )
   return 0
 }

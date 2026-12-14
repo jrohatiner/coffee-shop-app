@@ -5,9 +5,10 @@ import { twMerge } from 'tailwind-merge'
 
 interface TokenMatch {
   found: string
-  replacement: string
+  replacement: string | null
   baseToken: string
-  targetToken: string
+  targetToken: string | null
+  reason: string
   offset: number
 }
 
@@ -16,7 +17,7 @@ interface TokenViolation {
   line: number
   column: number
   found: string
-  replacement: string
+  replacement: string | null
   message: string
 }
 
@@ -39,29 +40,32 @@ const {
   lintTsxSource,
 } = requireModule('../scripts/lint-tsx-tokens.cjs') as LintTsxTokensModule
 
-describe('TSX utility class token lint guard', () => {
-  it('passes valid semantic token utilities and leaves non-duplicate neutral utilities intact', () => {
+describe('TS/TSX utility class token lint guard', () => {
+  it('passes valid semantic token utilities, CSS keywords, and forced-colors system colors', () => {
     const validTsx = `
       import { twMerge } from 'tailwind-merge'
 
       const VARIANT_CLASSES = {
-        primary: 'border-blue-700 bg-blue-700 text-white hover:bg-blue-800',
+        primary:
+          'border-accent-solid bg-accent-solid text-ink-inverse hover:bg-accent-solid-hover focus-visible:outline-focus-ring-strong',
         secondary:
-          'border-control bg-surface-card text-ink-primary hover:bg-surface-hover',
+          'border-control bg-surface-card text-ink-primary hover:bg-surface-hover focus-visible:outline-focus-ring',
+        destructive:
+          'border-danger-border bg-danger-surface text-danger-ink hover:bg-danger-surface-hover focus-visible:outline-danger-ink-strong',
       }
 
       export function SampleCard({ active }: { active: boolean }) {
         return (
-          <dialog className="bg-transparent backdrop:bg-black/30">
+          <dialog className="bg-transparent backdrop:bg-surface-backdrop">
             <div
               className={twMerge(
-                'bg-surface-page text-ink-secondary border border-control bg-white/80',
-                active && 'bg-surface-hover',
+                'bg-surface-page text-ink-secondary border border-control border-l-success-border forced-colors:border-[Highlight]',
+                active && 'bg-surface-hover text-current border-inherit',
                 VARIANT_CLASSES.secondary
               )}
             >
-              <p className="text-gray-700">Helper copy mentions bg-white in prose</p>
-              <span className="text-gray-600">Muted caption</span>
+              <p className="text-ink-muted">Helper copy mentions bg-white in prose</p>
+              <span className="text-ink-subtle">Muted caption</span>
             </div>
           </dialog>
         )
@@ -72,7 +76,7 @@ describe('TSX utility class token lint guard', () => {
     assert.deepEqual(violations, [])
   })
 
-  it('rejects all 6 exact :root token duplicates with actionable replacement diagnostics', () => {
+  it('rejects all mapped raw color tokens with actionable replacement diagnostics', () => {
     for (const [rawToken, semanticToken] of Object.entries(
       BANNED_TOKEN_REPLACEMENTS
     )) {
@@ -82,7 +86,10 @@ describe('TSX utility class token lint guard', () => {
       assert.equal(violations.length, 1, `expected 1 violation for ${rawToken}`)
       assert.equal(violations[0].found, rawToken)
       assert.equal(violations[0].replacement, semanticToken)
-      assert.match(violations[0].message, new RegExp(rawToken))
+      assert.match(
+        violations[0].message,
+        new RegExp(rawToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      )
       assert.match(violations[0].message, new RegExp(semanticToken))
       assert.match(
         formatViolation(violations[0]),
@@ -93,14 +100,11 @@ describe('TSX utility class token lint guard', () => {
 
   it('rejects responsive, state, arbitrary, and important variants while preserving prefixes', () => {
     const matches = findBannedClassesInString(
-      'hover:bg-gray-100 sm:hover:bg-white focus-visible:border-gray-500 !text-gray-900 [&>span]:text-gray-800 md:bg-gray-50'
+      'hover:bg-gray-100 sm:hover:bg-white focus-visible:border-gray-500 !text-gray-900 [&>span]:text-gray-800 md:bg-gray-50 backdrop:bg-black/30'
     )
 
     assert.deepEqual(
-      matches.map((m: { found: string; replacement: string }) => [
-        m.found,
-        m.replacement,
-      ]),
+      matches.map((m) => [m.found, m.replacement]),
       [
         ['hover:bg-gray-100', 'hover:bg-surface-hover'],
         ['sm:hover:bg-white', 'sm:hover:bg-surface-card'],
@@ -108,7 +112,63 @@ describe('TSX utility class token lint guard', () => {
         ['!text-gray-900', '!text-ink-primary'],
         ['[&>span]:text-gray-800', '[&>span]:text-ink-secondary'],
         ['md:bg-gray-50', 'md:bg-surface-page'],
+        ['backdrop:bg-black/30', 'backdrop:bg-surface-backdrop'],
       ]
+    )
+  })
+
+  it('rejects unmapped raw Tailwind palette colors and opacity-modified raw colors', () => {
+    const matches = findBannedClassesInString(
+      'bg-purple-500 text-slate-400 border-indigo-600 ring-teal-500 bg-white/80 hover:bg-black/50 text-red-500/75'
+    )
+
+    assert.deepEqual(
+      matches.map((m) => m.found),
+      [
+        'bg-purple-500',
+        'text-slate-400',
+        'border-indigo-600',
+        'ring-teal-500',
+        'bg-white/80',
+        'hover:bg-black/50',
+        'text-red-500/75',
+      ]
+    )
+  })
+
+  it('rejects arbitrary color literals while allowing non-color arbitrary values', () => {
+    const matches = findBannedClassesInString(
+      'w-[calc(100vw-2rem)] text-[14px] forced-colors:border-[Highlight] bg-[#fff] hover:bg-[#1d4ed8]/90 text-[rgb(0,0,0)] border-[rgba(0,0,0,0.2)] outline-[hsl(220_90%_56%)] fill-[hsla(0,0%,0%,0.5)] bg-[oklch(0.6_0.15_250)] text-[oklab(0.5_0.1_0.1)] border-[hwb(120_0%_0%)] bg-[color(display-p3_1_0_0)] bg-[color:#000]'
+    )
+
+    assert.deepEqual(
+      matches.map((m) => m.found),
+      [
+        'bg-[#fff]',
+        'hover:bg-[#1d4ed8]/90',
+        'text-[rgb(0,0,0)]',
+        'border-[rgba(0,0,0,0.2)]',
+        'outline-[hsl(220_90%_56%)]',
+        'fill-[hsla(0,0%,0%,0.5)]',
+        'bg-[oklch(0.6_0.15_250)]',
+        'text-[oklab(0.5_0.1_0.1)]',
+        'border-[hwb(120_0%_0%)]',
+        'bg-[color(display-p3_1_0_0)]',
+        'bg-[color:#000]',
+      ]
+    )
+  })
+
+  it('detects violations in .ts helper modules as well as .tsx components', () => {
+    const badTs = `
+      export const TOAST_CLASSES = {
+        error: 'bg-red-50 text-[#7f1d1d] border-purple-500 bg-white/80',
+      }
+    `
+    const violations = lintTsxSource(badTs, 'components/ui/toast-styles.ts')
+    assert.deepEqual(
+      violations.map((v) => v.found),
+      ['bg-red-50', 'text-[#7f1d1d]', 'border-purple-500', 'bg-white/80']
     )
   })
 
@@ -138,10 +198,7 @@ describe('TSX utility class token lint guard', () => {
 
     const violations = lintTsxSource(badTsx, 'components/Demo.tsx')
     assert.deepEqual(
-      violations.map((v: { found: string; replacement: string }) => [
-        v.found,
-        v.replacement,
-      ]),
+      violations.map((v) => [v.found, v.replacement]),
       [
         ['bg-white', 'bg-surface-card'],
         ['text-gray-900', 'text-ink-primary'],
@@ -157,36 +214,65 @@ describe('TSX utility class token lint guard', () => {
     const source = `
       // Previously used bg-white and text-gray-900
       export function Notice() {
-        const copy = 'bg-white text-gray-900 hover:bg-gray-100'
+        const copy = 'bg-white text-gray-900 hover:bg-gray-100 bg-[#fff]'
         return <p className="text-ink-primary">{copy}</p>
       }
     `
     assert.deepEqual(lintTsxSource(source, 'components/Notice.tsx'), [])
   })
 
-  it('preserves tailwind-merge override behavior with migrated semantic utilities', () => {
-    assert.equal(twMerge('bg-surface-card', 'bg-blue-700'), 'bg-blue-700')
+  it('preserves tailwind-merge override behavior across expanded semantic token utilities', () => {
     assert.equal(
-      twMerge('hover:bg-surface-hover', 'hover:bg-red-100'),
-      'hover:bg-red-100'
+      twMerge('bg-surface-card', 'bg-accent-solid'),
+      'bg-accent-solid'
     )
-    assert.equal(twMerge('text-ink-primary', 'text-red-900'), 'text-red-900')
+    assert.equal(
+      twMerge('hover:bg-surface-hover', 'hover:bg-danger-surface-hover'),
+      'hover:bg-danger-surface-hover'
+    )
+    assert.equal(
+      twMerge('text-ink-primary', 'text-danger-ink'),
+      'text-danger-ink'
+    )
     assert.equal(
       twMerge('text-sm text-ink-secondary', 'text-base text-ink-primary'),
       'text-base text-ink-primary'
     )
     assert.equal(
-      twMerge('border border-control', 'border-red-700'),
-      'border border-red-700'
+      twMerge('text-ink-muted', 'text-success-ink'),
+      'text-success-ink'
+    )
+    assert.equal(
+      twMerge('border border-control', 'border-danger-border'),
+      'border border-danger-border'
+    )
+    assert.equal(
+      twMerge('border border-subtle', 'border-warning-border'),
+      'border border-warning-border'
+    )
+    assert.equal(
+      twMerge('border-l-4 border-l-success-border', 'border-l-danger-border'),
+      'border-l-4 border-l-danger-border'
+    )
+    assert.equal(
+      twMerge(
+        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring',
+        'focus-visible:outline-danger-border'
+      ),
+      'focus-visible:outline focus-visible:outline-2 focus-visible:outline-danger-border'
     )
   })
 
-  it('reports zero violations across frontend/pages and frontend/components', () => {
+  it('scans both .tsx and .ts files and reports zero violations across frontend/pages and frontend/components', () => {
     const frontendDir = path.resolve(__dirname, '..')
     const files = collectDefaultTsxFiles(frontendDir)
     assert.ok(
       files.length >= 11,
-      'expected frontend TSX files to be discovered'
+      'expected frontend TS/TSX files to be discovered'
+    )
+    assert.ok(
+      files.some((file) => file.endsWith(path.join('ui', 'use-toast.ts'))),
+      'expected .ts helper modules under frontend/components to be scanned'
     )
     const violations = lintTsxFiles(files, frontendDir)
     assert.deepEqual(violations, [])
