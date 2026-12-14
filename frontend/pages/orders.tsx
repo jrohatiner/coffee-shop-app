@@ -587,7 +587,10 @@ export const OrderCreator = memo(function OrderCreator({
               </div>
             )}
             {!isProductsLoading && productsError && (
-              <FormErrorBanner message={productsError} />
+              <FormErrorBanner
+                message={productsError}
+                onRetry={onRetryProducts}
+              />
             )}
             {!isProductsLoading && !productsError && products.length === 0 && (
               <div
@@ -629,6 +632,8 @@ export const OrderCreator = memo(function OrderCreator({
               variant="primary"
               className="self-start"
               onClick={createOrder}
+              isLoading={isSubmitting}
+              loadingText="Creating Order..."
             >
               Create Order
             </Button>

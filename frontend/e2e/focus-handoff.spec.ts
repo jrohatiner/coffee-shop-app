@@ -208,7 +208,7 @@ test.describe('Keyboard focus handoff across Orders, Users, and Inventory', () =
     await expect(confirmCancel202).toBeVisible()
     await confirmCancel202.focus()
     await page.keyboard.press('Enter')
-    await expect(row202).toContainText('cancelled')
+    await expect(row202).toContainText('Cancelled')
     await expect(view202).toBeFocused()
     await assertActiveElementNotBody(page)
 
