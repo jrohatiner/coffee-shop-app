@@ -32,7 +32,6 @@ import {
 } from '../lib/orderState'
 import { validatePrice, validateStock } from '../lib/validation'
 import { getApiErrorDetail, getApiErrorStatus, unrefTimer } from '../types/api'
-import { validatePrice, validateStock } from '../lib/validation'
 
 export type Product = ProductItem
 
