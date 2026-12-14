@@ -134,10 +134,18 @@ const isAuthConnectError = (err: unknown): boolean => {
   )
 }
 
+export const SHARED_SOCKET_RECONNECTION_OPTIONS = {
+  reconnectionAttempts: 5,
+  reconnectionDelay: 1000,
+  reconnectionDelayMax: 15000,
+  randomizationFactor: 0.5,
+} as const
+
 export const createSharedSocketOptions = (token?: string) => ({
   path: '/ws/socket.io',
   transports: ['websocket', 'polling'] as ('websocket' | 'polling')[],
   tryAllTransports: true,
+  ...SHARED_SOCKET_RECONNECTION_OPTIONS,
   ...(token ? { auth: { token } } : {}),
 })
 
@@ -317,9 +325,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
 
     let disposed = false
     let activeInstance: SocketWithManager | null = null
-    let detachAll: (() => void) | null = null
-
-    setStatus('connecting')
+    let cleanupListeners: (() => void) | null = null
 
     void import('socket.io-client')
       .then(({ io }) => {
@@ -331,8 +337,8 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           createSharedSocketOptions(activeToken)
         ) as SocketWithManager
         activeInstance = s
-        setActiveSocket(s)
         socketRef.current = s
+        setActiveSocket(s)
         setStatus(s.connected ? 'connected' : 'connecting')
 
         const handleConnect = () => {
@@ -410,7 +416,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         attachListener(manager, 'reconnect_error', handleReconnectError)
         attachListener(manager, 'reconnect_failed', handleReconnectError)
 
-        detachAll = () => {
+        cleanupListeners = () => {
           detachListener(s, 'connect', handleConnect)
           detachListener(s, 'disconnect', handleDisconnect)
           detachListener(s, 'connect_error', handleConnectError)
@@ -428,14 +434,16 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         setSocket(s)
       })
       .catch(() => {
-        // Ignore dynamic import failures during teardown or network interruption
+        if (!disposed) {
+          setStatus('disconnected')
+        }
       })
 
     return () => {
       disposed = true
+      cleanupListeners?.()
       const s = activeInstance
       if (s) {
-        detachAll?.()
         if (typeof s.disconnect === 'function') {
           s.disconnect()
         }
@@ -464,6 +472,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
       | null
     if (current && typeof current.connect === 'function') {
       current.auth = { token }
+      if (current.io?.opts) {
+        current.io.opts.reconnection = true
+      }
       current.connect()
       return
     }
