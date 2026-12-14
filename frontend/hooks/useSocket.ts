@@ -329,8 +329,8 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           createSharedSocketOptions(activeToken)
         ) as SocketWithManager
         activeInstance = s
-        setActiveSocket(s)
         socketRef.current = s
+        setActiveSocket(s)
         setStatus(s.connected ? 'connected' : 'connecting')
 
         const handleConnect = () => {
@@ -441,6 +441,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           socketRef.current = null
         }
         clearActiveSocket(s)
+        if (socketRef.current === s) {
+          socketRef.current = null
+        }
         setSocket((prev) => (prev === s ? null : prev))
       }
     }
