@@ -17,6 +17,7 @@ import FormErrorBanner from '../components/ui/FormErrorBanner'
 import PaginationControls from '../components/ui/PaginationControls'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   getApiErrorDetail,
@@ -285,7 +286,7 @@ export default function Users() {
   const [page, setPage] = useState<number>(1)
   const [pageSize] = useState<number>(DEFAULT_PAGE_SIZE)
   const [hasMore, setHasMore] = useState<boolean>(false)
-  const requestSeqRef = useRef(0)
+  const usersRequest = useLatestRequest()
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
   const viewStateRef = useRef({ page, pageSize, hasMore })
@@ -312,7 +313,7 @@ export default function Users() {
 
   const load = useCallback(
     (preserveError = false) => {
-      const seq = ++requestSeqRef.current
+      const { signal, isCurrent, settle } = usersRequest.begin()
       setIsLoading(true)
       if (!preserveError) {
         setLoadError(null)
@@ -322,9 +323,10 @@ export default function Users() {
         offset: (page - 1) * pageSize,
       }
       return api
-        .get('/users/', { params })
+        .get('/users/', { params, signal })
         .then((r) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (!isCurrent()) return
           if (!Array.isArray(r?.data)) {
             usersRef.current = []
             setUsers([])
@@ -357,7 +359,8 @@ export default function Users() {
           }
         })
         .catch((err: unknown) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
           if (getApiErrorStatus(err) === 401) {
             setIsLoading(false)
             return
@@ -385,7 +388,7 @@ export default function Users() {
           })
         })
     },
-    [page, pageSize]
+    [page, pageSize, usersRequest]
   )
 
   const handleRetryLoad = useCallback(() => {

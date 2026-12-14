@@ -20,6 +20,7 @@ import {
   useLocalEchoSuppression,
 } from '../hooks/useLocalEchoSuppression'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import type { Socket } from 'socket.io-client'
 import {
@@ -479,7 +480,7 @@ export default function Inventory() {
   const [searchInput, setSearchInput] = useState<string>('')
   const [searchQuery, setSearchQuery] = useState<string>('')
   const pageSize = DEFAULT_INVENTORY_PAGE_SIZE
-  const requestSeqRef = useRef(0)
+  const inventoryRequest = useLatestRequest()
   const socketInstanceRef = useRef<Socket | null>(null)
   const productsRef = useRef<Product[]>(products)
   productsRef.current = products
@@ -560,7 +561,7 @@ export default function Inventory() {
 
   const load = useCallback(
     (preserveError = false) => {
-      const seq = ++requestSeqRef.current
+      const { signal, isCurrent, settle } = inventoryRequest.begin()
       setIsLoading(true)
       if (!preserveError) {
         setLoadError(null)
@@ -575,9 +576,10 @@ export default function Inventory() {
         params.q = searchQuery
       }
       return api
-        .get('/inventory/', { params })
+        .get('/inventory/', { params, signal })
         .then((r) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (!isCurrent()) return
           if (!Array.isArray(r?.data)) {
             productsRef.current = []
             setProducts([])
@@ -618,7 +620,8 @@ export default function Inventory() {
           }
         })
         .catch((err: unknown) => {
-          if (seq !== requestSeqRef.current) return
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
           if (getApiErrorStatus(err) === 401) {
             setIsLoading(false)
             return
@@ -659,8 +662,13 @@ export default function Inventory() {
   }, [load])
 
   useEffect(() => {
-    if (username) load()
-  }, [username, load])
+    if (username) {
+      load()
+    }
+    return () => {
+      inventoryRequest.abort()
+    }
+  }, [username, load, inventoryRequest])
 
   useEffect(() => {
     const activeDeletes = activeDeleteHandoffIdsRef.current
