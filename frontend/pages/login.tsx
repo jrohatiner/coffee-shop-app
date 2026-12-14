@@ -40,6 +40,7 @@ export default function Login() {
     password?: string
   }>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
   const [sessionNotice, setSessionNotice] = useState<string | null>(() =>
     readQueryParam(r?.query, 'reason') === SESSION_EXPIRED_REASON
       ? SESSION_EXPIRED_MESSAGE
