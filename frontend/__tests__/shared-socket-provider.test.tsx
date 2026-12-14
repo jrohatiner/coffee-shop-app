@@ -23,7 +23,11 @@ jest.mock('socket.io-client', () => ({
 
 import api, { SOCKET_ID_HEADER } from '../lib/api'
 import { clearAuthToken, setAuthToken } from '../hooks/useAuth'
-import { getActiveSocketId, SocketProvider } from '../hooks/useSocket'
+import {
+  getActiveSocketId,
+  SHARED_SOCKET_RECONNECTION_OPTIONS,
+  SocketProvider,
+} from '../hooks/useSocket'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import App, { PageWithTitle } from '../pages/_app'
 import Dashboard from '../pages/dashboard'
@@ -275,15 +279,13 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
   })
 
   it('keeps 1 WebSocket-first session across /orders <-> /inventory transitions, disconnects on /dashboard, reconnects on return, and fires each toast once', async () => {
-    storage.setItem(
-      'token',
-      createTestJwt({
-        sub: 'manager@coffee.test',
-        expOffsetSeconds: 3600,
-        is_manager: true,
-        user_id: 1,
-      })
-    )
+    const initialToken = createTestJwt({
+      sub: 'manager@coffee.test',
+      expOffsetSeconds: 3600,
+      is_manager: true,
+      user_id: 1,
+    })
+    storage.setItem('token', initialToken)
 
     const routeSteps: Array<{
       path: string
@@ -352,6 +354,7 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
       path: '/ws/socket.io',
       transports: ['websocket', 'polling'],
       tryAllTransports: true,
+      ...SHARED_SOCKET_RECONNECTION_OPTIONS,
       auth: { token: initialToken },
     })
     const firstSocket = createdSockets[0]
@@ -469,6 +472,13 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     })
     assert.equal(secondSocket.disconnectCount, 1)
     assert.equal(getActiveSocketId(), null)
+    assert.equal(secondSocket.listenerCount('connect'), 0)
+    assert.equal(secondSocket.listenerCount('disconnect'), 0)
+    assert.equal(secondSocket.listenerCount('connect_error'), 0)
+    assert.equal(secondSocket.listenerCount('reconnect_attempt'), 0)
+    assert.equal(secondSocket.listenerCount('reconnect'), 0)
+    assert.equal(secondSocket.listenerCount('reconnect_error'), 0)
+    assert.equal(secondSocket.listenerCount('reconnect_failed'), 0)
   })
 
   it('opens zero Socket.IO connections on non-realtime routes (/, /login, /dashboard, /reports, /users)', async () => {
@@ -584,20 +594,20 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     try {
       assert.equal(ioCalls.length, 0)
 
-    await act(async () => {
-      renderer.update(
-        <App
-          Component={Orders}
-          pageProps={{}}
-          router={currentRouter as unknown as Router}
-        />
-      )
-      await flushPromises()
-    })
-    assert.equal(ioCalls.length, 1)
-    const firstSocket = createdSockets[0]
-    assert.equal(firstSocket.connected, true)
-    assert.equal(getActiveSocketId(), 'sid-shared-1')
+      await act(async () => {
+        renderer.update(
+          <App
+            Component={Orders}
+            pageProps={{}}
+            router={currentRouter as unknown as Router}
+          />
+        )
+        await flushPromises()
+      })
+      assert.equal(ioCalls.length, 1)
+      const firstSocket = createdSockets[0]
+      assert.equal(firstSocket.connected, true)
+      assert.equal(getActiveSocketId(), 'sid-shared-1')
 
       // 3. Clicking Logout in Navbar disconnects immediately and opens 0 sockets on /login
       const logoutBtn = renderer.root
