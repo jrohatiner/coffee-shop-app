@@ -225,11 +225,11 @@ describe('Orders page', () => {
       const row2Header = getText(rows[2].findByType('th'))
       const row2Cells = rows[2].findAllByType('td').map(getText)
       assert.equal(row1Header, '101')
-      assert.equal(row1Cells[0], 'pending')
+      assert.equal(row1Cells[0], 'Pending')
       assert.equal(row1Cells[1], expectedValidDate)
       assert.equal(row1Cells[2], '$7.00')
       assert.equal(row2Header, '102')
-      assert.equal(row2Cells[0], 'completed')
+      assert.equal(row2Cells[0], 'Completed')
       assert.equal(row2Cells[1], 'Invalid Date')
       assert.equal(row2Cells[2], '$5.25')
 
@@ -388,7 +388,7 @@ describe('Orders page', () => {
       })
       assert.ok(cancelledRow, 'Expected row for order #1000')
       const cancelledRowCells = cancelledRow.findAllByType('td').map(getText)
-      assert.equal(cancelledRowCells[0], 'cancelled')
+      assert.equal(cancelledRowCells[0], 'Cancelled')
       assert.equal(
         cancelledRowCells[1],
         formatOrderDate(initialOrders[0].created_at)
@@ -456,8 +456,8 @@ describe('Dashboard page', () => {
         .findAllByType('li')
         .map(getText)
       assert.deepEqual(items, [
-        `#201 — completed — ${expectedDate}`,
-        '#202 — pending — Invalid Date',
+        `#201 — Completed — ${expectedDate}`,
+        '#202 — Pending — Invalid Date',
       ])
       // Ensure original API objects were not mutated
       assert.deepEqual(Object.keys(recentOrders[0]), [

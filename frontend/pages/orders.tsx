@@ -41,11 +41,13 @@ import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import OrderStatusBadge from '../components/ui/OrderStatusBadge'
 import PaginationControls from '../components/ui/PaginationControls'
 import type { Socket } from 'socket.io-client'
 import {
   extractOrderStockDelta,
   formatCurrency,
+  ORDER_STATUS_OPTIONS,
   OrderDetail,
   OrderSummary,
   parseStockDelta,
@@ -691,7 +693,9 @@ export const OrderRow = memo(function OrderRow({
   return (
     <TableRow>
       <TableRowHeader mobileLabel="ID">{order.id}</TableRowHeader>
-      <TableCell mobileLabel="Status">{order.status}</TableCell>
+      <TableCell mobileLabel="Status">
+        <OrderStatusBadge status={order.status} />
+      </TableCell>
       <TableCell mobileLabel="Created">{displayDate}</TableCell>
       <TableCell mobileLabel="Total">
         {formatCurrency(order.total_price)}
@@ -826,10 +830,11 @@ const OrdersFilters = memo(function OrdersFilters({
         onChange={(e) => onStatusFilterChange(e.target.value)}
       >
         <option value="">All statuses</option>
-        <option value="pending">pending</option>
-        <option value="in_progress">in_progress</option>
-        <option value="completed">completed</option>
-        <option value="cancelled">cancelled</option>
+        {ORDER_STATUS_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
       </Select>
 
       <Input

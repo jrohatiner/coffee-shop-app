@@ -1,7 +1,9 @@
 import {
   extractOrderStockDelta,
   formatCurrency,
+  formatOrderStatus,
   hasDeleteDetail,
+  ORDER_STATUS_OPTIONS,
   OrderSummary,
   parseStockDelta,
   ProductItem,
@@ -406,5 +408,35 @@ describe('orderState reconciliation', () => {
       { page: 1, pageSize: 20, statusFilter: 'in_progress' }
     )
     expect(duplicate).toBe(inserted)
+  })
+})
+
+describe('formatOrderStatus and ORDER_STATUS_OPTIONS', () => {
+  it('formats all four canonical backend order statuses into plain-language labels', () => {
+    expect(formatOrderStatus('pending')).toBe('Pending')
+    expect(formatOrderStatus('in_progress')).toBe('In Progress')
+    expect(formatOrderStatus('completed')).toBe('Completed')
+    expect(formatOrderStatus('cancelled')).toBe('Cancelled')
+  })
+
+  it('handles case and whitespace variations for known statuses', () => {
+    expect(formatOrderStatus('  IN_PROGRESS  ')).toBe('In Progress')
+    expect(formatOrderStatus('Pending')).toBe('Pending')
+  })
+
+  it('falls back to title case with spaces for unknown status strings', () => {
+    expect(formatOrderStatus('on_hold')).toBe('On Hold')
+    expect(formatOrderStatus('ready_for_pickup')).toBe('Ready For Pickup')
+    expect(formatOrderStatus('custom')).toBe('Custom')
+    expect(formatOrderStatus('   ')).toBe('')
+  })
+
+  it('exports ORDER_STATUS_OPTIONS with raw enum values and formatted labels', () => {
+    expect(ORDER_STATUS_OPTIONS).toEqual([
+      { value: 'pending', label: 'Pending' },
+      { value: 'in_progress', label: 'In Progress' },
+      { value: 'completed', label: 'Completed' },
+      { value: 'cancelled', label: 'Cancelled' },
+    ])
   })
 })

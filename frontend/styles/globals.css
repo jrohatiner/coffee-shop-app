@@ -9,6 +9,21 @@
   --color-ink-primary: #111827;
   --color-ink-secondary: #1f2937;
   --color-border-control: #6b7280;
+  --color-status-pending-bg: #fef3c7;
+  --color-status-pending-border: #fcd34d;
+  --color-status-pending-text: #92400e;
+  --color-status-in-progress-bg: #dbeafe;
+  --color-status-in-progress-border: #93c5fd;
+  --color-status-in-progress-text: #1e40af;
+  --color-status-completed-bg: #dcfce7;
+  --color-status-completed-border: #86efac;
+  --color-status-completed-text: #166534;
+  --color-status-cancelled-bg: #fee2e2;
+  --color-status-cancelled-border: #fca5a5;
+  --color-status-cancelled-text: #991b1b;
+  --color-status-neutral-bg: #f3f4f6;
+  --color-status-neutral-border: #d1d5db;
+  --color-status-neutral-text: #1f2937;
 }
 
 body {

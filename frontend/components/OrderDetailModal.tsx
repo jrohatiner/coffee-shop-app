@@ -6,6 +6,7 @@ import { getApiErrorDetail, getApiErrorStatus } from '../types/api'
 import Dialog from './ui/Dialog'
 import Button from './ui/Button'
 import FormErrorBanner from './ui/FormErrorBanner'
+import OrderStatusBadge from './ui/OrderStatusBadge'
 
 type OrderDetailModalProps = {
   order: OrderSummary | null | undefined
@@ -146,7 +147,9 @@ export default function OrderDetailModal({
         <h2 id={titleId} className="text-lg font-semibold break-words">
           Order #{order.id}
         </h2>
-        <div className="break-words">Status: {displayStatus}</div>
+        <div className="inline-flex flex-wrap items-center gap-1.5 break-words">
+          Status: <OrderStatusBadge status={displayStatus} />
+        </div>
         <div>Items:</div>
         {isLoading && !state.error && (
           <div role="status" className="text-sm text-gray-600">

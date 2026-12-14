@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import OrderStatusBadge from '../components/ui/OrderStatusBadge'
 import {
   type DashboardSummary,
   getApiErrorDetail,
@@ -142,7 +143,8 @@ export default function Dashboard() {
             <ul className="list-disc ml-5 space-y-1">
               {recentOrders.map(({ order: o, formattedCreatedAt }) => (
                 <li key={o.id} className="break-words">
-                  #{o.id} — {o.status} — {formattedCreatedAt}
+                  #{o.id} — <OrderStatusBadge status={o.status} /> —{' '}
+                  {formattedCreatedAt}
                 </li>
               ))}
             </ul>
