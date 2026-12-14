@@ -7,8 +7,8 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
-import PaginationControls from '../components/ui/PaginationControls'
 import LiveSyncBanner from '../components/LiveSyncBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import {
   detachSocketListener,
   SocketConnectionStatus,
@@ -31,6 +31,7 @@ import {
 } from '../lib/orderState'
 import { validatePrice, validateStock } from '../lib/validation'
 import { getApiErrorDetail, getApiErrorStatus, unrefTimer } from '../types/api'
+import { validatePrice, validateStock } from '../lib/validation'
 
 export type Product = ProductItem
 
@@ -451,7 +452,7 @@ export const ReadOnlyProductRow = memo(function ReadOnlyProductRow({
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 border rounded p-3 sm:p-4 max-w-lg">
       <span className="font-medium min-w-0 break-words">{productLabel}</span>
-      <span className="text-sm text-gray-700 break-words">
+      <span className="text-sm text-ink-muted break-words">
         ${product.price.toFixed(2)} · Stock: {product.stock}
       </span>
     </li>
@@ -1022,7 +1023,7 @@ export default function Inventory() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading inventory...
           </div>
@@ -1038,7 +1039,7 @@ export default function Inventory() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             {searchQuery
               ? 'No products match your search.'

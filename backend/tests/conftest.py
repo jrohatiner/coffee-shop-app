@@ -134,7 +134,17 @@ def db_session():
     try:
         yield session
     finally:
-        _cleanup_test_tables(session)
+        session.rollback()
+        session.query(models.SalesReport).delete()
+        session.query(models.OrderItem).delete()
+        session.query(models.Order).delete()
+        session.query(models.SalesReport).delete()
+        session.query(models.Product).delete()
+        session.query(models.SalesReport).delete()
+        session.query(models.User).filter(
+            ~models.User.username.in_(["manager", "staff"])
+        ).delete(synchronize_session=False)
+        session.commit()
         session.close()
 
 

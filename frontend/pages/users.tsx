@@ -1,9 +1,7 @@
 'use client'
-import { useRouter } from 'next/router'
-import { useAuth } from '../hooks/useAuth'
+import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   memo,
-  RefObject,
   useCallback,
   useEffect,
   useId,
@@ -16,6 +14,7 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
@@ -59,7 +58,6 @@ export const CreateUserForm = memo(function CreateUserForm({
   onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
-  onUnauthorized?: (err: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -101,9 +99,6 @@ export const CreateUserForm = memo(function CreateUserForm({
         onCreated(res?.data)
       } catch (e: unknown) {
         if (getApiErrorStatus(e) === 401) {
-          if (onUnauthorized) {
-            onUnauthorized(e)
-          }
           return
         }
         const detail = getApiErrorDetail(e, '')
@@ -252,7 +247,7 @@ export const UsersPagination = memo(function UsersPagination({
 }) {
   return (
     <div className="flex items-center justify-between pt-2">
-      <div role="status" aria-live="polite" className="text-sm text-gray-700">
+      <div role="status" aria-live="polite" className="text-sm text-ink-muted">
         Page {page} · Showing {usersCount} {usersCount === 1 ? 'user' : 'users'}
       </div>
       <div className="flex items-center gap-2">
@@ -278,13 +273,8 @@ export const UsersPagination = memo(function UsersPagination({
 })
 
 export default function Users() {
-  const user = useAuth()
-  const router = useRouter()
-  const routerRef = useRef(router)
-  routerRef.current = router
-  const hasRedirectedRef = useRef(false)
-  const isNonManager = user?.is_manager === false
-  const userKey = user && !isNonManager ? (user.sub ?? true) : null
+  const user = useManagerGuard()
+  const userKey = user ? (user.sub ?? true) : null
   const [users, setUsers] = useState<UserItem[]>([])
   const [pendingDeleteUser, setPendingDeleteUser] = useState<UserItem | null>(
     null
@@ -404,17 +394,6 @@ export default function Users() {
 
   const loadRef = useRef(load)
   loadRef.current = load
-
-  useEffect(() => {
-    if (!isNonManager) {
-      hasRedirectedRef.current = false
-      return
-    }
-    if (!hasRedirectedRef.current) {
-      hasRedirectedRef.current = true
-      routerRef.current?.push('/orders')
-    }
-  }, [isNonManager])
 
   useEffect(() => {
     if (userKey) load()
@@ -629,7 +608,7 @@ export default function Users() {
     })
   }, [prepareFocusHandoff])
 
-  if (!user || isNonManager) return null
+  if (!user) return null
 
   return (
     <div className="flex flex-col gap-6">
@@ -650,7 +629,7 @@ export default function Users() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading users...
           </div>
@@ -667,7 +646,7 @@ export default function Users() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             No users found.
           </div>
@@ -701,14 +680,17 @@ export default function Users() {
             })}
           </ul>
         )}
-        <UsersPagination
+        <PaginationControls
           page={page}
-          usersCount={users.length}
+          itemCount={users.length}
+          singularLabel="user"
+          pluralLabel="users"
           hasMore={hasMore}
           onPrevPage={handlePrevPage}
           onNextPage={handleNextPage}
           prevButtonRef={prevPageButtonRef}
           nextButtonRef={nextPageButtonRef}
+          announceStatus
         />
       </div>
 
