@@ -36,7 +36,7 @@ cp backend/.env.example backend/.env
 
 ### Backend (`backend/requirements.in` -> `backend/requirements.txt`, `backend/requirements-dev.in` -> `backend/requirements-dev.txt`)
 
-`backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (linting, typechecking, and testing: `ruff`, `mypy`, `pytest`, `httpx`, `websockets`, `pyyaml`, constrained via `-c requirements.txt`) are hash-locked files compiled for Python 3.11 (`python:3.11-slim` in `backend/Dockerfile`). Never hand-edit `backend/requirements.txt` or `backend/requirements-dev.txt`, and never mix unhashed packages into a `--require-hashes` install command.
+`backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (linting, typechecking, schema validation, and testing: `ruff`, `mypy`, `pytest`, `httpx`, `websockets`, `pyyaml`, `check-jsonschema`, constrained via `-c requirements.txt`) are hash-locked files compiled for Python 3.11 (`python:3.11-slim` in `backend/Dockerfile`). Never hand-edit `backend/requirements.txt` or `backend/requirements-dev.txt`, and never mix unhashed packages into a `--require-hashes` install command.
 
 To update backend runtime or development dependencies, edit `backend/requirements.in` and/or `backend/requirements-dev.in` and recompile against Python 3.11 so wheel and sdist SHA-256 hashes match `python:3.11-slim` (always compile `requirements.txt` before `requirements-dev.txt` so `-c requirements.txt` constraints stay synchronized):
 
@@ -466,6 +466,7 @@ assert "npm ci --ignore-scripts" in deploy_runs
 print("Frontend Cloud Build and GitHub Actions release assertions verified.")
 '
 
+# Run check-jsonschema from the hash-locked backend dev environment (backend/requirements-dev.txt)
 check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/ci.yml .github/workflows/deploy-frontend.yml .github/workflows/deploy-backend.yml
 check-jsonschema --builtin-schema vendor.cloudbuild backend/cloudbuild.yaml frontend/cloudbuild.yaml
 ```

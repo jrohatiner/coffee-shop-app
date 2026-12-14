@@ -86,8 +86,11 @@ def reset_test_database(
                     Base.metadata.drop_all(bind=conn)
             Base.metadata.create_all(bind=conn)
             ensure_indexes(bind_engine=conn)
-            table_names = ", ".join(
-                f'"{table.name}"' for table in reversed(Base.metadata.sorted_tables)
+            conn.execute(
+                text(
+                    "TRUNCATE TABLE sales_reports, order_items, orders, products, "
+                    "users RESTART IDENTITY CASCADE"
+                )
             )
             if table_names:
                 conn.execute(

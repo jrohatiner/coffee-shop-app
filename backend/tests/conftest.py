@@ -122,6 +122,7 @@ def db_session():
         yield session
     finally:
         session.rollback()
+        session.query(models.SalesReport).delete()
         session.query(models.OrderItem).delete()
         session.query(models.Order).delete()
         session.query(models.SalesReport).delete()
