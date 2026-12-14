@@ -318,24 +318,67 @@ def ensure_sales_rollup_schema(conn: Connection) -> None:
         )
 
 
-def backfill_sales_reports(db: Session, *, force: bool = False) -> bool:
-    """Idempotently populate sales_reports from existing non-cancelled orders."""
-    live_row = db.execute(
+def backfill_sales_reports(
+    db: Session,
+    *,
+    force: bool = False,
+    verify: bool = False,
+) -> bool:
+    """Idempotently populate sales_reports from existing non-cancelled orders.
+
+    By default (`force=False, verify=False`), this performs O(1) guard checks
+    on the `lifetime` rollup row and `has_active_orders` (`LIMIT 1`), avoiding
+    historical scans on warm boots and empty databases. Pass `verify=True` to
+    reconcile existing rollups against live order totals in a single daily scan,
+    or `force=True` to unconditionally rebuild all rollups in a single daily
+    scan.
+    """
+    if not force and not verify:
+        if has_lifetime_rollup(db):
+            return False
+        if not has_active_orders(db):
+            has_any_rollup = (
+                db.scalar(select(models.SalesReport.id).limit(1)) is not None
+            )
+            if not has_any_rollup:
+                return False
+            db.execute(delete(models.SalesReport))
+            db.flush()
+            return True
+
+    dialect_name = db.get_bind().dialect.name
+    daily_bucket_col = bucket_expression(dialect_name, "daily").label("bucket")
+    daily_rows = db.execute(
         select(
-            func.count(func.distinct(models.Order.id)),
+            daily_bucket_col,
             func.coalesce(
                 func.sum(models.OrderItem.quantity * models.Product.price), 0.0
             ),
+            func.count(func.distinct(models.Order.id)),
         )
         .select_from(models.Order)
         .join(models.OrderItem, models.OrderItem.order_id == models.Order.id)
         .join(models.Product, models.Product.id == models.OrderItem.product_id)
         .where(models.Order.status != schemas.OrderStatus.CANCELLED.value)
-    ).one()
-    live_order_count = int(live_row[0] or 0)
-    live_total = float(live_row[1] or 0.0)
+        .group_by(daily_bucket_col)
+    ).all()
 
-    if not force:
+    bucket_totals: dict[tuple[str, datetime], float] = {}
+    bucket_counts: dict[tuple[str, datetime], int] = {}
+    for bucket_value, total_value, order_count in daily_rows:
+        day_start = normalize_bucket_start(bucket_value)
+        day_sales = float(total_value or 0.0)
+        day_count = int(order_count or 0)
+        for report_type, bucket_start in compute_bucket_starts(day_start):
+            key = (report_type, bucket_start)
+            bucket_totals[key] = bucket_totals.get(key, 0.0) + day_sales
+            bucket_counts[key] = bucket_counts.get(key, 0) + day_count
+
+    lifetime_key = (LIFETIME_REPORT_TYPE, LIFETIME_BUCKET_START)
+    live_order_count = bucket_counts.get(lifetime_key, 0)
+    live_total = bucket_totals.get(lifetime_key, 0.0)
+
+    if verify and not force:
         lifetime_row = db.scalars(
             select(models.SalesReport).where(
                 models.SalesReport.report_type == LIFETIME_REPORT_TYPE,
@@ -359,45 +402,21 @@ def backfill_sales_reports(db: Session, *, force: bool = False) -> bool:
     db.execute(delete(models.SalesReport))
 
     if live_order_count == 0:
+        db.flush()
         return True
 
-    dialect_name = db.get_bind().dialect.name
-    rollup_rows: list[models.SalesReport] = []
-
-    for report_type in PERIOD_REPORT_TYPES:
-        bucket_col = bucket_expression(dialect_name, report_type).label("bucket")
-        rows = db.execute(
-            select(
-                bucket_col,
-                func.coalesce(
-                    func.sum(models.OrderItem.quantity * models.Product.price), 0.0
-                ),
-                func.count(func.distinct(models.Order.id)),
-            )
-            .select_from(models.Order)
-            .join(models.OrderItem, models.OrderItem.order_id == models.Order.id)
-            .join(models.Product, models.Product.id == models.OrderItem.product_id)
-            .where(models.Order.status != schemas.OrderStatus.CANCELLED.value)
-            .group_by(bucket_col)
-        ).all()
-        for bucket_value, total_value, order_count in rows:
-            rollup_rows.append(
-                models.SalesReport(
-                    report_type=report_type,
-                    created_at=normalize_bucket_start(bucket_value),
-                    total_sales=float(total_value or 0.0),
-                    active_order_count=int(order_count or 0),
-                )
-            )
-
-    rollup_rows.append(
+    rollup_rows = [
         models.SalesReport(
-            report_type=LIFETIME_REPORT_TYPE,
-            created_at=LIFETIME_BUCKET_START,
-            total_sales=live_total,
-            active_order_count=live_order_count,
+            report_type=report_type,
+            created_at=bucket_start,
+            total_sales=bucket_totals[(report_type, bucket_start)],
+            active_order_count=bucket_counts[(report_type, bucket_start)],
         )
-    )
+        for report_type, bucket_start in sorted(
+            bucket_totals.keys(),
+            key=lambda key: (ROLLUP_TYPE_RANK[key[0]], key[1]),
+        )
+    ]
     db.add_all(rollup_rows)
     db.flush()
     return True
@@ -416,11 +435,15 @@ def ensure_rollups_initialized_for_read(db: Session) -> bool:
 
 
 def ensure_sales_rollups(bind_engine: Engine | Connection) -> None:
-    """Run rollup schema checks and idempotent backfill on startup."""
+    """Run rollup schema checks and O(1)-guarded backfill on startup."""
 
     def _run_on_conn(conn: Connection) -> None:
         ensure_sales_rollup_schema(conn)
         with Session(bind=conn, autoflush=False, expire_on_commit=False) as db:
+            if has_lifetime_rollup(db):
+                return
+            if not has_active_orders(db):
+                return
             backfill_sales_reports(db)
 
     if isinstance(bind_engine, Connection):

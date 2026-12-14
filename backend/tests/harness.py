@@ -88,7 +88,7 @@ def reset_test_database(
             ensure_indexes(bind_engine=conn)
             conn.execute(
                 text(
-                    "TRUNCATE TABLE order_items, orders, products, "
+                    "TRUNCATE TABLE sales_reports, order_items, orders, products, "
                     "users RESTART IDENTITY CASCADE"
                 )
             )

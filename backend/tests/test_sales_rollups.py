@@ -631,3 +631,216 @@ def test_multi_day_price_update_reconciles_all_affected_buckets(rollup_env):
     assert (
         client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 43.75
     )
+
+
+def _capture_sql_statements(engine: Any) -> tuple[list[str], Any]:
+    statements: list[str] = []
+
+    def _listener(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _parameters: Any,
+        _context: Any,
+        _executemany: bool,
+    ) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _listener)
+    return statements, _listener
+
+
+def test_warm_boot_ensure_sales_rollups_skips_order_scans(tmp_path):
+    db_file = tmp_path / "warm_boot_rollups.db"
+    engine = build_test_engine(f"sqlite:///{db_file}")
+    try:
+        reset_test_database(engine)
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        db = SessionLocal()
+        try:
+            prod = models.Product(name="Cold Brew", price=4.50, stock=100)
+            db.add(prod)
+            db.flush()
+            order = models.Order(
+                status="completed",
+                created_at=datetime(2026, 10, 5, 14, 0, 0, tzinfo=UTC),
+            )
+            db.add(order)
+            db.flush()
+            db.add(models.OrderItem(order_id=order.id, product_id=prod.id, quantity=2))
+            db.commit()
+            assert sales_rollups.backfill_sales_reports(db) is True
+            db.commit()
+        finally:
+            db.close()
+
+        statements, listener = _capture_sql_statements(engine)
+        try:
+            sales_rollups.ensure_sales_rollups(engine)
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+
+        order_table_queries = [
+            stmt
+            for stmt in statements
+            if any(tbl in stmt.lower() for tbl in ("orders", "order_items", "products"))
+        ]
+        assert order_table_queries == [], (
+            f"Warm-boot ensure_sales_rollups unexpectedly scanned order tables: "
+            f"{order_table_queries}"
+        )
+
+        # Direct backfill_sales_reports(db) must also short-circuit in O(1)
+        db = SessionLocal()
+        try:
+            statements, listener = _capture_sql_statements(engine)
+            try:
+                assert sales_rollups.backfill_sales_reports(db) is False
+            finally:
+                event.remove(engine, "before_cursor_execute", listener)
+
+            order_table_queries = [
+                stmt
+                for stmt in statements
+                if any(
+                    tbl in stmt.lower() for tbl in ("orders", "order_items", "products")
+                )
+            ]
+            assert order_table_queries == []
+        finally:
+            db.close()
+    finally:
+        engine.dispose()
+
+
+def test_cold_boot_empty_db_runs_only_lightweight_checks(tmp_path):
+    db_file = tmp_path / "empty_cold_boot.db"
+    engine = build_test_engine(f"sqlite:///{db_file}")
+    try:
+        reset_test_database(engine)
+
+        statements, listener = _capture_sql_statements(engine)
+        try:
+            sales_rollups.ensure_sales_rollups(engine)
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+
+        order_queries = [
+            stmt
+            for stmt in statements
+            if any(tbl in stmt.lower() for tbl in ("orders", "order_items", "products"))
+        ]
+        assert len(order_queries) == 1, (
+            f"Expected only the LIMIT 1 has_active_orders check, got: {order_queries}"
+        )
+        assert "limit" in order_queries[0].lower()
+        assert "group by" not in order_queries[0].lower()
+        assert "products" not in order_queries[0].lower()
+    finally:
+        engine.dispose()
+
+
+def test_single_pass_backfill_and_verify_reconciliation(rollup_env):
+    engine, SessionLocal, client = rollup_env
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        p1 = models.Product(name="Flat White", price=4.25, stock=100)
+        p2 = models.Product(name="Croissant", price=3.75, stock=100)
+        db.add_all([mgr, p1, p2])
+        db.flush()
+
+        # Span multiple days, ISO weeks, and months (including Sunday/Monday
+        # week boundary and cancelled orders).
+        seed_orders = [
+            (datetime(2026, 8, 30, 11, 0, tzinfo=UTC), "completed", [(p1.id, 2)]),
+            (
+                datetime(2026, 8, 31, 9, 30, tzinfo=UTC),
+                "completed",
+                [(p1.id, 1), (p2.id, 2)],
+            ),
+            (datetime(2026, 9, 1, 15, 0, tzinfo=UTC), "pending", [(p2.id, 3)]),
+            (datetime(2026, 9, 1, 18, 0, tzinfo=UTC), "cancelled", [(p1.id, 10)]),
+            (datetime(2026, 9, 7, 10, 0, tzinfo=UTC), "in_progress", [(p1.id, 4)]),
+        ]
+        for created_at, status, items in seed_orders:
+            o = models.Order(status=status, created_at=created_at)
+            db.add(o)
+            db.flush()
+            for pid, qty in items:
+                db.add(models.OrderItem(order_id=o.id, product_id=pid, quantity=qty))
+        db.commit()
+
+        # Forced backfill must execute exactly 1 three-table join query
+        statements, listener = _capture_sql_statements(engine)
+        try:
+            assert sales_rollups.backfill_sales_reports(db, force=True) is True
+            db.commit()
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+
+        three_table_joins = [
+            stmt
+            for stmt in statements
+            if "orders" in stmt.lower()
+            and "order_items" in stmt.lower()
+            and "products" in stmt.lower()
+        ]
+        assert len(three_table_joins) == 1, (
+            f"Expected 1 three-table join scan during forced backfill, "
+            f"got {len(three_table_joins)}: {three_table_joins}"
+        )
+
+        # Verify exact lifetime count and bucket totals
+        lifetime = db.scalars(
+            select(models.SalesReport).where(
+                models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
+                models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
+            )
+        ).one()
+        assert lifetime.active_order_count == 4
+
+        # verify=True returns False when rollups are already exact (1 scan)
+        statements, listener = _capture_sql_statements(engine)
+        try:
+            assert sales_rollups.backfill_sales_reports(db, verify=True) is False
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+
+        verify_joins = [
+            stmt
+            for stmt in statements
+            if "orders" in stmt.lower()
+            and "order_items" in stmt.lower()
+            and "products" in stmt.lower()
+        ]
+        assert len(verify_joins) == 1
+
+        # Introduce drift and verify that verify=True repairs it in 1 scan
+        lifetime.total_sales = 0.0
+        db.commit()
+
+        statements, listener = _capture_sql_statements(engine)
+        try:
+            assert sales_rollups.backfill_sales_reports(db, verify=True) is True
+            db.commit()
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+
+        repair_joins = [
+            stmt
+            for stmt in statements
+            if "orders" in stmt.lower()
+            and "order_items" in stmt.lower()
+            and "products" in stmt.lower()
+        ]
+        assert len(repair_joins) == 1
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+    _assert_endpoints_match_live(client, SessionLocal, headers)
