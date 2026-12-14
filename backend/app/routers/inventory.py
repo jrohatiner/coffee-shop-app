@@ -1,13 +1,26 @@
+import base64
+import binascii
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from app import auth, database, models, sales_rollups, schemas
 from app.database import get_db
+from app.pagination import (
+    DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
+)
+from app.pagination import (
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+)
+from app.pagination import (
+    Pagination,
+    apply_lookahead_page,
+)
 from app.websockets import (
     STOCK_ROOMS,
     enqueue_broadcast,
@@ -16,9 +29,6 @@ from app.websockets import (
 from app.websockets import sio as sio
 
 router = APIRouter()
-
-DEFAULT_PAGE_SIZE = 20
-MAX_PAGE_SIZE = 100
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
@@ -137,27 +147,47 @@ def _escape_like_pattern(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _encode_product_cursor(name: str, product_id: int) -> str:
+    payload = json.dumps(
+        {"name": name, "id": product_id},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_product_cursor(cursor: str) -> tuple[str, int]:
+    if not cursor or cursor.strip() != cursor:
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
+        raise HTTPException(status_code=422, detail="Invalid cursor") from None
+
+    if not isinstance(data, dict) or set(data.keys()) != {"name", "id"}:
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+
+    raw_name = data.get("name")
+    raw_id = data.get("id")
+    if (
+        not isinstance(raw_name, str)
+        or isinstance(raw_id, bool)
+        or not isinstance(raw_id, int)
+        or raw_id <= 0
+    ):
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+
+    return raw_name, raw_id
+
+
 @router.get("/", response_model=list[schemas.ProductOut])
 @router.get("", response_model=list[schemas.ProductOut], include_in_schema=False)
 def get_inventory(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
-    limit: Annotated[
-        int,
-        Query(
-            ge=1,
-            le=MAX_PAGE_SIZE,
-            description=f"Maximum number of products to return (1..{MAX_PAGE_SIZE})",
-        ),
-    ] = DEFAULT_PAGE_SIZE,
-    offset: Annotated[
-        int,
-        Query(
-            ge=0,
-            description="Number of products to skip (must be >= 0)",
-        ),
-    ] = 0,
+    pagination: Pagination,
     q: Annotated[
         str | None,
         Query(
@@ -165,21 +195,23 @@ def get_inventory(
         ),
     ] = None,
 ) -> list[models.Product]:
+    if cursor is not None and offset > 0:
+        raise HTTPException(
+            status_code=422,
+            detail="Cannot combine 'cursor' with non-zero 'offset'",
+        )
+
     stmt = select(models.Product)
     search_term = q.strip() if q else ""
     if search_term:
         escaped = _escape_like_pattern(search_term)
         stmt = stmt.where(models.Product.name.ilike(f"%{escaped}%", escape="\\"))
-    rows = list(
-        db.scalars(
-            stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
-            .offset(offset)
-            .limit(limit + 1)
-        ).all()
-    )
-    has_more = len(rows) > limit
-    response.headers["X-Has-More"] = "true" if has_more else "false"
-    return rows[:limit]
+    rows = db.scalars(
+        stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
+        .offset(pagination.offset)
+        .limit(pagination.fetch_limit)
+    ).all()
+    return apply_lookahead_page(rows, pagination.limit, response)
 
 
 @router.post("/", response_model=schemas.ProductOut, status_code=201)
