@@ -450,11 +450,25 @@ def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp
                 assert "orders" not in pg_sql.lower()
                 assert "order_items" not in pg_sql.lower()
 
-        # Confirm upsert SQL compiles cleanly for PostgreSQL
+        # Confirm multi-row batch upsert SQL compiles cleanly for PostgreSQL
         pg_upsert = str(
-            sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+            sales_rollups._BATCH_UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
         )
         assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_upsert
+        for idx in range(4):
+            assert f"%(report_type_{idx})s" in pg_upsert
+            assert f"%(created_at_{idx})s" in pg_upsert
+
+        pg_multi_bucket_upsert = str(
+            sales_rollups._build_per_row_batch_upsert_sql(4).compile(
+                dialect=postgresql.dialect()
+            )
+        )
+        assert (
+            "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_multi_bucket_upsert
+        )
+        assert "excluded.total_sales" in pg_multi_bucket_upsert
+        assert "excluded.active_order_count" in pg_multi_bucket_upsert
     finally:
         engine.dispose()
 

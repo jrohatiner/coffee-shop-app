@@ -61,8 +61,11 @@ def reset_test_database(
     *,
     drop_on_sqlite: bool = True,
 ) -> None:
+    from app import sales_rollups
     from app.database import Base
     from app.main import ensure_indexes
+
+    sales_rollups.reset_sales_rollups_initialized(target_engine)
 
     if target_engine.dialect.name == "postgresql":
         with target_engine.begin() as conn:
