@@ -14,7 +14,7 @@ export type PaginationControlsProps = {
   announceStatus?: boolean
 }
 
-export const PaginationControls = ({
+export const PaginationControls = React.memo(function PaginationControls({
   page,
   itemCount,
   singularLabel,
@@ -25,13 +25,13 @@ export const PaginationControls = ({
   prevButtonRef,
   nextButtonRef,
   announceStatus = false,
-}: PaginationControlsProps) => {
+}: PaginationControlsProps) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
       <div
         role={announceStatus ? 'status' : undefined}
         aria-live={announceStatus ? 'polite' : undefined}
-        className="text-sm text-gray-700 min-w-0 break-words"
+        className="text-sm text-ink-muted min-w-0 break-words"
       >
         Page {page} · Showing {itemCount}{' '}
         {itemCount === 1 ? singularLabel : pluralLabel}
@@ -56,6 +56,6 @@ export const PaginationControls = ({
       </div>
     </div>
   )
-}
+})
 
 export default PaginationControls

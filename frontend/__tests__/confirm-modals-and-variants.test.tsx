@@ -20,6 +20,10 @@ import {
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { AuthProvider, clearAuthToken } from '../hooks/useAuth'
+import {
+  resetSessionExpiredRedirectState,
+  SESSION_EXPIRED_MESSAGE,
+} from '../lib/authRedirect'
 import { fireClick, render, TestElement, TestEvent } from './test-dom'
 import {
   createDeferred,
@@ -58,13 +62,13 @@ describe('Button visual variants', () => {
       assert.match(defaultBtn.className, /\btext-ink-primary\b/)
 
       assert.equal(primaryBtn.getAttribute('data-variant'), 'primary')
-      assert.match(primaryBtn.className, /\bbg-blue-700\b/)
-      assert.match(primaryBtn.className, /\btext-white\b/)
+      assert.match(primaryBtn.className, /\bbg-accent-solid\b/)
+      assert.match(primaryBtn.className, /\btext-ink-inverse\b/)
 
       assert.equal(destructiveBtn.getAttribute('data-variant'), 'destructive')
-      assert.match(destructiveBtn.className, /\bborder-red-700\b/)
-      assert.match(destructiveBtn.className, /\bbg-red-50\b/)
-      assert.match(destructiveBtn.className, /\btext-red-900\b/)
+      assert.match(destructiveBtn.className, /\bborder-danger-border\b/)
+      assert.match(destructiveBtn.className, /\bbg-danger-surface\b/)
+      assert.match(destructiveBtn.className, /\btext-danger-ink\b/)
     } finally {
       unmount()
     }
