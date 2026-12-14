@@ -1,4 +1,5 @@
 import asyncio
+import math
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -6,48 +7,37 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, inspect, select, text
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
 os.environ.setdefault("JWT_SECRET", "test-secret-key-for-sales-rollups-12345")
 
-from app import auth, database, models, sales_rollups, schemas  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
+from app import auth, models, sales_rollups, schemas  # noqa: E402
+from app.database import Base  # noqa: E402
 from app.main import app, ensure_indexes  # noqa: E402
 from app.websockets import flush_broadcast_queue, sio  # noqa: E402
-from tests.harness import build_test_engine, reset_test_database  # noqa: E402
+from tests.harness import (  # noqa: E402
+    auth_headers,
+    bind_app_database,
+    isolated_db_env,
+    isolated_sqlite_env,
+    override_app_db,
+)
 
 
 @pytest.fixture
 def rollup_env(tmp_path):
     db_file = tmp_path / "sales_rollups.db"
-    engine = build_test_engine(f"sqlite:///{db_file}")
-    reset_test_database(engine)
-    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-    def override_get_db():
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    previous_overrides = dict(app.dependency_overrides)
-    app.dependency_overrides[get_db] = override_get_db
-    client = TestClient(app)
-    try:
-        yield engine, TestingSessionLocal, client
-    finally:
-        app.dependency_overrides.clear()
-        app.dependency_overrides.update(previous_overrides)
-        engine.dispose()
+    with isolated_db_env(f"sqlite:///{db_file}") as (engine, TestingSessionLocal):
+        with override_app_db(app, TestingSessionLocal):
+            client = TestClient(app)
+            yield engine, TestingSessionLocal, client
 
 
 def _manager_headers(username: str = "rollup_mgr") -> dict[str, str]:
-    token = auth.create_access_token({"sub": username, "is_manager": True})
-    return {"Authorization": f"Bearer {token}"}
+    return auth_headers(username, is_manager=True)
 
 
 def _live_totals(db: Session) -> tuple[float, dict[str, list[tuple[str, float]]]]:
@@ -255,11 +245,10 @@ def test_rollups_stay_exact_across_create_cancel_status_update_and_price_change(
 
 def test_idempotent_startup_backfill_and_legacy_schema_upgrade(tmp_path):
     legacy_db = tmp_path / "legacy_rollups.db"
-    engine = create_engine(
-        f"sqlite:///{legacy_db}",
-        connect_args={"check_same_thread": False},
-    )
-    try:
+    with isolated_sqlite_env(f"sqlite:///{legacy_db}", init_schema=False) as (
+        engine,
+        SessionLocal,
+    ):
         # Simulate an older database with sales_reports missing active_order_count
         # and a non-unique ix_sales_reports_report_type_created_at index.
         with engine.begin() as conn:
@@ -360,7 +349,6 @@ def test_idempotent_startup_backfill_and_legacy_schema_upgrade(tmp_path):
         indexes = {idx["name"]: idx for idx in inspector.get_indexes("sales_reports")}
         assert indexes["ix_sales_reports_report_type_created_at"]["unique"]
 
-        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
         db = SessionLocal()
         try:
             lifetime = db.scalars(
@@ -378,21 +366,11 @@ def test_idempotent_startup_backfill_and_legacy_schema_upgrade(tmp_path):
             assert sales_rollups.backfill_sales_reports(db) is False
         finally:
             db.close()
-    finally:
-        engine.dispose()
 
 
 def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp_path):
     db_file = tmp_path / "explain_rollups.db"
-    engine = create_engine(
-        f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False},
-    )
-    try:
-        with engine.begin() as conn:
-            Base.metadata.create_all(bind=conn)
-            ensure_indexes(bind_engine=conn)
-
+    with isolated_sqlite_env(f"sqlite:///{db_file}") as (engine, _):
         dashboard_stmt = select(models.SalesReport.total_sales).where(
             models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
             models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
@@ -449,11 +427,25 @@ def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp
                 assert "orders" not in pg_sql.lower()
                 assert "order_items" not in pg_sql.lower()
 
-        # Confirm upsert SQL compiles cleanly for PostgreSQL
+        # Confirm multi-row batch upsert SQL compiles cleanly for PostgreSQL
         pg_upsert = str(
-            sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+            sales_rollups._BATCH_UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
         )
         assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_upsert
+        for idx in range(4):
+            assert f"%(report_type_{idx})s" in pg_upsert
+            assert f"%(created_at_{idx})s" in pg_upsert
+
+        pg_multi_bucket_upsert = str(
+            sales_rollups._build_per_row_batch_upsert_sql(4).compile(
+                dialect=postgresql.dialect()
+            )
+        )
+        assert (
+            "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_multi_bucket_upsert
+        )
+        assert "excluded.total_sales" in pg_multi_bucket_upsert
+        assert "excluded.active_order_count" in pg_multi_bucket_upsert
     finally:
         engine.dispose()
 
@@ -462,122 +454,118 @@ def test_concurrent_order_writes_and_cancellations_keep_rollups_exact(
     tmp_path, monkeypatch
 ):
     db_file = tmp_path / "concurrent_rollups.db"
-    test_engine = build_test_engine(
-        f"sqlite:///{db_file}",
-        sqlite_connect_args={"timeout": 30.0},
-        poolclass=QueuePool,
-        pool_size=5,
-        max_overflow=10,
-        pool_timeout=5.0,
-    )
-    if test_engine.dialect.name == "sqlite":
-
-        @event.listens_for(test_engine, "connect")
-        def _set_wal(dbapi_conn: Any, _record: Any) -> None:
-            cursor = dbapi_conn.cursor()
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.execute("PRAGMA busy_timeout=30000")
-            cursor.close()
-
-    TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-    monkeypatch.setattr(database, "engine", test_engine)
-    monkeypatch.setattr(database, "SessionLocal", TestSessionLocal)
 
     async def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(sio, "emit", _noop_emit)
-    reset_test_database(test_engine)
 
-    db = TestSessionLocal()
-    try:
-        mgr = models.User(
-            username="conc_mgr",
-            hashed_password=auth.get_password_hash("pw"),
-            is_manager=True,
-        )
-        p1 = models.Product(name="Americano", price=3.50, stock=500)
-        p2 = models.Product(name="Cappuccino", price=4.75, stock=500)
-        db.add_all([mgr, p1, p2])
-        db.commit()
-        p1_id, p2_id = p1.id, p2.id
-    finally:
-        db.close()
-
-    headers = _manager_headers("conc_mgr")
-
-    async def _exercise_concurrency() -> None:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client:
-            # 1. Create 16 orders concurrently
-            create_tasks = [
-                asyncio.create_task(
-                    client.post(
-                        "/orders/",
-                        json={
-                            "status": "pending",
-                            "items": [
-                                {"product_id": p1_id, "quantity": (idx % 3) + 1},
-                                {"product_id": p2_id, "quantity": 1},
-                            ],
-                        },
-                        headers=headers,
-                    )
-                )
-                for idx in range(16)
-            ]
-            create_resps = await asyncio.gather(*create_tasks)
-            assert all(r.status_code == 200 for r in create_resps)
-            order_ids = [r.json()["id"] for r in create_resps]
-
-            # 2. Simultaneously cancel half of them AND create 8 more orders
-            cancel_tasks = [
-                asyncio.create_task(
-                    client.post(f"/orders/{oid}/cancel", headers=headers)
-                )
-                for oid in order_ids[:8]
-            ]
-            more_create_tasks = [
-                asyncio.create_task(
-                    client.post(
-                        "/orders/",
-                        json={
-                            "status": "pending",
-                            "items": [{"product_id": p2_id, "quantity": 2}],
-                        },
-                        headers=headers,
-                    )
-                )
-                for _ in range(8)
-            ]
-            mixed_resps = await asyncio.gather(*cancel_tasks, *more_create_tasks)
-            assert all(r.status_code == 200 for r in mixed_resps)
-            await flush_broadcast_queue()
-
-            # 3. Verify dashboard and all report buckets match live SQL totals exactly
-            dash = await client.get("/dashboard/summary", headers=headers)
-            assert dash.status_code == 200
-
-            check_db = TestSessionLocal()
+    with isolated_db_env(
+        f"sqlite:///{db_file}",
+        sqlite_connect_args={"timeout": 30.0},
+        sqlite_wal=True,
+        sqlite_synchronous_normal=True,
+        sqlite_busy_timeout_ms=30000,
+        poolclass=QueuePool,
+        pool_size=5,
+        max_overflow=10,
+        pool_timeout=5.0,
+    ) as (test_engine, TestSessionLocal):
+        with bind_app_database(test_engine, TestSessionLocal):
+            db = TestSessionLocal()
             try:
-                expected_total, expected_by_type = _live_totals(check_db)
+                mgr = models.User(
+                    username="conc_mgr",
+                    hashed_password=auth.get_password_hash("pw"),
+                    is_manager=True,
+                )
+                p1 = models.Product(name="Americano", price=3.50, stock=500)
+                p2 = models.Product(name="Cappuccino", price=4.75, stock=500)
+                db.add_all([mgr, p1, p2])
+                db.commit()
+                p1_id, p2_id = p1.id, p2.id
             finally:
-                check_db.close()
+                db.close()
 
-            assert dash.json()["totalSales"] == expected_total
-            for rtype in sales_rollups.PERIOD_REPORT_TYPES:
-                rep = await client.get(f"/reports/{rtype}?limit=100", headers=headers)
-                assert rep.status_code == 200
-                actual = [(r["created_at"], r["total_sales"]) for r in rep.json()]
-                assert actual == expected_by_type[rtype]
+            headers = _manager_headers("conc_mgr")
 
-    try:
-        asyncio.run(_exercise_concurrency())
-    finally:
-        test_engine.dispose()
+            async def _exercise_concurrency() -> None:
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://testserver"
+                ) as client:
+                    # 1. Create 16 orders concurrently
+                    create_tasks = [
+                        asyncio.create_task(
+                            client.post(
+                                "/orders/",
+                                json={
+                                    "status": "pending",
+                                    "items": [
+                                        {
+                                            "product_id": p1_id,
+                                            "quantity": (idx % 3) + 1,
+                                        },
+                                        {"product_id": p2_id, "quantity": 1},
+                                    ],
+                                },
+                                headers=headers,
+                            )
+                        )
+                        for idx in range(16)
+                    ]
+                    create_resps = await asyncio.gather(*create_tasks)
+                    assert all(r.status_code == 200 for r in create_resps)
+                    order_ids = [r.json()["id"] for r in create_resps]
+
+                    # 2. Simultaneously cancel half of them AND create 8 more orders
+                    cancel_tasks = [
+                        asyncio.create_task(
+                            client.post(f"/orders/{oid}/cancel", headers=headers)
+                        )
+                        for oid in order_ids[:8]
+                    ]
+                    more_create_tasks = [
+                        asyncio.create_task(
+                            client.post(
+                                "/orders/",
+                                json={
+                                    "status": "pending",
+                                    "items": [{"product_id": p2_id, "quantity": 2}],
+                                },
+                                headers=headers,
+                            )
+                        )
+                        for _ in range(8)
+                    ]
+                    mixed_resps = await asyncio.gather(
+                        *cancel_tasks, *more_create_tasks
+                    )
+                    assert all(r.status_code == 200 for r in mixed_resps)
+                    await flush_broadcast_queue()
+
+                    # 3. Verify dashboard and all report buckets match live SQL totals
+                    dash = await client.get("/dashboard/summary", headers=headers)
+                    assert dash.status_code == 200
+
+                    check_db = TestSessionLocal()
+                    try:
+                        expected_total, expected_by_type = _live_totals(check_db)
+                    finally:
+                        check_db.close()
+
+                    assert dash.json()["totalSales"] == expected_total
+                    for rtype in sales_rollups.PERIOD_REPORT_TYPES:
+                        rep = await client.get(
+                            f"/reports/{rtype}?limit=100", headers=headers
+                        )
+                        assert rep.status_code == 200
+                        actual = [
+                            (r["created_at"], r["total_sales"]) for r in rep.json()
+                        ]
+                        assert actual == expected_by_type[rtype]
+
+            asyncio.run(_exercise_concurrency())
 
 
 def test_multi_day_price_update_reconciles_all_affected_buckets(rollup_env):
@@ -631,3 +619,261 @@ def test_multi_day_price_update_reconciles_all_affected_buckets(rollup_env):
     assert (
         client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 43.75
     )
+
+
+def test_batch_sales_delta_upsert_compiles_for_sqlite_and_postgresql():
+    batch_stmt = sales_rollups._build_batch_sales_delta_upsert_sql(3)
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        compiled = batch_stmt.compile(dialect=dialect)
+        compiled_sql = str(compiled)
+        assert "INSERT INTO sales_reports" in compiled_sql
+        assert "ON CONFLICT (report_type, created_at) DO UPDATE" in compiled_sql
+        assert "excluded.total_sales" in compiled_sql
+        for idx in range(3):
+            assert f"report_type_{idx}" in compiled.params
+            assert f"created_at_{idx}" in compiled.params
+            assert f"sales_delta_{idx}" in compiled.params
+
+    pg_single = str(
+        sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+    )
+    assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_single
+
+
+def test_price_update_aggregates_daily_in_sql_and_batches_rollup_upserts(
+    rollup_env, monkeypatch
+):
+    engine, SessionLocal, client = rollup_env
+    active_days = 10
+    orders_per_day = 6
+    total_active_items = active_days * orders_per_day
+
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="Cold Brew", price=4.00, stock=500)
+        db.add_all([mgr, prod])
+        db.flush()
+
+        # Span 10 distinct active days across 2 months and 3 ISO weeks
+        base = datetime(2026, 9, 25, 8, 0, 0, tzinfo=UTC)
+        for day_offset in range(active_days):
+            for order_idx in range(orders_per_day):
+                order = models.Order(
+                    status="completed" if order_idx % 2 == 0 else "pending",
+                    created_at=base
+                    + timedelta(days=day_offset, hours=order_idx, minutes=15),
+                )
+                db.add(order)
+                db.flush()
+                db.add(
+                    models.OrderItem(
+                        order_id=order.id,
+                        product_id=prod.id,
+                        quantity=(order_idx % 3) + 1,
+                    )
+                )
+
+        # Add cancelled orders on separate days that must be excluded
+        for cancel_offset in range(10, 15):
+            cancelled = models.Order(
+                status="cancelled",
+                created_at=base + timedelta(days=cancel_offset, hours=2),
+            )
+            db.add(cancelled)
+            db.flush()
+            db.add(
+                models.OrderItem(
+                    order_id=cancelled.id,
+                    product_id=prod.id,
+                    quantity=5,
+                )
+            )
+
+        db.commit()
+        prod_id = prod.id
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+    executed_statements: list[str] = []
+    fetched_order_item_rows: list[int] = []
+    orig_execute = Session.execute
+
+    def _tracking_execute(
+        self: Session, statement: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        result = orig_execute(self, statement, *args, **kwargs)
+        stmt_text = str(statement)
+        if "SELECT" in stmt_text.upper() and "order_items" in stmt_text.lower():
+            orig_all = result.all
+
+            def _counted_all() -> Any:
+                rows = orig_all()
+                fetched_order_item_rows.append(len(rows))
+                return rows
+
+            result.all = _counted_all  # type: ignore[method-assign]
+        return result
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _params: Any,
+        _ctx: Any,
+        _executemany: bool,
+    ) -> None:
+        executed_statements.append(statement)
+
+    monkeypatch.setattr(Session, "execute", _tracking_execute)
+    try:
+        resp = client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Cold Brew", "price": 5.50, "stock": 500},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
+    order_item_selects = [
+        stmt
+        for stmt in executed_statements
+        if "SELECT" in stmt.upper() and "order_items" in stmt.lower()
+    ]
+    assert len(order_item_selects) == 1, (
+        f"Expected 1 grouped order_items query, got {len(order_item_selects)}"
+    )
+    assert "GROUP BY" in order_item_selects[0].upper(), (
+        f"Expected GROUP BY in order_items query: {order_item_selects[0]}"
+    )
+    assert fetched_order_item_rows == [active_days], (
+        f"Expected {active_days} grouped daily rows (< {total_active_items} items), "
+        f"got {fetched_order_item_rows}"
+    )
+
+    upsert_stmts = [
+        stmt for stmt in executed_statements if "INSERT INTO sales_reports" in stmt
+    ]
+    # 10 daily + 3 weekly + 2 monthly + 1 lifetime = 16 buckets -> 1 batched upsert
+    expected_upserts = math.ceil(16 / sales_rollups.ROLLUP_UPSERT_BATCH_SIZE)
+    assert len(upsert_stmts) == expected_upserts, (
+        f"Expected {expected_upserts} batched upsert statement(s), "
+        f"got {len(upsert_stmts)}"
+    )
+
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+
+def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(rollup_env):
+    engine, SessionLocal, _ = rollup_env
+    db = SessionLocal()
+    try:
+        prod = models.Product(name="Flat White", price=4.00, stock=100)
+        db.add(prod)
+        db.flush()
+
+        base = datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC)
+        day_starts: list[datetime] = []
+        for offset in range(5):
+            dt = base + timedelta(days=offset)
+            day_starts.append(datetime(dt.year, dt.month, dt.day, tzinfo=UTC))
+            order = models.Order(status="completed", created_at=dt)
+            db.add(order)
+            db.flush()
+            db.add(models.OrderItem(order_id=order.id, product_id=prod.id, quantity=1))
+
+        db.commit()
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+
+        # Deliberately pass unsorted buckets plus a zero-delta entry
+        bucket_deltas: dict[tuple[str, datetime], float] = {
+            (sales_rollups.LIFETIME_REPORT_TYPE, sales_rollups.LIFETIME_BUCKET_START): (
+                5.0
+            ),
+            ("monthly", datetime(2026, 10, 1, tzinfo=UTC)): 2.0,
+            ("monthly", datetime(2026, 9, 1, tzinfo=UTC)): 3.0,
+            ("weekly", datetime(2026, 9, 28, tzinfo=UTC)): 5.0,
+            ("daily", day_starts[4]): 1.0,
+            ("daily", day_starts[0]): 1.0,
+            ("daily", day_starts[2]): 0.0,  # zero delta must be skipped
+            ("daily", day_starts[1]): 1.0,
+            ("daily", day_starts[3]): 1.0,
+        }
+
+        upsert_calls: list[tuple[str, Any]] = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _capture_upserts(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            parameters: Any,
+            _ctx: Any,
+            _executemany: bool,
+        ) -> None:
+            if "INSERT INTO sales_reports" in statement:
+                upsert_calls.append((statement, parameters))
+
+        try:
+            sales_rollups.apply_multi_bucket_sales_deltas(
+                db, bucket_deltas, batch_size=3
+            )
+            db.commit()
+        finally:
+            event.remove(engine, "before_cursor_execute", _capture_upserts)
+
+        # 8 non-zero buckets with batch_size=3 -> ceil(8 / 3) = 3 statements
+        assert len(upsert_calls) == math.ceil(8 / 3)
+
+        # Verify deterministic lock order (ROLLUP_TYPE_RANK, created_at) across chunks
+        observed_order: list[tuple[str, datetime]] = []
+        for _stmt, params in upsert_calls:
+            if isinstance(params, dict):
+                idx = 0
+                while f"report_type_{idx}" in params:
+                    observed_order.append(
+                        (
+                            params[f"report_type_{idx}"],
+                            sales_rollups.normalize_bucket_start(
+                                params[f"created_at_{idx}"]
+                            ),
+                        )
+                    )
+                    idx += 1
+            else:
+                for pos in range(0, len(params), 3):
+                    observed_order.append(
+                        (
+                            params[pos],
+                            sales_rollups.normalize_bucket_start(params[pos + 1]),
+                        )
+                    )
+
+        expected_order = sorted(
+            (key for key, delta in bucket_deltas.items() if delta != 0.0),
+            key=lambda key: (sales_rollups.ROLLUP_TYPE_RANK[key[0]], key[1]),
+        )
+        assert observed_order == expected_order
+
+        # Verify updated lifetime total: 5 * 4.00 + 5.00 = 25.00
+        lifetime = db.scalars(
+            select(models.SalesReport).where(
+                models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
+                models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
+            )
+        ).one()
+        assert lifetime.total_sales == 25.0
+    finally:
+        db.close()

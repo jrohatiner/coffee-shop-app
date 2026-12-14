@@ -13,44 +13,26 @@ os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-cursor-tests")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import create_engine, event, select, text, tuple_  # noqa: E402
+from sqlalchemy import event, select, text, tuple_  # noqa: E402
 from sqlalchemy.dialects import sqlite  # noqa: E402
-from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from app import auth, models  # noqa: E402
-from app.database import Base, enable_sqlite_foreign_keys, get_db  # noqa: E402
-from app.main import app, ensure_indexes  # noqa: E402
-from tests.harness import build_test_engine, reset_test_database  # noqa: E402
+from app.main import app  # noqa: E402
+from tests.harness import (  # noqa: E402
+    auth_headers,
+    isolated_db_env,
+    isolated_sqlite_env,
+    override_app_db,
+)
 
 
 @pytest.fixture()
 def cursor_env(tmp_path):
     db_file = tmp_path / "cursor_pagination.db"
-    engine = build_test_engine(f"sqlite:///{db_file}")
-    reset_test_database(engine)
-    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-    def override_get_db():
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    previous_overrides = dict(app.dependency_overrides)
-    app.dependency_overrides[get_db] = override_get_db
-    client = TestClient(app)
-    try:
-        yield engine, TestingSessionLocal, client
-    finally:
-        app.dependency_overrides.clear()
-        app.dependency_overrides.update(previous_overrides)
-        engine.dispose()
-
-
-def _auth_headers(username: str) -> dict[str, str]:
-    token = auth.create_access_token({"sub": username})
-    return {"Authorization": f"Bearer {token}"}
+    with isolated_db_env(f"sqlite:///{db_file}") as (engine, TestingSessionLocal):
+        with override_app_db(app, TestingSessionLocal):
+            client = TestClient(app)
+            yield engine, TestingSessionLocal, client
 
 
 def _seed_users_and_orders(SessionLocal) -> dict[str, list[int]]:
@@ -116,8 +98,8 @@ def _seed_users_and_orders(SessionLocal) -> dict[str, list[int]]:
 def test_orders_cursor_traversal_no_duplicates_or_skips(cursor_env):
     engine, SessionLocal, client = cursor_env
     expected = _seed_users_and_orders(SessionLocal)
-    mgr_headers = _auth_headers("cursor_mgr")
-    staff_headers = _auth_headers("cursor_staff")
+    mgr_headers = auth_headers("cursor_mgr")
+    staff_headers = auth_headers("cursor_staff")
 
     executed_queries: list[tuple[str, object]] = []
 
@@ -210,7 +192,7 @@ def test_orders_cursor_traversal_no_duplicates_or_skips(cursor_env):
 def test_orders_cursor_validation_errors(cursor_env):
     _, SessionLocal, client = cursor_env
     _seed_users_and_orders(SessionLocal)
-    mgr_headers = _auth_headers("cursor_mgr")
+    mgr_headers = auth_headers("cursor_mgr")
 
     # Get a valid cursor first
     page1 = client.get("/orders/", params={"limit": 2}, headers=mgr_headers)
@@ -308,8 +290,8 @@ def test_reports_before_date_cursor_traversal_and_validation(cursor_env):
     finally:
         db.close()
 
-    mgr_headers = _auth_headers("rep_mgr")
-    staff_headers = _auth_headers("rep_staff")
+    mgr_headers = auth_headers("rep_mgr")
+    staff_headers = auth_headers("rep_staff")
 
     # Unauthorized requests still return 403 even with invalid before_date
     for rtype in ("daily", "weekly", "monthly"):
@@ -415,7 +397,7 @@ def test_cors_exposes_x_has_more_and_x_next_cursor(cursor_env):
     _, SessionLocal, client = cursor_env
     _seed_users_and_orders(SessionLocal)
     mgr_headers = {
-        **_auth_headers("cursor_mgr"),
+        **auth_headers("cursor_mgr"),
         "Origin": "http://localhost:3000",
     }
     resp = client.get("/orders/", params={"limit": 2}, headers=mgr_headers)
@@ -431,17 +413,7 @@ def test_cors_exposes_x_has_more_and_x_next_cursor(cursor_env):
 
 def test_sqlite_explain_query_plan_for_keyset_order_queries(tmp_path):
     db_file = tmp_path / "keyset_plan.db"
-    engine = enable_sqlite_foreign_keys(
-        create_engine(
-            f"sqlite:///{db_file}",
-            connect_args={"check_same_thread": False},
-        )
-    )
-    try:
-        with engine.begin() as conn:
-            Base.metadata.create_all(bind=conn)
-            ensure_indexes(bind_engine=conn)
-
+    with isolated_sqlite_env(f"sqlite:///{db_file}") as (engine, _):
         cursor_dt = datetime(2026, 11, 10, 12, 0, 0, tzinfo=UTC).replace(tzinfo=None)
         cursor_id = 42
         start_dt = datetime.combine(date(2026, 11, 10), time.min)
@@ -527,5 +499,3 @@ def test_sqlite_explain_query_plan_for_keyset_order_queries(tmp_path):
                 assert "TEMP B-TREE" not in details, (
                     f"{name} used a temporary sort tree: {details}"
                 )
-    finally:
-        engine.dispose()

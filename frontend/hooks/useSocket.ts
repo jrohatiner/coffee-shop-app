@@ -134,10 +134,18 @@ const isAuthConnectError = (err: unknown): boolean => {
   )
 }
 
+export const SHARED_SOCKET_RECONNECTION_OPTIONS = {
+  reconnectionAttempts: 5,
+  reconnectionDelay: 1000,
+  reconnectionDelayMax: 15000,
+  randomizationFactor: 0.5,
+} as const
+
 export const createSharedSocketOptions = (token?: string) => ({
   path: '/ws/socket.io',
   transports: ['websocket', 'polling'] as ('websocket' | 'polling')[],
   tryAllTransports: true,
+  ...SHARED_SOCKET_RECONNECTION_OPTIONS,
   ...(token ? { auth: { token } } : {}),
 })
 
@@ -441,6 +449,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         if (typeof s.disconnect === 'function') {
           s.disconnect()
         }
+        if (socketRef.current === s) {
+          socketRef.current = null
+        }
         clearActiveSocket(s)
         if (socketRef.current === s) {
           socketRef.current = null
@@ -466,6 +477,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
       | null
     if (current && typeof current.connect === 'function') {
       current.auth = { token }
+      if (current.io?.opts) {
+        current.io.opts.reconnection = true
+      }
       current.connect()
       return
     }

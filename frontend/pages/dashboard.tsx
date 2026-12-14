@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import OrderStatusBadge from '../components/ui/OrderStatusBadge'
 import {
   type DashboardSummary,
   getApiErrorDetail,
@@ -101,7 +102,11 @@ export default function Dashboard() {
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">Dashboard</h1>
       {isLoading && !error && (
-        <div role="status" aria-live="polite" className="text-sm text-gray-700">
+        <div
+          role="status"
+          aria-live="polite"
+          className="text-sm text-ink-muted"
+        >
           Loading dashboard summary...
         </div>
       )}
@@ -125,7 +130,8 @@ export default function Dashboard() {
             <ul className="list-disc ml-5 space-y-1">
               {recentOrders.map(({ order: o, formattedCreatedAt }) => (
                 <li key={o.id} className="break-words">
-                  #{o.id} — {o.status} — {formattedCreatedAt}
+                  #{o.id} — <OrderStatusBadge status={o.status} /> —{' '}
+                  {formattedCreatedAt}
                 </li>
               ))}
             </ul>

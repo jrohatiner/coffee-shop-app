@@ -329,7 +329,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     await expect(dialog).toBeVisible()
 
     // Clicking inside the dialog card content must NOT close the modal
-    await dialog.getByText('Status: pending').click()
+    await dialog.getByText('Status: Pending').click()
     await expect(dialog).toBeVisible()
 
     // Clicking on the backdrop outside the dialog bounding box MUST close the modal and restore focus
@@ -401,7 +401,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
       cancelDialog.getByRole('button', { name: 'Keep Order' })
     ).toBeFocused()
     await cancelDialog.getByRole('button', { name: 'Cancel Order' }).click()
-    await expect(pendingRow).toContainText('cancelled')
+    await expect(pendingRow).toContainText('Cancelled')
   })
 
   test('fits 320x640 viewport without horizontal overflow, preserves 12px Close separation, and shows native 2px skip-link outline', async ({
