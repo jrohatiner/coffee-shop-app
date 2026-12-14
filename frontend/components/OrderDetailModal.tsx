@@ -1,5 +1,6 @@
 'use client'
 import { useCallback, useEffect, useId, useState } from 'react'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import api from '../lib/api'
 import { formatCurrency, OrderDetail, OrderSummary } from '../lib/orderState'
 import { getApiErrorDetail, getApiErrorStatus } from '../types/api'
@@ -25,6 +26,7 @@ export default function OrderDetailModal({
   onCancel,
 }: OrderDetailModalProps) {
   const titleId = useId()
+  const detailRequest = useLatestRequest()
   const [retryCount, setRetryCount] = useState(0)
   const [isMutating, setIsMutating] = useState(false)
   const [state, setState] = useState<{
@@ -41,11 +43,12 @@ export default function OrderDetailModal({
 
   useEffect(() => {
     if (!order?.id) {
+      detailRequest.abort()
       setState({ orderId: null, detail: null, error: null, isLoading: false })
       return
     }
 
-    let active = true
+    const { signal, isCurrent, settle } = detailRequest.begin()
     setState((prev) =>
       prev.orderId === order.id
         ? { ...prev, isLoading: true }
@@ -53,9 +56,10 @@ export default function OrderDetailModal({
     )
 
     api
-      .get(`/orders/${order.id}`)
+      .get(`/orders/${order.id}`, { signal })
       .then((res) => {
-        if (!active) return
+        settle()
+        if (!isCurrent()) return
         setState({
           orderId: order.id,
           detail: res.data,
@@ -64,7 +68,8 @@ export default function OrderDetailModal({
         })
       })
       .catch((err: unknown) => {
-        if (!active) return
+        settle()
+        if (isCanceledRequest(err) || !isCurrent()) return
         if (getApiErrorStatus(err) === 401) {
           setState((prev) => ({ ...prev, isLoading: false }))
           return
@@ -78,9 +83,9 @@ export default function OrderDetailModal({
       })
 
     return () => {
-      active = false
+      detailRequest.abort()
     }
-  }, [order?.id, retryCount])
+  }, [order?.id, retryCount, detailRequest])
 
   const handleRetry = useCallback(() => {
     setRetryCount((c) => c + 1)
@@ -152,7 +157,7 @@ export default function OrderDetailModal({
         </div>
         <div>Items:</div>
         {isLoading && !state.error && (
-          <div role="status" className="text-sm text-gray-600">
+          <div role="status" className="text-sm text-ink-subtle">
             Loading order details...
           </div>
         )}
@@ -183,7 +188,7 @@ export default function OrderDetailModal({
                       {it.product?.name ?? 'Item'}
                       {' × '}
                       {it.quantity}{' '}
-                      <span className="text-gray-500">
+                      <span className="text-ink-disabled">
                         ({formatCurrency(unitPrice)} each)
                       </span>
                     </span>
@@ -194,7 +199,7 @@ export default function OrderDetailModal({
                 )
               })}
               {items.length === 0 && (
-                <li className="text-sm text-gray-600">No items</li>
+                <li className="text-sm text-ink-subtle">No items</li>
               )}
             </ul>
             <div className="flex items-center justify-between w-full border-t pt-2 font-semibold">

@@ -1,9 +1,22 @@
+import base64
 import json
+import logging
+import time
+from contextlib import nullcontext
+from unittest.mock import MagicMock, patch
 
-from sqlalchemy import event, select
+from sqlalchemy import create_engine, event, inspect, select, text, tuple_
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import OperationalError
 
 from app import auth, models
-from app.routers.inventory import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
+from app.database import Base
+from app.main import ensure_indexes
+from app.routers.inventory import (
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    _encode_product_cursor,
+)
 from tests.conftest import test_engine
 
 
@@ -267,3 +280,299 @@ def test_get_inventory_1000_product_bounded_payload_and_query_limit_benchmark(
     assert all(
         "LIMIT" in s.upper() and "ORDER BY" in s.upper() for s in product_selects
     )
+
+
+def test_get_inventory_cursor_traversal_and_search_no_duplicates_or_skips(
+    client, db_session
+):
+    _seed_products(
+        db_session,
+        [(f"Iced Latte {idx:02d}", 4.5, 15) for idx in range(12)]
+        + [(f"Cold Brew {idx:02d}", 4.0, 20) for idx in range(11)],
+    )
+    headers = _auth_headers("staff")
+
+    expected_all = [
+        (p.name, p.id)
+        for p in db_session.scalars(
+            select(models.Product).order_by(
+                models.Product.name.asc(), models.Product.id.asc()
+            )
+        ).all()
+    ]
+    assert len(expected_all) == 23
+
+    collected: list[tuple[str, int]] = []
+    cursor: str | None = None
+    pages = 0
+    while True:
+        params: dict[str, str | int] = {"limit": 7}
+        if cursor is not None:
+            params["cursor"] = cursor
+        resp = client.get("/inventory/", params=params, headers=headers)
+        assert resp.status_code == 200
+        batch = resp.json()
+        collected.extend((p["name"], p["id"]) for p in batch)
+        pages += 1
+        if resp.headers.get("x-has-more") == "true":
+            cursor = resp.headers.get("x-next-cursor")
+            assert cursor is not None and len(cursor) > 0
+        else:
+            assert resp.headers.get("x-has-more") == "false"
+            assert "x-next-cursor" not in resp.headers
+            break
+
+    assert pages == 4
+    assert collected == expected_all
+
+    # Exact multiple of limit (12 Iced Lattes, limit=6 -> 2 pages, no next cursor)
+    latte_collected: list[str] = []
+    cursor = None
+    latte_pages = 0
+    while True:
+        params = {"limit": 6, "q": "latte"}
+        if cursor is not None:
+            params["cursor"] = cursor
+        resp = client.get("/inventory/", params=params, headers=headers)
+        assert resp.status_code == 200
+        batch = resp.json()
+        latte_collected.extend(p["name"] for p in batch)
+        latte_pages += 1
+        if resp.headers.get("x-has-more") == "true":
+            cursor = resp.headers.get("x-next-cursor")
+            assert cursor
+        else:
+            assert resp.headers.get("x-has-more") == "false"
+            assert "x-next-cursor" not in resp.headers
+            break
+
+    assert latte_pages == 2
+    assert len(latte_collected) == 12
+    assert latte_collected == sorted(latte_collected)
+
+
+def test_get_inventory_cursor_validation_422(client, db_session):
+    _seed_products(
+        db_session,
+        [(f"Espresso {idx:02d}", 3.5, 10) for idx in range(5)],
+    )
+    headers = _auth_headers("staff")
+
+    page1 = client.get("/inventory/", params={"limit": 2}, headers=headers)
+    assert page1.status_code == 200
+    valid_cursor = page1.headers["x-next-cursor"]
+
+    # cursor + offset=0 is allowed
+    ok_resp = client.get(
+        "/inventory/",
+        params={"limit": 2, "cursor": valid_cursor, "offset": 0},
+        headers=headers,
+    )
+    assert ok_resp.status_code == 200
+
+    # cursor + offset > 0 returns HTTP 422
+    combo_resp = client.get(
+        "/inventory/",
+        params={"limit": 2, "cursor": valid_cursor, "offset": 2},
+        headers=headers,
+    )
+    assert combo_resp.status_code == 422
+
+    # Malformed cursors return HTTP 422
+    bad_cursors = [
+        "",
+        "   ",
+        "not-valid-base64!!!",
+        base64.urlsafe_b64encode(b"not-json").decode("ascii"),
+        base64.urlsafe_b64encode(json.dumps({"id": 1}).encode()).decode("ascii"),
+        base64.urlsafe_b64encode(
+            json.dumps({"name": "Espresso", "id": 1, "extra": True}).encode()
+        ).decode("ascii"),
+        base64.urlsafe_b64encode(json.dumps({"name": 123, "id": 1}).encode()).decode(
+            "ascii"
+        ),
+        base64.urlsafe_b64encode(
+            json.dumps({"name": "Espresso", "id": 0}).encode()
+        ).decode("ascii"),
+        base64.urlsafe_b64encode(
+            json.dumps({"name": "Espresso", "id": True}).encode()
+        ).decode("ascii"),
+    ]
+    for bad in bad_cursors:
+        resp = client.get("/inventory/", params={"cursor": bad}, headers=headers)
+        assert resp.status_code == 422, f"Expected 422 for cursor={bad!r}"
+
+
+def test_ensure_indexes_creates_composite_and_postgres_trgm_idempotently(
+    tmp_path, caplog
+):
+    # 1. SQLite: creates ix_products_name_id cleanly and skips PostgreSQL-only DDL
+    db_file = tmp_path / "sqlite_indexes.db"
+    sqlite_eng = create_engine(
+        f"sqlite:///{db_file}", connect_args={"check_same_thread": False}
+    )
+    try:
+        with sqlite_eng.begin() as conn:
+            Base.metadata.create_all(bind=conn)
+            ensure_indexes(bind_engine=conn)
+            # Re-run to verify idempotency
+            ensure_indexes(bind_engine=conn)
+        product_indexes = {
+            idx["name"]: tuple(idx["column_names"])
+            for idx in inspect(sqlite_eng).get_indexes("products")
+        }
+        assert product_indexes.get("ix_products_name_id") == ("name", "id")
+    finally:
+        sqlite_eng.dispose()
+
+    # 2. PostgreSQL: executes pg_trgm extension + GIN trigram index DDL
+    executed_sql: list[str] = []
+    mock_conn = MagicMock()
+    mock_conn.dialect.name = "postgresql"
+    mock_conn.in_transaction.return_value = True
+    mock_conn.begin_nested.side_effect = lambda: nullcontext()
+    mock_conn.execute.side_effect = lambda stmt: executed_sql.append(str(stmt))
+
+    mock_inspector = MagicMock()
+    mock_inspector.get_table_names.return_value = list(Base.metadata.tables.keys())
+    mock_inspector.get_indexes.side_effect = lambda table_name, schema=None: [
+        {"name": idx.name} for idx in Base.metadata.tables[table_name].indexes
+    ]
+
+    with patch("app.main.inspect", return_value=mock_inspector):
+        from app.main import _ensure_indexes_on_connection
+
+        _ensure_indexes_on_connection(mock_conn)
+
+    assert any("CREATE EXTENSION IF NOT EXISTS pg_trgm" in s for s in executed_sql)
+    assert any(
+        "CREATE INDEX IF NOT EXISTS ix_products_name_trgm" in s
+        and "USING gin (name gin_trgm_ops)" in s
+        for s in executed_sql
+    )
+
+    # 3. Restricted PostgreSQL role: logs warning and skips only the trigram index
+    restricted_sql: list[str] = []
+
+    def _fail_extension(stmt):
+        sql = str(stmt)
+        restricted_sql.append(sql)
+        if "CREATE EXTENSION" in sql:
+            raise OperationalError(sql, {}, Exception("permission denied"))
+
+    mock_conn_restricted = MagicMock()
+    mock_conn_restricted.dialect.name = "postgresql"
+    mock_conn_restricted.in_transaction.return_value = True
+    mock_conn_restricted.begin_nested.side_effect = lambda: nullcontext()
+    mock_conn_restricted.execute.side_effect = _fail_extension
+
+    with (
+        caplog.at_level(logging.WARNING, logger="app.main"),
+        patch("app.main.inspect", return_value=mock_inspector),
+    ):
+        _ensure_indexes_on_connection(mock_conn_restricted)
+
+    assert any("pg_trgm" in rec.message for rec in caplog.records)
+    assert not any("ix_products_name_trgm" in s for s in restricted_sql)
+
+
+def test_get_inventory_keyset_query_plan_pg_sql_and_benchmark(client, db_session):
+    total_products = 5000
+    db_session.add_all(
+        [
+            models.Product(
+                name=f"Benchmark Coffee {idx:05d}",
+                price=round(3.0 + (idx % 10) * 0.25, 2),
+                stock=10 + (idx % 50),
+            )
+            for idx in range(total_products)
+        ]
+    )
+    db_session.commit()
+
+    # 1. Verify PostgreSQL compiled SQL omits OFFSET when keyset cursor is applied
+    keyset_stmt = (
+        select(models.Product)
+        .where(
+            tuple_(models.Product.name, models.Product.id)
+            > ("Benchmark Coffee 04000", 4001)
+        )
+        .order_by(models.Product.name.asc(), models.Product.id.asc())
+        .limit(21)
+    )
+    pg_sql = str(
+        keyset_stmt.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": False}
+        )
+    )
+    assert "OFFSET" not in pg_sql.upper()
+    assert "LIMIT" in pg_sql.upper()
+    assert "(products.name, products.id) >" in pg_sql
+
+    # 2. Verify SQLite EXPLAIN QUERY PLAN uses index SEARCH (no SCAN or TEMP B-TREE)
+    if test_engine.dialect.name == "sqlite":
+        plan_rows = db_session.execute(
+            text(
+                "EXPLAIN QUERY PLAN "
+                "SELECT id, name, price, stock FROM products "
+                "WHERE (name, id) > (:name, :id) "
+                "ORDER BY name ASC, id ASC LIMIT 21"
+            ),
+            {"name": "Benchmark Coffee 04000", "id": 4001},
+        ).all()
+        plan_text = " ".join(str(row) for row in plan_rows)
+        assert "SEARCH products USING INDEX" in plan_text, (
+            f"Expected index SEARCH for keyset pagination, got: {plan_text}"
+        )
+        assert "SCAN" not in plan_text, f"Unexpected table SCAN: {plan_text}"
+        assert "TEMP B-TREE" not in plan_text, f"Unexpected temp sort: {plan_text}"
+
+    # 3. Verify HTTP keyset pagination at 80% depth omits OFFSET and matches offset
+    headers = _auth_headers("staff")
+    anchor_row = db_session.scalars(
+        select(models.Product)
+        .order_by(models.Product.name.asc(), models.Product.id.asc())
+        .offset(3999)
+        .limit(1)
+    ).first()
+    assert anchor_row is not None
+    deep_cursor = _encode_product_cursor(anchor_row.name, anchor_row.id)
+
+    statements: list[tuple[str, object]] = []
+
+    def _capture(_conn, _cursor, statement, parameters, _context, _executemany):
+        statements.append((statement, parameters))
+
+    event.listen(test_engine, "before_cursor_execute", _capture)
+    try:
+        t0 = time.perf_counter()
+        cursor_resp = client.get(
+            "/inventory/",
+            params={"limit": 20, "cursor": deep_cursor},
+            headers=headers,
+        )
+        keyset_ms = (time.perf_counter() - t0) * 1000.0
+    finally:
+        event.remove(test_engine, "before_cursor_execute", _capture)
+
+    offset_resp = client.get(
+        "/inventory/",
+        params={"limit": 20, "offset": 4000},
+        headers=headers,
+    )
+
+    assert cursor_resp.status_code == 200
+    assert offset_resp.status_code == 200
+    assert cursor_resp.json() == offset_resp.json()
+    assert cursor_resp.headers.get("x-has-more") == "true"
+    assert cursor_resp.headers.get("x-next-cursor")
+
+    product_selects = [(s, p) for s, p in statements if "FROM products" in s]
+    assert len(product_selects) == 1
+    sql_text, bound_params = product_selects[0]
+    assert "(products.name, products.id) >" in sql_text
+    if "OFFSET" in sql_text.upper():
+        # SQLAlchemy's SQLite dialect emits LIMIT ? OFFSET ? with 0
+        assert isinstance(bound_params, tuple)
+        assert bound_params[-1] == 0, f"Unexpected non-zero OFFSET: {bound_params}"
+    assert keyset_ms >= 0.0

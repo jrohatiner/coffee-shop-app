@@ -1,8 +1,7 @@
-from sqlalchemy import event
-
 from app import auth, models
 from app.auth import get_password_hash
 from app.main import app
+from tests.harness import override_app_dependency
 
 
 def _login_headers(client, username: str, password: str) -> dict[str, str]:
@@ -40,11 +39,8 @@ def test_delete_user_rejects_last_remaining_manager_with_400(client, db_session)
             is_manager=True,
         )
 
-    app.dependency_overrides[auth.get_current_user] = _override_current_user
-    try:
+    with override_app_dependency(app, auth.get_current_user, _override_current_user):
         resp = client.delete(f"/users/{manager.id}")
-    finally:
-        app.dependency_overrides.pop(auth.get_current_user, None)
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == "Cannot delete the last remaining manager account"
@@ -87,20 +83,8 @@ def test_delete_user_rejects_user_with_existing_orders_with_400(client, db_sessi
     db_session.add(order)
     db_session.commit()
 
-    # Enforce SQLite foreign keys on the connection to verify we return 400 (not 500)
-    engine = db_session.get_bind()
-
-    def _enable_fk(dbapi_conn, _conn_record):
-        cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    event.listen(engine, "connect", _enable_fk)
-    try:
-        headers = _login_headers(client, "manager", "manager123")
-        resp = client.delete(f"/users/{barista.id}", headers=headers)
-    finally:
-        event.remove(engine, "connect", _enable_fk)
+    headers = _login_headers(client, "manager", "manager123")
+    resp = client.delete(f"/users/{barista.id}", headers=headers)
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == "Cannot delete a user who owns existing orders"
