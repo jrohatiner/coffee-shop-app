@@ -14,6 +14,7 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import { getApiErrorDetail, getApiErrorStatus, type Token } from '../types/api'
 
 const readQueryParam = (
@@ -46,6 +47,7 @@ export default function Login() {
       ? SESSION_EXPIRED_MESSAGE
       : null
   )
+  const { isSubmitting, run } = useSubmitGuard()
 
   useEffect(() => {
     resetSessionExpiredRedirectState()
@@ -170,7 +172,7 @@ export default function Login() {
           id="login-session-expired"
           role="status"
           aria-live="polite"
-          className="rounded-lg border border-amber-700 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950"
+          className="rounded-lg border border-warning-border bg-warning-surface px-4 py-3 text-sm font-medium text-warning-ink"
         >
           {sessionNotice}
         </div>

@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import sys
@@ -13,9 +14,12 @@ DOCKERIGNORE_PATH = BACKEND_DIR / ".dockerignore"
 ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
 AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
+CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DEPLOY_BACKEND_WORKFLOW_PATH = (
     REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml"
 )
+FRONTEND_CLOUDBUILD_PATH = REPO_ROOT / "frontend" / "cloudbuild.yaml"
+FRONTEND_PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
 REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
 
@@ -459,10 +463,49 @@ def test_dockerignore_excludes_packaging_inputs_and_tool_caches():
         assert required in entries
 
 
+PIP_INSTALL_CMD_RE = re.compile(
+    r"^(?:(?:/[^\s]+/)?pip3?|python3?(?:\.\d+)?\s+-m\s+pip)\s+install\b"
+)
+PIP_SELF_UPGRADE_RE = re.compile(
+    r"^(?:python3?(?:\.\d+)?\s+-m\s+)?pip3?\s+install\s+--upgrade\s+pip$"
+)
+
+
+def _extract_non_self_upgrade_pip_installs(
+    workflow_cfg: dict[str, object],
+) -> list[str]:
+    commands: list[str] = []
+    jobs = workflow_cfg.get("jobs")
+    if not isinstance(jobs, dict):
+        return commands
+    for job in jobs.values():
+        if not isinstance(job, dict):
+            continue
+        steps = job.get("steps", [])
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            run_script = step.get("run")
+            if not isinstance(run_script, str):
+                continue
+            for raw_line in run_script.splitlines():
+                for segment in re.split(r"&&|\|\||;", raw_line):
+                    cmd = segment.strip()
+                    if PIP_INSTALL_CMD_RE.match(cmd) and not PIP_SELF_UPGRADE_RE.match(
+                        cmd
+                    ):
+                        commands.append(cmd)
+    return commands
+
+
 def test_deploy_backend_workflow_hardening_and_sha_pins():
     if not DEPLOY_BACKEND_WORKFLOW_PATH.exists():
         pytest.skip("deploy-backend.yml excluded from standalone container context")
-    cfg = yaml.safe_load(DEPLOY_BACKEND_WORKFLOW_PATH.read_text())
+    raw_text = DEPLOY_BACKEND_WORKFLOW_PATH.read_text()
+    assert "/tmp/schema-venv" not in raw_text
+    cfg = yaml.safe_load(raw_text)
     assert isinstance(cfg, dict)
     assert cfg.get("permissions") == {"contents": "read"}
 
@@ -487,6 +530,18 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
         "id-token": "write",
         "attestations": "write",
     }
+
+    setup_python_steps = [
+        step
+        for step in verify_job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/setup-python@")
+    ]
+    assert len(setup_python_steps) == 1
+    assert setup_python_steps[0].get("with", {}).get("python-version") == "3.11"
+
+    pip_commands = _extract_non_self_upgrade_pip_installs(cfg)
+    assert len(pip_commands) >= 2
+    assert all("--require-hashes" in cmd for cmd in pip_commands), pip_commands
 
     artifact_names: list[str] = []
     uses_steps: list[str] = []
@@ -643,6 +698,43 @@ def test_deploy_backend_validate_step_rejects_invalid_pool_and_concurrency_vars(
     res = _run_deploy_workflow_validate_step({env_var: bad_value}, github_output)
     assert res.returncode != 0
     assert env_var in res.stderr
+
+
+def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
+    if not CI_WORKFLOW_PATH.exists():
+        pytest.skip("ci.yml excluded from standalone container context")
+    raw_text = CI_WORKFLOW_PATH.read_text()
+    assert "/tmp/schema-venv" not in raw_text
+    cfg = yaml.safe_load(raw_text)
+    assert isinstance(cfg, dict)
+
+    jobs = cfg.get("jobs", {})
+    assert "preflight" not in jobs
+    assert list(jobs.keys()) == [
+        "backend-static-and-tests",
+        "frontend-checks-and-unit-tests",
+        "frontend-e2e",
+    ]
+
+    pip_commands = _extract_non_self_upgrade_pip_installs(cfg)
+    assert len(pip_commands) >= 1
+    assert all("--require-hashes" in cmd for cmd in pip_commands), pip_commands
+
+    backend_steps = jobs["backend-static-and-tests"].get("steps", [])
+    install_idx = next(
+        idx
+        for idx, step in enumerate(backend_steps)
+        if "pip install --require-hashes -r requirements.txt -r requirements-dev.txt"
+        in str(step.get("run", ""))
+    )
+    schema_idx = next(
+        idx
+        for idx, step in enumerate(backend_steps)
+        if "check-jsonschema" in str(step.get("run", ""))
+    )
+    assert schema_idx > install_idx
+    schema_run = str(backend_steps[schema_idx].get("run", ""))
+    assert "python -m compileall -q backend" in schema_run
 
 
 @pytest.mark.parametrize(
