@@ -9,6 +9,7 @@ import yaml
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
 CLOUDBUILD_PATH = BACKEND_DIR / "cloudbuild.yaml"
+FRONTEND_CLOUDBUILD_PATH = REPO_ROOT / "frontend" / "cloudbuild.yaml"
 DOCKERIGNORE_PATH = BACKEND_DIR / ".dockerignore"
 ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
@@ -72,6 +73,23 @@ def _render_cloudbuild_arg(
     # Cloud Build unescapes '$$' -> '$' before invoking container entrypoint
     rendered = rendered.replace("$$", "$")
     return rendered
+
+
+def _extract_user_substitutions(node: object) -> set[str]:
+    refs: set[str] = set()
+    if isinstance(node, str):
+        unescaped = re.sub(r"\$\$", "", node)
+        for braced, bare in re.findall(
+            r"\$(?:\{(_[A-Z0-9_]+)\}|(_[A-Z0-9_]+))", unescaped
+        ):
+            refs.add(braced or bare)
+    elif isinstance(node, dict):
+        for value in node.values():
+            refs.update(_extract_user_substitutions(value))
+    elif isinstance(node, list):
+        for item in node:
+            refs.update(_extract_user_substitutions(item))
+    return refs
 
 
 def _run_predeploy_step(overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -208,6 +226,57 @@ def test_cloudbuild_yaml_hardened_structure_and_no_plaintext_secrets():
         "DATABASE_URL=${_DB_URL_SECRET}:latest,"
         "JWT_SECRET=${_JWT_SECRET_NAME}:latest" in args
     )
+
+
+@pytest.mark.parametrize(
+    "cloudbuild_path",
+    [CLOUDBUILD_PATH, FRONTEND_CLOUDBUILD_PATH],
+    ids=["backend", "frontend"],
+)
+def test_cloudbuild_substitutions_strict_match_and_reference_parity(
+    cloudbuild_path: Path,
+):
+    if not cloudbuild_path.exists():
+        pytest.skip(f"{cloudbuild_path.name} excluded from container context")
+
+    cfg = yaml.safe_load(cloudbuild_path.read_text())
+    assert isinstance(cfg, dict)
+
+    substitution_option = (cfg.get("options") or {}).get("substitutionOption")
+    assert substitution_option in (None, "MUST_MATCH"), (
+        f"{cloudbuild_path}: expected strict MUST_MATCH substitutionOption, "
+        f"got {substitution_option!r}"
+    )
+
+    declared = set((cfg.get("substitutions") or {}).keys())
+    body_without_subs = {k: v for k, v in cfg.items() if k != "substitutions"}
+    referenced = _extract_user_substitutions(body_without_subs)
+
+    unused = declared - referenced
+    undeclared = referenced - declared
+    assert not unused, f"{cloudbuild_path}: unused substitutions: {sorted(unused)}"
+    assert not undeclared, (
+        f"{cloudbuild_path}: undeclared substitutions: {sorted(undeclared)}"
+    )
+
+
+def test_extract_user_substitutions_ignores_escaped_shell_variables():
+    sample = {
+        "steps": [
+            {
+                "args": [
+                    "echo $$_ESCAPED_BARE $${_ESCAPED_BRACED} $$$$_EVEN_ESCAPED",
+                    "echo $_BARE_REF ${_BRACED_REF} $$$_ODD_ESCAPED_REF",
+                    "echo $PROJECT_ID ${BUILD_ID} $_ $$1",
+                ]
+            }
+        ]
+    }
+    assert _extract_user_substitutions(sample) == {
+        "_BARE_REF",
+        "_BRACED_REF",
+        "_ODD_ESCAPED_REF",
+    }
 
 
 def test_gcloud_arg_parsing_handles_commas_equals_and_colons_in_secret_payloads():
