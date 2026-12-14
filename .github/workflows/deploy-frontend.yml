@@ -21,6 +21,8 @@ jobs:
     name: Verify Static Export & Firebase Config
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      artifact_name: frontend-hosting-bundle-${{ github.sha }}-${{ github.run_attempt }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -33,6 +35,15 @@ jobs:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
+
+      - name: Cache Next.js build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: frontend/.next/cache
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('frontend/package-lock.json') }}-${{ hashFiles('frontend/**/*.ts', 'frontend/**/*.tsx', 'frontend/styles/**/*.css', 'frontend/tailwind.config.js', 'frontend/postcss.config.js', 'frontend/.stylelintrc.json', 'frontend/next.config.js', 'frontend/tsconfig.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-${{ hashFiles('frontend/package-lock.json') }}-
+            ${{ runner.os }}-nextjs-
 
       - name: Validate Firebase Hosting config and .firebaserc
         working-directory: frontend
@@ -156,13 +167,37 @@ jobs:
       - name: Upload verified Firebase Hosting bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: frontend-hosting-bundle-${{ github.sha }}
+          name: frontend-hosting-bundle-${{ github.sha }}-${{ github.run_attempt }}
           path: release-assets/frontend-hosting-bundle-${{ github.sha }}.tar.gz
           if-no-files-found: error
 
+  verify-css:
+    name: Verify Frontend CSS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'frontend/package-lock.json'
+
+      - name: Install frontend dependencies and run CSS lint
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run lint:css
+
   deploy:
     name: Deploy Static Export to Firebase Hosting
-    needs: verify
+    needs: [verify, verify-css]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -220,7 +255,7 @@ jobs:
       - name: Download verified Firebase Hosting bundle
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: frontend-hosting-bundle-${{ github.sha }}
+          name: ${{ needs.verify.outputs.artifact_name }}
           path: release-assets
 
       - name: Extract and verify Firebase Hosting bundle

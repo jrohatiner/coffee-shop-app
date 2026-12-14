@@ -33,22 +33,29 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f7ce87c1d6bead3e36075b2ce75da1f6cc28aaca # v3
 
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: |
+            backend/requirements-dev.txt
+
       - name: Validate Cloud Build and GitHub workflow schemas and guardrails
         run: |
           set -euo pipefail
-          python3 -m venv /tmp/schema-venv
-          /tmp/schema-venv/bin/pip install --no-cache-dir check-jsonschema pyyaml
+          pip install --no-cache-dir --require-hashes -r backend/requirements-dev.txt
 
-          /tmp/schema-venv/bin/check-jsonschema --builtin-schema vendor.github-workflows \
+          check-jsonschema --builtin-schema vendor.github-workflows \
             .github/workflows/ci.yml \
             .github/workflows/deploy-frontend.yml \
             .github/workflows/deploy-backend.yml
 
-          /tmp/schema-venv/bin/check-jsonschema --builtin-schema vendor.cloudbuild \
+          check-jsonschema --builtin-schema vendor.cloudbuild \
             backend/cloudbuild.yaml \
             frontend/cloudbuild.yaml
 
-          /tmp/schema-venv/bin/python -c '
+          python -c '
           import pathlib, re, yaml
 
           raw = pathlib.Path("backend/cloudbuild.yaml").read_text()
@@ -86,6 +93,12 @@ jobs:
               ".github/workflows/deploy-frontend.yml",
           ]
           workflows = {}
+          pip_cmd_re = re.compile(
+              r"^(?:(?:/[^\s]+/)?pip3?|python3?(?:\.\d+)?\s+-m\s+pip)\s+install\b"
+          )
+          pip_self_upgrade_re = re.compile(
+              r"^(?:python3?(?:\.\d+)?\s+-m\s+)?pip3?\s+install\s+--upgrade\s+pip$"
+          )
           for wf_path in workflow_paths:
               wf = yaml.safe_load(pathlib.Path(wf_path).read_text())
               workflows[wf_path] = wf
@@ -97,6 +110,12 @@ jobs:
                           assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), f"{wf_path}:{job_name}: {uses}"
                           if uses.startswith("actions/checkout@"):
                               assert (step.get("with") or {}).get("persist-credentials") is False, f"{wf_path}:{job_name}: checkout must set persist-credentials: false"
+                      run_script = step.get("run") or ""
+                      for raw_line in run_script.splitlines():
+                          for segment in re.split(r"&&|\|\||;", raw_line):
+                              cmd = segment.strip()
+                              if pip_cmd_re.match(cmd) and not pip_self_upgrade_re.match(cmd):
+                                  assert "--require-hashes" in cmd, f"{wf_path}:{job_name}: pip install must enforce --require-hashes: {cmd}"
 
           smoke_steps = [
               step["run"]
@@ -111,14 +130,22 @@ jobs:
           pip_lines = [line for line in smoke_run.splitlines() if "pip install" in line]
           assert pip_lines and all("--require-hashes" in line for line in pip_lines)
 
-          fe_cb = yaml.safe_load(pathlib.Path("frontend/cloudbuild.yaml").read_text())
+          fe_cb_raw = pathlib.Path("frontend/cloudbuild.yaml").read_text()
+          assert "node --test" not in fe_cb_raw
+          assert "orderState.test.mjs" not in fe_cb_raw
+          assert "tsc --noEmit" not in fe_cb_raw
+          fe_cb = yaml.safe_load(fe_cb_raw)
           assert fe_cb.get("timeout") == "1200s"
           fe_build_step = next(s for s in fe_cb["steps"] if s["id"] == "build-static-export")
           fe_build_script = fe_build_step["args"][1]
-          assert "npm run lint:css" in fe_build_script
-          assert fe_build_script.index("npm run lint:css") < fe_build_script.index("npm run build")
-          assert fe_build_script.count("npm run typecheck") == 1
-          assert "tsc --noEmit" not in fe_build_script
+          assert fe_build_script.count("npm run check") == 1
+          assert fe_build_script.index("npm run check") < fe_build_script.index("npm run build")
+          fe_pkg = json.loads(pathlib.Path("frontend/package.json").read_text())
+          fe_scripts = fe_pkg.get("scripts", {})
+          fe_check_cmds = [cmd.strip() for cmd in fe_scripts.get("check", "").split("&&")]
+          for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit"):
+              assert f"npm run {req_script}" in fe_check_cmds
+              assert req_script in fe_scripts
           '
 
       - name: Build backend container image
@@ -180,7 +207,7 @@ jobs:
       - name: Upload container checksum manifest artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: backend-container-manifest-${{ github.sha }}
+          name: backend-container-manifest-${{ github.sha }}-${{ github.run_attempt }}
           path: /tmp/backend-container-manifest.sha256
           if-no-files-found: error
 
@@ -206,6 +233,12 @@ jobs:
           CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE || secrets.CLOUD_SQL_INSTANCE }}
           DB_URL_SECRET: ${{ vars.DB_URL_SECRET || secrets.DB_URL_SECRET || 'coffee-db-url' }}
           JWT_SECRET_NAME: ${{ vars.JWT_SECRET_NAME || secrets.JWT_SECRET_NAME || 'coffee-jwt-secret' }}
+          RUN_CONCURRENCY: ${{ vars.RUN_CONCURRENCY || secrets.RUN_CONCURRENCY || '40' }}
+          DB_POOL_SIZE: ${{ vars.DB_POOL_SIZE || secrets.DB_POOL_SIZE || '20' }}
+          DB_MAX_OVERFLOW: ${{ vars.DB_MAX_OVERFLOW || secrets.DB_MAX_OVERFLOW || '20' }}
+          DB_POOL_TIMEOUT: ${{ vars.DB_POOL_TIMEOUT || secrets.DB_POOL_TIMEOUT || '15' }}
+          DB_POOL_RECYCLE: ${{ vars.DB_POOL_RECYCLE || secrets.DB_POOL_RECYCLE || '1800' }}
+          DB_POOL_PRE_PING: ${{ vars.DB_POOL_PRE_PING || secrets.DB_POOL_PRE_PING || 'true' }}
         run: |
           set -euo pipefail
 
@@ -236,6 +269,12 @@ jobs:
           check_val "CLOUD_SQL_INSTANCE" "${CLOUD_SQL_INSTANCE:-}"
           check_val "DB_URL_SECRET" "${DB_URL_SECRET:-}"
           check_val "JWT_SECRET_NAME" "${JWT_SECRET_NAME:-}"
+          check_val "RUN_CONCURRENCY" "${RUN_CONCURRENCY:-}"
+          check_val "DB_POOL_SIZE" "${DB_POOL_SIZE:-}"
+          check_val "DB_MAX_OVERFLOW" "${DB_MAX_OVERFLOW:-}"
+          check_val "DB_POOL_TIMEOUT" "${DB_POOL_TIMEOUT:-}"
+          check_val "DB_POOL_RECYCLE" "${DB_POOL_RECYCLE:-}"
+          check_val "DB_POOL_PRE_PING" "${DB_POOL_PRE_PING:-}"
 
           if [[ ! "$GCP_PROJECT_ID" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
             fail "GCP_PROJECT_ID must be a valid Google Cloud project ID."
@@ -261,6 +300,24 @@ jobs:
           if [[ ! "$JWT_SECRET_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,254}$ ]]; then
             fail "JWT_SECRET_NAME must be a valid Secret Manager secret ID."
           fi
+          if [[ ! "$RUN_CONCURRENCY" =~ ^[1-9][0-9]*$ ]]; then
+            fail "RUN_CONCURRENCY must be a positive integer, got '${RUN_CONCURRENCY}'."
+          fi
+          if [[ ! "$DB_POOL_SIZE" =~ ^[1-9][0-9]*$ ]]; then
+            fail "DB_POOL_SIZE must be a positive integer, got '${DB_POOL_SIZE}'."
+          fi
+          if [[ ! "$DB_MAX_OVERFLOW" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            fail "DB_MAX_OVERFLOW must be a non-negative integer, got '${DB_MAX_OVERFLOW}'."
+          fi
+          if [[ ! "$DB_POOL_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+            fail "DB_POOL_TIMEOUT must be a positive integer, got '${DB_POOL_TIMEOUT}'."
+          fi
+          if [[ ! "$DB_POOL_RECYCLE" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            fail "DB_POOL_RECYCLE must be a non-negative integer, got '${DB_POOL_RECYCLE}'."
+          fi
+          if [[ ! "$DB_POOL_PRE_PING" =~ ^(true|false)$ ]]; then
+            fail "DB_POOL_PRE_PING must be 'true' or 'false', got '${DB_POOL_PRE_PING}'."
+          fi
 
           registry="${GCP_REGION}-docker.pkg.dev"
           image_name="${registry}/${GCP_PROJECT_ID}/coffee-repo/coffee-backend"
@@ -269,6 +326,12 @@ jobs:
             printf 'region=%s\n' "$GCP_REGION"
             printf 'registry=%s\n' "$registry"
             printf 'image_name=%s\n' "$image_name"
+            printf 'run_concurrency=%s\n' "$RUN_CONCURRENCY"
+            printf 'db_pool_size=%s\n' "$DB_POOL_SIZE"
+            printf 'db_max_overflow=%s\n' "$DB_MAX_OVERFLOW"
+            printf 'db_pool_timeout=%s\n' "$DB_POOL_TIMEOUT"
+            printf 'db_pool_recycle=%s\n' "$DB_POOL_RECYCLE"
+            printf 'db_pool_pre_ping=%s\n' "$DB_POOL_PRE_PING"
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout repository
@@ -328,7 +391,7 @@ jobs:
       - name: Upload deployed image digest artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: backend-release-digest-${{ github.sha }}
+          name: backend-release-digest-${{ github.sha }}-${{ github.run_attempt }}
           path: /tmp/backend-image-digest.txt
           if-no-files-found: error
 
@@ -348,6 +411,12 @@ jobs:
           CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE || secrets.CLOUD_SQL_INSTANCE }}
           DB_URL_SECRET: ${{ vars.DB_URL_SECRET || secrets.DB_URL_SECRET || 'coffee-db-url' }}
           JWT_SECRET_NAME: ${{ vars.JWT_SECRET_NAME || secrets.JWT_SECRET_NAME || 'coffee-jwt-secret' }}
+          RUN_CONCURRENCY: ${{ steps.validate.outputs.run_concurrency }}
+          DB_POOL_SIZE: ${{ steps.validate.outputs.db_pool_size }}
+          DB_MAX_OVERFLOW: ${{ steps.validate.outputs.db_max_overflow }}
+          DB_POOL_TIMEOUT: ${{ steps.validate.outputs.db_pool_timeout }}
+          DB_POOL_RECYCLE: ${{ steps.validate.outputs.db_pool_recycle }}
+          DB_POOL_PRE_PING: ${{ steps.validate.outputs.db_pool_pre_ping }}
         run: |
           set -euo pipefail
           if [[ "$IMAGE_REF" != "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/coffee-repo/coffee-backend@sha256:"* ]]; then
@@ -360,7 +429,8 @@ jobs:
             --region="$GCP_REGION" \
             --platform=managed \
             --allow-unauthenticated \
+            --concurrency="$RUN_CONCURRENCY" \
             --service-account="$GCP_RUN_SERVICE_ACCOUNT" \
             --add-cloudsql-instances="$CLOUD_SQL_INSTANCE" \
-            --set-env-vars="^|^INSTANCE_UNIX_SOCKET=${CLOUD_SQL_INSTANCE}|APP_ENV=production" \
+            --set-env-vars="^|^INSTANCE_UNIX_SOCKET=${CLOUD_SQL_INSTANCE}|APP_ENV=production|DB_POOL_SIZE=${DB_POOL_SIZE}|DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}|DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT}|DB_POOL_RECYCLE=${DB_POOL_RECYCLE}|DB_POOL_PRE_PING=${DB_POOL_PRE_PING}" \
             --set-secrets="DATABASE_URL=${DB_URL_SECRET}:latest,JWT_SECRET=${JWT_SECRET_NAME}:latest"

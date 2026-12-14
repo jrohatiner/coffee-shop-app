@@ -15,6 +15,20 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app import auth, database, models, sales_rollups, schemas
 from app.database import get_db
+from app.pagination import (
+    DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
+)
+from app.pagination import (
+    HAS_MORE_HEADER,
+    LegacyPagination,
+    apply_lookahead_page,
+)
+from app.pagination import (
+    MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
+)
+from app.pagination import (
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+)
 from app.websockets import (
     STOCK_ROOMS,
     enqueue_broadcast,
@@ -25,9 +39,6 @@ from app.websockets import sio as sio
 
 router = APIRouter()
 
-DEFAULT_PAGE_SIZE = 20
-MAX_PAGE_SIZE = 100
-MAX_LEGACY_OFFSET = 1000
 WRITE_BATCH_SIZE = 500
 ALLOWED_ORDER_STATUSES = {s.value for s in schemas.OrderStatus}
 ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
@@ -613,26 +624,9 @@ def list_orders(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
+    pagination: LegacyPagination,
     status: str | None = None,
     date_filter: date | None = None,
-    limit: Annotated[
-        int,
-        Query(
-            ge=1,
-            le=MAX_PAGE_SIZE,
-            description=f"Maximum number of orders to return (1..{MAX_PAGE_SIZE})",
-        ),
-    ] = DEFAULT_PAGE_SIZE,
-    offset: Annotated[
-        int,
-        Query(
-            ge=0,
-            le=MAX_LEGACY_OFFSET,
-            description=(
-                f"Legacy offset (0..{MAX_LEGACY_OFFSET}); prefer cursor pagination"
-            ),
-        ),
-    ] = 0,
     cursor: Annotated[
         str | None,
         Query(
@@ -640,7 +634,7 @@ def list_orders(
         ),
     ] = None,
 ) -> Sequence[Row[tuple[int, str, datetime, float]]]:
-    if cursor is not None and offset > 0:
+    if cursor is not None and pagination.offset > 0:
         raise HTTPException(
             status_code=400,
             detail="Cannot combine 'cursor' with non-zero 'offset'",
@@ -687,13 +681,11 @@ def list_orders(
         )
 
     ordered_stmt = stmt.order_by(models.Order.created_at.desc(), models.Order.id.desc())
-    if cursor is None and offset > 0:
-        ordered_stmt = ordered_stmt.offset(offset)
-    rows = db.execute(ordered_stmt.limit(limit + 1)).all()
-    has_more = len(rows) > limit
-    page_rows = rows[:limit]
-    response.headers["X-Has-More"] = "true" if has_more else "false"
-    if has_more and page_rows:
+    if cursor is None and pagination.offset > 0:
+        ordered_stmt = ordered_stmt.offset(pagination.offset)
+    rows = db.execute(ordered_stmt.limit(pagination.fetch_limit)).all()
+    page_rows = apply_lookahead_page(rows, pagination.limit, response)
+    if response.headers.get(HAS_MORE_HEADER) == "true" and page_rows:
         last_row = page_rows[-1]
         response.headers["X-Next-Cursor"] = _encode_order_cursor(
             last_row[2], last_row[0]
