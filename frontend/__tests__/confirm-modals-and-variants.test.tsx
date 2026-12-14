@@ -13,6 +13,10 @@ jest.mock('socket.io-client', () => ({
 }))
 
 import api from '../lib/api'
+import {
+  resetSessionExpiredRedirectState,
+  SESSION_EXPIRED_MESSAGE,
+} from '../lib/authRedirect'
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { AuthProvider, clearAuthToken } from '../hooks/useAuth'
