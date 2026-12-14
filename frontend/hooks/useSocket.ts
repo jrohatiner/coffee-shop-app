@@ -316,6 +316,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     }
 
     let disposed = false
+    let activeInstance: SocketWithManager | null = null
     let cleanupListeners: (() => void) | null = null
 
     setStatus('connecting')
@@ -329,8 +330,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           getSocketOrigin(),
           createSharedSocketOptions(activeToken)
         ) as SocketWithManager
-        setActiveSocket(s)
+        activeInstance = s
         socketRef.current = s
+        setActiveSocket(s)
         setStatus(s.connected ? 'connected' : 'connecting')
 
         const handleConnect = () => {
@@ -421,15 +423,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           detachListener(manager, 'reconnect', handleReconnect)
           detachListener(manager, 'reconnect_error', handleReconnectError)
           detachListener(manager, 'reconnect_failed', handleReconnectError)
-
-          if (typeof s.disconnect === 'function') {
-            s.disconnect()
-          }
-          clearActiveSocket(s)
-          if (socketRef.current === s) {
-            socketRef.current = null
-          }
-          setSocket((prev) => (prev === s ? null : prev))
         }
 
         setSocket(s)
@@ -443,6 +436,17 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     return () => {
       disposed = true
       cleanupListeners?.()
+      const s = activeInstance
+      if (s) {
+        if (typeof s.disconnect === 'function') {
+          s.disconnect()
+        }
+        clearActiveSocket(s)
+        if (socketRef.current === s) {
+          socketRef.current = null
+        }
+        setSocket((prev) => (prev === s ? null : prev))
+      }
     }
   }, [shouldConnect, sessionIdentity, activeToken, reconnectTick])
 
