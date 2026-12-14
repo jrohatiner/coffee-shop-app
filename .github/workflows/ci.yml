@@ -41,6 +41,9 @@ jobs:
             .github/workflows/ci.yml \
             .github/workflows/deploy-frontend.yml \
             .github/workflows/deploy-backend.yml
+          /tmp/schema-venv/bin/check-jsonschema --builtin-schema vendor.cloudbuild \
+            backend/cloudbuild.yaml \
+            frontend/cloudbuild.yaml
           python -m compileall -q backend
 
       - name: Set up Node.js
@@ -90,14 +93,6 @@ jobs:
           cache-dependency-path: |
             backend/requirements.txt
             backend/requirements-dev.txt
-
-      - name: Validate GitHub Actions and Cloud Build workflow schemas
-        run: |
-          set -euo pipefail
-          python3 -m venv /tmp/schema-venv
-          /tmp/schema-venv/bin/pip install --no-cache-dir check-jsonschema
-          /tmp/schema-venv/bin/check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/*.yml
-          /tmp/schema-venv/bin/check-jsonschema --builtin-schema vendor.cloudbuild */cloudbuild.yaml
 
       - name: Install hash-locked backend and dev dependencies
         working-directory: backend
@@ -325,3 +320,40 @@ jobs:
             frontend/playwright-report/
           if-no-files-found: ignore
           retention-days: 7
+
+  ci-gate:
+    name: CI Gate
+    needs:
+      - preflight
+      - backend-static-and-tests
+      - frontend-checks-and-unit-tests
+      - frontend-e2e
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all CI jobs succeeded
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          BACKEND_RESULT: ${{ needs.backend-static-and-tests.result }}
+          FRONTEND_CHECKS_RESULT: ${{ needs.frontend-checks-and-unit-tests.result }}
+          FRONTEND_E2E_RESULT: ${{ needs.frontend-e2e.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "preflight:${PREFLIGHT_RESULT}" \
+            "backend-static-and-tests:${BACKEND_RESULT}" \
+            "frontend-checks-and-unit-tests:${FRONTEND_CHECKS_RESULT}" \
+            "frontend-e2e:${FRONTEND_E2E_RESULT}"; do
+            job="${pair%%:*}"
+            result="${pair#*:}"
+            echo "${job}: ${result}"
+            if [ "${result}" != "success" ]; then
+              echo "::error::Upstream CI job '${job}' did not succeed (result: ${result})" >&2
+              failed=1
+            fi
+          done
+          if [ "${failed}" -ne 0 ]; then
+            exit 1
+          fi

@@ -8,7 +8,7 @@ This file defines repository conventions, deterministic dependency management, p
   - REST routers in `backend/app/main.py`: `/api/auth`, `/api/dashboard`, `/api/orders`, `/api/inventory`, `/api/reports`, `/api/users` (with legacy root prefixes `/auth`, `/dashboard`, `/orders`, `/inventory`, `/reports`, `/users` retained for compatibility).
   - Socket.IO ASGI endpoint in `backend/app/websockets.py`: mounted at `/ws` with `socketio_path='/ws/socket.io'`.
 - `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `.stylelintrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
-- `.github/workflows/ci.yml` — Three unconditional parallel GitHub Actions jobs (`backend-static-and-tests`, `frontend-checks-and-unit-tests`, and `frontend-e2e`) triggered on every push and pull request to `main` (with no `paths:` filters).
+- `.github/workflows/ci.yml` — Four unconditional parallel GitHub Actions jobs (`preflight` / `Preflight Workflow & Compile Checks`, `backend-static-and-tests` / `Backend Static Analysis & Tests`, `frontend-checks-and-unit-tests` / `Frontend Checks & Unit Tests`, and `frontend-e2e` / `Frontend Playwright E2E`) followed by a terminal `ci-gate` (`CI Gate`) aggregator job triggered on every `push`, `pull_request`, and `merge_group` event targeting `main` (with no `paths:` filters).
 - `.github/workflows/deploy-backend.yml` — Backend container hygiene & Cloud Build schema verification (`verify`, read-only on all PRs and `main` backend pushes) and isolated Workload Identity Federation deployment (`deploy`, SLSA v1.0 provenance attestation and Cloud Run rollout by immutable `@sha256:` digest on `main`).
 - `.github/workflows/deploy-frontend.yml` — Frontend static export verification (`verify`, enforcing TypeScript, ESLint, Prettier, unit tests, Firebase config, and static export bundle audit) and Workload Identity Federation deployment with SHA-256 manifest provenance attestation (`deploy`), triggered on `main` pushes and `workflow_dispatch`.
 - `.pre-commit-config.yaml` — Pre-commit hooks enforcing Ruff, Mypy, locked local Prettier (`frontend/` and Markdown), ESLint, TypeScript typecheck, Stylelint (`frontend/**/*.css`), YAML syntax, and whitespace rules.
@@ -141,8 +141,9 @@ Whenever a branch merges `main` (`git merge main`) and resolves any conflict—e
    - `cd frontend && NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build`
    - `cd frontend && npm run test:e2e`
 3. **GitHub Branch Protection & Merge Queue (`main`)**:
-   - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main`.
-   - Repository branch protection on `main` should require all three CI status checks (`Backend Static Analysis & Tests`, `Frontend Checks & Unit Tests`, and `Frontend Playwright E2E`) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
+   - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main` (with no `paths:` filters).
+   - Four parallel CI jobs (`Preflight Workflow & Compile Checks`, `Backend Static Analysis & Tests`, `Frontend Checks & Unit Tests`, and `Frontend Playwright E2E`) feed into the terminal `CI Gate` (`ci-gate`) aggregator job, which runs with `if: always()` and passes only when all four upstream jobs succeed.
+   - Repository branch protection on `main` should require the `CI Gate` status check (covering all four parallel CI jobs without check-name drift) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
 
 ### 1. Backend Setup, Static Analysis & `.gitignore` Verification
 
