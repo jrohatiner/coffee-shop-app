@@ -36,13 +36,11 @@ steps:
       - '${_ARTIFACT_BUCKET}'
       - '${_NEXT_PUBLIC_API_URL}'
       - '${_NEXT_PUBLIC_SOCKET_URL}'
-  - id: 'build-static-export'
+  - id: 'install-frontend-deps'
     name: 'node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb'
     dir: 'frontend'
+    waitFor: ['validate-substitutions']
     entrypoint: 'bash'
-    env:
-      - 'NEXT_PUBLIC_API_URL=${_NEXT_PUBLIC_API_URL}'
-      - 'NEXT_PUBLIC_SOCKET_URL=${_NEXT_PUBLIC_SOCKET_URL}'
     args:
       - '-c'
       - |
@@ -85,6 +83,7 @@ steps:
   - id: 'deploy-firebase-hosting'
     name: 'node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb'
     dir: 'frontend'
+    waitFor: ['build-static-export']
     entrypoint: 'bash'
     args:
       - '-c'

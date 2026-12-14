@@ -419,7 +419,14 @@ assert cb["options"]["requestedVerifyOption"] == "VERIFIED"
 assert cb["artifacts"]["objects"]["location"] == "gs://${_ARTIFACT_BUCKET}/frontend/$BUILD_ID/"
 assert "frontend/out/manifest.sha256" in cb["artifacts"]["objects"]["paths"]
 assert "availableSecrets" not in cb
-assert [s["id"] for s in cb["steps"]] == ["validate-substitutions", "build-static-export", "deploy-firebase-hosting"]
+assert [s["id"] for s in cb["steps"]] == [
+    "validate-substitutions",
+    "install-frontend-deps",
+    "lint-css",
+    "typecheck-and-lint",
+    "build-static-export",
+    "deploy-firebase-hosting",
+]
 for step in cb["steps"]:
     assert step["name"] == "node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb"
     assert "secretEnv" not in step

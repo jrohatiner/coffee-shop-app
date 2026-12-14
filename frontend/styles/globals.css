@@ -148,7 +148,7 @@ body {
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.025em;
-      color: #4b5563;
+      color: var(--color-ink-muted);
 
       @container table-reflow (width >= 40rem) {
         content: none;
