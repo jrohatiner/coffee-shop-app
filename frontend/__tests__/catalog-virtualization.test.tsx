@@ -161,14 +161,20 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
     const catalog = makeCatalog(500)
     api.get = (async (
       url: string,
-      config?: { params?: { limit?: number; offset?: number } }
+      config?: { params?: { limit?: number; offset?: number; cursor?: string } }
     ) => {
       assert.ok(url === '/inventory' || url === '/inventory/')
       const limit = config?.params?.limit ?? 20
-      const offset = config?.params?.offset ?? 0
+      const offset = config?.params?.cursor
+        ? Number(config.params.cursor)
+        : (config?.params?.offset ?? 0)
+      const hasMore = offset + limit < catalog.length
       return {
         data: catalog.slice(offset, offset + limit),
-        headers: { 'x-has-more': String(offset + limit < catalog.length) },
+        headers: {
+          'x-has-more': String(hasMore),
+          ...(hasMore ? { 'x-next-cursor': String(offset + limit) } : {}),
+        },
       }
     }) as typeof api.get
 
@@ -269,14 +275,18 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
     let twentyOneProducts = makeCatalog(21)
     api.get = (async (
       _url: string,
-      config?: { params?: { limit?: number; offset?: number } }
+      config?: { params?: { limit?: number; offset?: number; cursor?: string } }
     ) => {
       const limit = config?.params?.limit ?? 20
-      const offset = config?.params?.offset ?? 0
+      const offset = config?.params?.cursor
+        ? Number(config.params.cursor)
+        : (config?.params?.offset ?? 0)
+      const hasMore = offset + limit < twentyOneProducts.length
       return {
         data: twentyOneProducts.slice(offset, offset + limit),
         headers: {
-          'x-has-more': String(offset + limit < twentyOneProducts.length),
+          'x-has-more': String(hasMore),
+          ...(hasMore ? { 'x-next-cursor': String(offset + limit) } : {}),
         },
       }
     }) as typeof api.get
@@ -347,14 +357,18 @@ describe('Catalog virtualization, pagination, and state isolation at 500 product
     const fiveHundredProducts = makeCatalog(500)
     api.get = (async (
       _url: string,
-      config?: { params?: { limit?: number; offset?: number } }
+      config?: { params?: { limit?: number; offset?: number; cursor?: string } }
     ) => {
       const limit = config?.params?.limit ?? 20
-      const offset = config?.params?.offset ?? 0
+      const offset = config?.params?.cursor
+        ? Number(config.params.cursor)
+        : (config?.params?.offset ?? 0)
+      const hasMore = offset + limit < fiveHundredProducts.length
       return {
         data: fiveHundredProducts.slice(offset, offset + limit),
         headers: {
-          'x-has-more': String(offset + limit < fiveHundredProducts.length),
+          'x-has-more': String(hasMore),
+          ...(hasMore ? { 'x-next-cursor': String(offset + limit) } : {}),
         },
       }
     }) as typeof api.get
