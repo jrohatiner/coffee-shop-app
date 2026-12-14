@@ -18,7 +18,7 @@ import pytest  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import TypeAdapter  # noqa: E402
-from sqlalchemy import event  # noqa: E402
+from sqlalchemy import event, literal  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import auth, models, schemas  # noqa: E402
@@ -333,7 +333,10 @@ def test_thousand_orders_payload_size_and_serialization_speed(test_context):
         db.commit()
 
         rows = db.query(
-            models.Order.id, models.Order.status, models.Order.created_at
+            models.Order.id,
+            models.Order.status,
+            models.Order.created_at,
+            literal(0.0).label("total_price"),
         ).all()
         adapter = TypeAdapter(list[schemas.OrderSummaryOut])
         durations_ms = []
