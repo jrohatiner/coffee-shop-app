@@ -18,6 +18,9 @@ CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DEPLOY_BACKEND_WORKFLOW_PATH = (
     REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml"
 )
+DEPLOY_FRONTEND_WORKFLOW_PATH = (
+    REPO_ROOT / ".github" / "workflows" / "deploy-frontend.yml"
+)
 FRONTEND_CLOUDBUILD_PATH = REPO_ROOT / "frontend" / "cloudbuild.yaml"
 FRONTEND_PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
@@ -627,6 +630,7 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
             if uses_val.startswith("actions/upload-artifact@"):
                 name = step.get("with", {}).get("name", "")
                 assert "${{ github.sha }}" in name
+                assert "${{ github.run_attempt }}" in name
                 artifact_names.append(name)
 
     assert len(uses_steps) > 0
@@ -803,6 +807,49 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert schema_idx > install_idx
     schema_run = str(backend_steps[schema_idx].get("run", ""))
     assert "python -m compileall -q backend" in schema_run
+
+
+def test_deploy_frontend_workflow_retry_safe_artifact_promotion():
+    if not DEPLOY_FRONTEND_WORKFLOW_PATH.exists():
+        pytest.skip("deploy-frontend.yml excluded from standalone container context")
+    cfg = yaml.safe_load(DEPLOY_FRONTEND_WORKFLOW_PATH.read_text())
+    assert isinstance(cfg, dict)
+
+    jobs = cfg.get("jobs", {})
+    assert "verify" in jobs and "deploy" in jobs
+    verify_job = jobs["verify"]
+    deploy_job = jobs["deploy"]
+    deploy_needs = deploy_job.get("needs")
+    if isinstance(deploy_needs, str):
+        assert deploy_needs == "verify"
+    else:
+        assert isinstance(deploy_needs, list) and "verify" in deploy_needs
+
+    verify_outputs = verify_job.get("outputs", {})
+    exported_artifact_name = verify_outputs.get("artifact_name", "")
+    assert "${{ github.sha }}" in exported_artifact_name
+    assert "${{ github.run_attempt }}" in exported_artifact_name
+
+    upload_names = [
+        step.get("with", {}).get("name", "")
+        for step in verify_job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert len(upload_names) >= 1
+    for name in upload_names:
+        assert "${{ github.sha }}" in name
+        assert "${{ github.run_attempt }}" in name
+    assert exported_artifact_name in upload_names
+
+    download_names = [
+        step.get("with", {}).get("name", "")
+        for step in deploy_job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    assert len(download_names) >= 1
+    for name in download_names:
+        assert "needs.verify.outputs." in name
+        assert name == "${{ needs.verify.outputs.artifact_name }}"
 
 
 @pytest.mark.parametrize(
