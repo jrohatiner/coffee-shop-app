@@ -717,4 +717,120 @@ describe('Authenticated SocketProvider, useSocketStatus, and LiveSyncBanner', ()
       renderer.unmount()
     })
   })
+
+  it('detaches socket and manager listeners on unmount and falls back to disconnected on dynamic socket initialization failure', async () => {
+    const token = makeJwt('barista@coffee.test', 3600, true, 7)
+    storage.setItem('token', token)
+
+    let latestStatus: SocketConnectionStatus = 'disconnected'
+    let triggerReconnect: () => void = () => {}
+    function StatusProbe() {
+      const { status, reconnectNow } = useSocketStatus()
+      latestStatus = status
+      triggerReconnect = reconnectNow
+      return null
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <AuthProvider>
+          <SocketProvider>
+            <StatusProbe />
+          </SocketProvider>
+        </AuthProvider>
+      )
+      await flushPromises()
+    })
+
+    const sock = createdSockets[0]
+    await act(async () => {
+      sock.io.emitManagerEvent('reconnect_attempt', 1)
+    })
+    assert.equal(latestStatus, 'reconnecting')
+
+    await act(async () => {
+      sock.io.emitManagerEvent('reconnect_error', new Error('network error'))
+    })
+    assert.equal(latestStatus, 'disconnected')
+
+    await act(async () => {
+      sock.io.emitManagerEvent('reconnect_attempt', 2)
+    })
+    assert.equal(latestStatus, 'reconnecting')
+
+    await act(async () => {
+      sock.io.emitManagerEvent('reconnect_failed')
+    })
+    assert.equal(latestStatus, 'disconnected')
+
+    await act(async () => {
+      sock.connected = true
+      sock.id = 'sid-reconnected'
+      sock.io.emitManagerEvent('reconnect', 2)
+    })
+    assert.equal(latestStatus, 'connected')
+    assert.equal(getActiveSocketId(), 'sid-reconnected')
+
+    await act(async () => {
+      triggerReconnect()
+    })
+    assert.deepEqual(sock.auth, { token })
+    assert.equal(sock.connectCount, 1)
+
+    await act(async () => {
+      renderer.unmount()
+    })
+
+    for (const event of [
+      'connect',
+      'disconnect',
+      'connect_error',
+      'reconnect_attempt',
+      'reconnect',
+      'reconnect_error',
+      'reconnect_failed',
+    ]) {
+      assert.equal(
+        (sock.listeners[event] || []).length,
+        0,
+        `Expected 0 remaining socket listeners for ${event}`
+      )
+    }
+    for (const event of [
+      'reconnect_attempt',
+      'reconnect',
+      'reconnect_error',
+      'reconnect_failed',
+    ]) {
+      assert.equal(
+        (sock.io.listeners[event] || []).length,
+        0,
+        `Expected 0 remaining manager listeners for ${event}`
+      )
+    }
+
+    // Dynamic import / initialization rejection sets status to disconnected when mounted
+    mockIo.mockImplementationOnce(() => {
+      throw new Error('ChunkLoadError')
+    })
+
+    let failingRenderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      failingRenderer = TestRenderer.create(
+        <AuthProvider>
+          <SocketProvider>
+            <StatusProbe />
+          </SocketProvider>
+        </AuthProvider>
+      )
+      await flushPromises()
+    })
+
+    assert.equal(latestStatus, 'disconnected')
+
+    await act(async () => {
+      failingRenderer.unmount()
+    })
+  })
 })
