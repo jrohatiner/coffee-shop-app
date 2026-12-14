@@ -105,7 +105,6 @@ options:
   logging: CLOUD_LOGGING_ONLY
   requestedVerifyOption: VERIFIED
 substitutions:
-  _REGION: 'us-central1'
   _BUILD_SERVICE_ACCOUNT: 'coffee-build@YOUR_PROJECT_ID.iam.gserviceaccount.com'
   _ARTIFACT_BUCKET: 'YOUR_PROJECT_ID-frontend-artifacts'
   _NEXT_PUBLIC_API_URL: ''

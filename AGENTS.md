@@ -442,6 +442,35 @@ for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit")
     assert f"npm run {req_script}" in fe_check_cmds
     assert req_script in fe_scripts
 
+def extract_user_substitutions(node):
+    refs = set()
+    if isinstance(node, str):
+        unescaped = re.sub(r"\$\$", "", node)
+        for braced, bare in re.findall(r"\$(?:\{(_[A-Z0-9_]+)\}|(_[A-Z0-9_]+))", unescaped):
+            refs.add(braced or bare)
+    elif isinstance(node, dict):
+        for value in node.values():
+            refs.update(extract_user_substitutions(value))
+    elif isinstance(node, list):
+        for item in node:
+            refs.update(extract_user_substitutions(item))
+    return refs
+
+be_cb = yaml.safe_load(Path("backend/cloudbuild.yaml").read_text())
+for cb_path, cb_cfg in (
+    ("backend/cloudbuild.yaml", be_cb),
+    ("frontend/cloudbuild.yaml", cb),
+):
+    sub_opt = (cb_cfg.get("options") or {}).get("substitutionOption")
+    assert sub_opt in (None, "MUST_MATCH"), f"{cb_path}: unexpected substitutionOption={sub_opt!r}"
+    declared = set((cb_cfg.get("substitutions") or {}).keys())
+    body_without_subs = {k: v for k, v in cb_cfg.items() if k != "substitutions"}
+    referenced = extract_user_substitutions(body_without_subs)
+    unused = declared - referenced
+    undeclared = referenced - declared
+    assert not unused, f"{cb_path}: unused substitutions: {sorted(unused)}"
+    assert not undeclared, f"{cb_path}: undeclared substitutions: {sorted(undeclared)}"
+
 workflow_paths = [
     ".github/workflows/ci.yml",
     ".github/workflows/deploy-backend.yml",
