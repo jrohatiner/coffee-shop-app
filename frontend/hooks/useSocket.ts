@@ -319,8 +319,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     let activeInstance: SocketWithManager | null = null
     let cleanupListeners: (() => void) | null = null
 
-    setStatus('connecting')
-
     void import('socket.io-client')
       .then(({ io }) => {
         if (disposed) {
@@ -433,9 +431,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
 
     return () => {
       disposed = true
-      if (cleanupListeners) {
-        cleanupListeners()
-      }
+      cleanupListeners?.()
       const s = activeInstance
       if (s) {
         if (typeof s.disconnect === 'function') {
