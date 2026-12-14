@@ -56,7 +56,7 @@ jobs:
             frontend/cloudbuild.yaml
 
           python -c '
-          import pathlib, re, yaml
+          import json, pathlib, re, yaml
 
           raw = pathlib.Path("backend/cloudbuild.yaml").read_text()
           assert "replace-me" not in raw

@@ -630,8 +630,6 @@ export const OrderCreator = memo(function OrderCreator({
             <Button
               variant="primary"
               className="self-start"
-              isLoading={isSubmitting}
-              loadingText="Creating Order..."
               onClick={createOrder}
               isLoading={isSubmitting}
               loadingText="Creating Order..."
