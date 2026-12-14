@@ -76,11 +76,18 @@ export const CreateUserForm = memo(function CreateUserForm({
   const create = () => {
     return run(async () => {
       setCreateError(null)
-      toast({ title: 'User created', description: form.username })
-      setForm({ username: '', password: '', is_manager: false })
-      onCreated(res?.data)
-    } catch (e: unknown) {
-      if (getApiErrorStatus(e) === 401) {
+      const missingUsername = !form.username.trim()
+      const missingPassword = !form.password.trim()
+      if (missingUsername || missingPassword) {
+        setErrors({
+          username: missingUsername ? 'Username is required.' : undefined,
+          password: missingPassword ? 'Password is required.' : undefined,
+        })
+        toast({
+          title: 'Error',
+          description: 'Username and password are required',
+          variant: 'destructive',
+        })
         return
       }
 
@@ -92,8 +99,7 @@ export const CreateUserForm = memo(function CreateUserForm({
         setForm({ username: '', password: '', is_manager: false })
         onCreated(res?.data)
       } catch (e: unknown) {
-        if (getApiErrorStatus(e) === 401 && onUnauthorized) {
-          onUnauthorized(e)
+        if (getApiErrorStatus(e) === 401) {
           return
         }
         const detail = getApiErrorDetail(e, '')
