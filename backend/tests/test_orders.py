@@ -65,8 +65,6 @@ def test_context(monkeypatch):
             db.refresh(espresso)
             db.refresh(latte)
 
-            from app import websockets as websockets_module
-
             prev_fastapi_app = websockets_module._fastapi_app
             local_app = FastAPI()
             local_app.include_router(orders_router.router, prefix="/orders")

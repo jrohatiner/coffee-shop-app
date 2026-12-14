@@ -13,9 +13,13 @@ jest.mock('socket.io-client', () => ({
 }))
 
 import api from '../lib/api'
+import {
+  resetSessionExpiredRedirectState,
+  SESSION_EXPIRED_MESSAGE,
+} from '../lib/authRedirect'
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
-import { clearAuthToken } from '../hooks/useAuth'
+import { AuthProvider, clearAuthToken } from '../hooks/useAuth'
 import { fireClick, render, TestElement, TestEvent } from './test-dom'
 import {
   createDeferred,
@@ -35,11 +39,6 @@ if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'options')) {
     configurable: true,
   })
 }
-
-const requireModule = createRequire(__filename)
-const { act } = requireModule('react-dom/test-utils')
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
 
 describe('Button visual variants', () => {
   it('defaults to secondary and applies distinct primary and WCAG-compliant destructive classes', () => {
