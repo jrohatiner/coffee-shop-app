@@ -30,6 +30,7 @@ import {
   reconcileProductsDelta,
   toProductItem,
 } from '../lib/orderState'
+import { validatePrice, validateStock } from '../lib/validation'
 import { getApiErrorDetail, getApiErrorStatus, unrefTimer } from '../types/api'
 import { validatePrice, validateStock } from '../lib/validation'
 
@@ -452,7 +453,7 @@ export const ReadOnlyProductRow = memo(function ReadOnlyProductRow({
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 border rounded p-3 sm:p-4 max-w-lg">
       <span className="font-medium min-w-0 break-words">{productLabel}</span>
-      <span className="text-sm text-gray-700 break-words">
+      <span className="text-sm text-ink-muted break-words">
         ${product.price.toFixed(2)} · Stock: {product.stock}
       </span>
     </li>
@@ -468,8 +469,14 @@ export default function Inventory() {
   const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [page, setPage] = useState<number>(1)
+  const [pagination, setPagination] = useState<{
+    page: number
+    cursorStack: (string | null)[]
+  }>({ page: 1, cursorStack: [null] })
+  const page = pagination.page
+  const currentCursor = pagination.cursorStack[page - 1] ?? null
   const [hasMore, setHasMore] = useState<boolean>(false)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [searchInput, setSearchInput] = useState<string>('')
   const [searchQuery, setSearchQuery] = useState<string>('')
   const pageSize = DEFAULT_INVENTORY_PAGE_SIZE
@@ -477,8 +484,8 @@ export default function Inventory() {
   const socketInstanceRef = useRef<Socket | null>(null)
   const productsRef = useRef<Product[]>(products)
   productsRef.current = products
-  const viewStateRef = useRef({ page, hasMore })
-  viewStateRef.current = { page, hasMore }
+  const viewStateRef = useRef({ page, hasMore, nextCursor })
+  viewStateRef.current = { page, hasMore, nextCursor }
   const draftsRef = useRef<Map<number, Partial<ProductDraft>>>(new Map())
   const productsHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const prevPageButtonRef = useRef<HTMLButtonElement>(null)
@@ -561,7 +568,9 @@ export default function Inventory() {
       }
       const params: Record<string, string | number> = {
         limit: pageSize,
-        offset: (page - 1) * pageSize,
+      }
+      if (currentCursor) {
+        params.cursor = currentCursor
       }
       if (searchQuery) {
         params.q = searchQuery
@@ -575,6 +584,7 @@ export default function Inventory() {
             productsRef.current = []
             setProducts([])
             setHasMore(false)
+            setNextCursor(null)
             setLoadError('Invalid inventory response from server')
             setIsLoading(false)
             if (paginationHandoffRef.current) {
@@ -584,7 +594,10 @@ export default function Inventory() {
             return
           }
           const loadedProducts: Product[] = r.data
-          const headerHasMore = r.headers?.['x-has-more']
+          const headerHasMore =
+            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
+          const headerNextCursor =
+            r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
           const more =
             headerHasMore !== undefined
               ? String(headerHasMore).toLowerCase() === 'true'
@@ -592,6 +605,13 @@ export default function Inventory() {
           productsRef.current = loadedProducts
           setProducts(loadedProducts)
           setHasMore(more)
+          setNextCursor(
+            more &&
+              typeof headerNextCursor === 'string' &&
+              headerNextCursor.length > 0
+              ? headerNextCursor
+              : null
+          )
           setLoadError(null)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
@@ -611,6 +631,7 @@ export default function Inventory() {
           productsRef.current = []
           setProducts([])
           setHasMore(false)
+          setNextCursor(null)
           setLoadError(detail.trim() || fallback)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
@@ -619,7 +640,7 @@ export default function Inventory() {
           }
         })
     },
-    [inventoryRequest, page, pageSize, searchQuery]
+    [currentCursor, pageSize, searchQuery]
   )
 
   useEffect(() => {
@@ -629,7 +650,8 @@ export default function Inventory() {
       paginationHandoffRef.current?.cancel()
       paginationHandoffRef.current = null
       setSearchQuery(trimmed)
-      setPage(1)
+      setNextCursor(null)
+      setPagination({ page: 1, cursorStack: [null] })
     }, SEARCH_DEBOUNCE_MS)
     unrefTimer(timer)
     return () => clearTimeout(timer)
@@ -678,7 +700,13 @@ export default function Inventory() {
       productsRef.current = next
       setProducts(next)
       if (next.length === 0 && viewStateRef.current.page > 1) {
-        setPage((p) => Math.max(1, p - 1))
+        setPagination((prev) => {
+          const nextPage = Math.max(1, prev.page - 1)
+          return {
+            page: nextPage,
+            cursorStack: prev.cursorStack.slice(0, nextPage),
+          }
+        })
       }
       remoteHandoff?.commit()
     },
@@ -864,7 +892,13 @@ export default function Inventory() {
           activeDeleteHandoffIdsRef.current.delete(id)
           setPendingDeleteProduct(null)
           if (next.length === 0 && viewStateRef.current.page > 1) {
-            setPage((p) => Math.max(1, p - 1))
+            setPagination((prev) => {
+              const nextPage = Math.max(1, prev.page - 1)
+              return {
+                page: nextPage,
+                cursorStack: prev.cursorStack.slice(0, nextPage),
+              }
+            })
           }
           handoff.commit()
           toast({ title: 'Product deleted' })
@@ -908,7 +942,8 @@ export default function Inventory() {
     handoffFocus(clearSearchButtonRef, '#inventory-search')
     setSearchInput('')
     setSearchQuery('')
-    setPage(1)
+    setNextCursor(null)
+    setPagination({ page: 1, cursorStack: [null] })
   }, [handoffFocus])
 
   const handlePrevPage = useCallback(() => {
@@ -918,17 +953,27 @@ export default function Inventory() {
       prevPageButtonRef,
       () => [nextPageButtonRef, productsHeadingRef, '#products-heading']
     )
-    setPage((prev) => Math.max(1, prev - 1))
+    setPagination((prev) => {
+      const nextPage = Math.max(1, prev.page - 1)
+      return {
+        page: nextPage,
+        cursorStack: prev.cursorStack.slice(0, nextPage),
+      }
+    })
   }, [prepareFocusHandoff])
 
   const handleNextPage = useCallback(() => {
-    if (!viewStateRef.current.hasMore) return
+    const cursorToUse = viewStateRef.current.nextCursor
+    if (!viewStateRef.current.hasMore || !cursorToUse) return
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = prepareFocusHandoff(
       nextPageButtonRef,
       () => [prevPageButtonRef, productsHeadingRef, '#products-heading']
     )
-    setPage((prev) => prev + 1)
+    setPagination((prev) => ({
+      page: prev.page + 1,
+      cursorStack: [...prev.cursorStack.slice(0, prev.page), cursorToUse],
+    }))
   }, [prepareFocusHandoff])
 
   if (!user) return null
@@ -986,7 +1031,7 @@ export default function Inventory() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading inventory...
           </div>
@@ -1002,7 +1047,7 @@ export default function Inventory() {
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             {searchQuery
               ? 'No products match your search.'

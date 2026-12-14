@@ -251,14 +251,14 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
             for stmt in backfill_statements
             if stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
         ]
-        assert len(created_ddl) == 15
+        assert len(created_ddl) == 16
 
         backfill_checkouts.clear()
         backfill_statements.clear()
 
         ensure_indexes(bind_engine=legacy_engine)
         assert len(backfill_checkouts) == 1
-        assert len(backfill_statements) == 23
+        assert len(backfill_statements) == 24
         assert not any(
             stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             for stmt in backfill_statements
@@ -309,10 +309,10 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
     def _record_statement(_conn, _cursor, statement, _params, _context, _executemany):
         statements.append(statement)
 
-    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 23 queries
+    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 24 queries
     ensure_indexes(bind_engine=warm_engine)
     assert len(checkouts) == 1
-    assert len(statements) == 23
+    assert len(statements) == 24
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
@@ -323,7 +323,7 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ensure_indexes(bind_engine=conn)
 
     assert len(checkouts) == 1
-    assert len(statements) == 28
+    assert len(statements) == 29
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
     warm_engine.dispose()

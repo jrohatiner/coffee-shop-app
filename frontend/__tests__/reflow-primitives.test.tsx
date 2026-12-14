@@ -9,7 +9,9 @@ import {
   TableRowHeader,
   TableCell,
 } from '../components/ui/Table'
-import PaginationControls from '../components/ui/PaginationControls'
+import PaginationControls, {
+  PaginationControls as NamedPaginationControls,
+} from '../components/ui/PaginationControls'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/Tabs'
 import { ToasterView } from '../components/ui/toaster'
 import { render, fireClick } from './test-dom'
@@ -239,6 +241,14 @@ describe('Reflow UI primitives', () => {
     fireClick(buttons[1])
     assert.equal(prevCalls, 1)
     assert.equal(nextCalls, 1)
+  })
+
+  it('PaginationControls is wrapped in React.memo and preserves named and default exports', () => {
+    assert.equal(NamedPaginationControls, PaginationControls)
+    assert.equal(
+      (PaginationControls as unknown as { $$typeof?: symbol }).$$typeof,
+      Symbol.for('react.memo')
+    )
   })
 
   it('TabsList includes flex-wrap and ToasterView clamps horizontal bounds with inset-x-4', () => {
