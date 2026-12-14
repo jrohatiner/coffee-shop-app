@@ -46,6 +46,7 @@ export default function Login() {
       ? SESSION_EXPIRED_MESSAGE
       : null
   )
+  const { isSubmitting, run } = useSubmitGuard()
 
   useEffect(() => {
     resetSessionExpiredRedirectState()
