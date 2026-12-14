@@ -56,8 +56,9 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         aria-invalid={resolvedAriaInvalid}
         aria-describedby={describedBy}
         className={twMerge(
-          'border border-control rounded px-3 py-2 w-full max-w-full min-w-0 bg-surface-card text-ink-primary placeholder:text-gray-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600',
-          hasError && 'border-red-700 focus-visible:outline-red-700',
+          'border border-control rounded px-3 py-2 w-full max-w-full min-w-0 bg-surface-card text-ink-primary placeholder:text-ink-subtle focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+          hasError &&
+            'border-danger-border focus-visible:outline-danger-border',
           className
         )}
         {...props}
@@ -96,7 +97,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         {helperText && (
           <p
             id={helperId}
-            className={twMerge('text-sm text-gray-600', hideLabel && 'mt-1')}
+            className={twMerge('text-sm text-ink-subtle', hideLabel && 'mt-1')}
           >
             {helperText}
           </p>
@@ -105,7 +106,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           <p
             id={resolvedErrorId}
             className={twMerge(
-              'flex items-start gap-1.5 text-sm font-medium text-red-800',
+              'flex items-start gap-1.5 text-sm font-medium text-danger-ink-strong',
               hideLabel && 'mt-1'
             )}
           >
@@ -113,7 +114,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
               aria-hidden="true"
               viewBox="0 0 20 20"
               fill="currentColor"
-              className="mt-0.5 h-4 w-4 shrink-0 text-red-800"
+              className="mt-0.5 h-4 w-4 shrink-0 text-danger-ink-strong"
             >
               <path
                 fillRule="evenodd"
