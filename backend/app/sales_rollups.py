@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from threading import Lock
 from typing import Any
+from weakref import WeakSet
 
-from sqlalchemy import bindparam, delete, func, inspect, select, text
+from sqlalchemy import bindparam, delete, event, func, inspect, select, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.elements import ColumnElement, TextClause
 
 from app import models, schemas
 
@@ -19,6 +21,7 @@ ROLLUP_TYPE_RANK: dict[str, int] = {
     LIFETIME_REPORT_TYPE: 3,
 }
 LIFETIME_BUCKET_START = datetime(1970, 1, 1, tzinfo=UTC)
+ROLLUP_UPSERT_BATCH_SIZE = 200
 
 _POSTGRES_TRUNC_UNIT: dict[str, str] = {
     "daily": "day",
@@ -26,25 +29,120 @@ _POSTGRES_TRUNC_UNIT: dict[str, str] = {
     "monthly": "month",
 }
 
-_UPSERT_ROLLUP_SQL = text(
-    """
-    INSERT INTO sales_reports (
-        report_type, created_at, total_sales, active_order_count
+_INITIALIZED_ENGINES_LOCK = Lock()
+_INITIALIZED_ENGINES: WeakSet[Engine] = WeakSet()
+
+
+def _resolve_engine(bind: Engine | Connection) -> Engine:
+    return bind.engine if isinstance(bind, Connection) else bind
+
+
+def is_sales_rollups_initialized(
+    bind_or_session: Session | Engine | Connection,
+) -> bool:
+    bind = (
+        bind_or_session.get_bind()
+        if isinstance(bind_or_session, Session)
+        else bind_or_session
     )
-    VALUES (:report_type, :created_at, :initial_sales, :initial_count)
-    ON CONFLICT (report_type, created_at) DO UPDATE SET
-        total_sales = CASE
-            WHEN sales_reports.active_order_count + :count_delta > 0
-            THEN sales_reports.total_sales + :sales_delta
-            ELSE 0.0
-        END,
-        active_order_count = CASE
-            WHEN sales_reports.active_order_count + :count_delta > 0
-            THEN sales_reports.active_order_count + :count_delta
-            ELSE 0
-        END
-    """
-).bindparams(bindparam("created_at", type_=models._UTCDateTime()))
+    target_engine = _resolve_engine(bind)
+    with _INITIALIZED_ENGINES_LOCK:
+        return target_engine in _INITIALIZED_ENGINES
+
+
+def mark_sales_rollups_initialized(bind: Engine | Connection) -> None:
+    target_engine = _resolve_engine(bind)
+    with _INITIALIZED_ENGINES_LOCK:
+        _INITIALIZED_ENGINES.add(target_engine)
+
+
+def reset_sales_rollups_initialized(bind: Engine | Connection | None = None) -> None:
+    with _INITIALIZED_ENGINES_LOCK:
+        if bind is None:
+            _INITIALIZED_ENGINES.clear()
+        else:
+            _INITIALIZED_ENGINES.discard(_resolve_engine(bind))
+
+
+@event.listens_for(models.SalesReport.__table__, "after_drop")
+def _on_sales_reports_table_dropped(
+    _target: Any, connection: Connection, **_kw: Any
+) -> None:
+    reset_sales_rollups_initialized(connection)
+
+
+def _build_uniform_batch_upsert_sql(row_count: int) -> TextClause:
+    if row_count <= 0:
+        raise ValueError("row_count must be positive")
+    values_sql = ",\n        ".join(
+        f"(:report_type_{idx}, :created_at_{idx}, :initial_sales, :initial_count)"
+        for idx in range(row_count)
+    )
+    stmt = text(
+        f"""
+        INSERT INTO sales_reports (
+            report_type, created_at, total_sales, active_order_count
+        )
+        VALUES
+            {values_sql}
+        ON CONFLICT (report_type, created_at) DO UPDATE SET
+            total_sales = CASE
+                WHEN sales_reports.active_order_count + :count_delta > 0
+                THEN sales_reports.total_sales + :sales_delta
+                ELSE 0.0
+            END,
+            active_order_count = CASE
+                WHEN sales_reports.active_order_count + :count_delta > 0
+                THEN sales_reports.active_order_count + :count_delta
+                ELSE 0
+            END
+        """
+    )
+    return stmt.bindparams(
+        *(
+            bindparam(f"created_at_{idx}", type_=models._UTCDateTime())
+            for idx in range(row_count)
+        )
+    )
+
+
+def _build_per_row_batch_upsert_sql(row_count: int) -> TextClause:
+    if row_count <= 0:
+        raise ValueError("row_count must be positive")
+    values_sql = ",\n        ".join(
+        f"(:report_type_{idx}, :created_at_{idx}, :sales_delta_{idx}, "
+        f":count_delta_{idx})"
+        for idx in range(row_count)
+    )
+    stmt = text(
+        f"""
+        INSERT INTO sales_reports (
+            report_type, created_at, total_sales, active_order_count
+        )
+        VALUES
+            {values_sql}
+        ON CONFLICT (report_type, created_at) DO UPDATE SET
+            total_sales = CASE
+                WHEN sales_reports.active_order_count + excluded.active_order_count > 0
+                THEN sales_reports.total_sales + excluded.total_sales
+                ELSE 0.0
+            END,
+            active_order_count = CASE
+                WHEN sales_reports.active_order_count + excluded.active_order_count > 0
+                THEN sales_reports.active_order_count + excluded.active_order_count
+                ELSE 0
+            END
+        """
+    )
+    return stmt.bindparams(
+        *(
+            bindparam(f"created_at_{idx}", type_=models._UTCDateTime())
+            for idx in range(row_count)
+        )
+    )
+
+
+_BATCH_UPSERT_ROLLUP_SQL = _build_uniform_batch_upsert_sql(4)
 
 
 def bucket_expression(dialect_name: str, report_type: str) -> ColumnElement[Any]:
@@ -119,7 +217,7 @@ def has_active_orders(db: Session, *, exclude_order_id: int | None = None) -> bo
     return db.scalar(stmt) is not None
 
 
-def _upsert_rollup_bucket(
+def _upsert_rollup_bucket_orm(
     db: Session,
     report_type: str,
     bucket_start: datetime,
@@ -131,21 +229,6 @@ def _upsert_rollup_bucket(
 
     initial_count = max(0, order_count_delta)
     initial_sales = float(sales_delta) if initial_count > 0 else 0.0
-
-    dialect_name = db.get_bind().dialect.name
-    if dialect_name in ("sqlite", "postgresql"):
-        db.execute(
-            _UPSERT_ROLLUP_SQL,
-            {
-                "report_type": report_type,
-                "created_at": bucket_start,
-                "initial_sales": initial_sales,
-                "initial_count": initial_count,
-                "sales_delta": float(sales_delta),
-                "count_delta": int(order_count_delta),
-            },
-        )
-        return
 
     existing = db.scalars(
         select(models.SalesReport)
@@ -183,8 +266,31 @@ def apply_order_sales_delta(
     """Atomically apply a sales and order-count delta in deterministic lock order."""
     if sales_delta == 0.0 and order_count_delta == 0:
         return
-    for report_type, bucket_start in compute_bucket_starts(created_at):
-        _upsert_rollup_bucket(
+
+    buckets = compute_bucket_starts(created_at)
+    dialect_name = db.get_bind().dialect.name
+    if dialect_name in ("sqlite", "postgresql"):
+        initial_count = max(0, order_count_delta)
+        initial_sales = float(sales_delta) if initial_count > 0 else 0.0
+        params: dict[str, Any] = {
+            "initial_sales": initial_sales,
+            "initial_count": initial_count,
+            "sales_delta": float(sales_delta),
+            "count_delta": int(order_count_delta),
+        }
+        for idx, (report_type, bucket_start) in enumerate(buckets):
+            params[f"report_type_{idx}"] = report_type
+            params[f"created_at_{idx}"] = bucket_start
+        stmt = (
+            _BATCH_UPSERT_ROLLUP_SQL
+            if len(buckets) == 4
+            else _build_uniform_batch_upsert_sql(len(buckets))
+        )
+        db.execute(stmt, params)
+        return
+
+    for report_type, bucket_start in buckets:
+        _upsert_rollup_bucket_orm(
             db,
             report_type=report_type,
             bucket_start=bucket_start,
@@ -198,15 +304,33 @@ def apply_multi_bucket_sales_deltas(
     bucket_deltas: dict[tuple[str, datetime], float],
 ) -> None:
     """Apply revenue-only deltas across multiple buckets in deterministic lock order."""
-    ordered_keys = sorted(
-        bucket_deltas.keys(),
-        key=lambda key: (ROLLUP_TYPE_RANK[key[0]], key[1]),
-    )
-    for report_type, bucket_start in ordered_keys:
-        delta = bucket_deltas[(report_type, bucket_start)]
-        if delta == 0.0:
-            continue
-        _upsert_rollup_bucket(
+    ordered_updates = [
+        (report_type, bucket_start, float(bucket_deltas[(report_type, bucket_start)]))
+        for report_type, bucket_start in sorted(
+            bucket_deltas.keys(),
+            key=lambda key: (ROLLUP_TYPE_RANK[key[0]], key[1]),
+        )
+        if bucket_deltas[(report_type, bucket_start)] != 0.0
+    ]
+    if not ordered_updates:
+        return
+
+    dialect_name = db.get_bind().dialect.name
+    if dialect_name in ("sqlite", "postgresql"):
+        for start in range(0, len(ordered_updates), ROLLUP_UPSERT_BATCH_SIZE):
+            chunk = ordered_updates[start : start + ROLLUP_UPSERT_BATCH_SIZE]
+            stmt = _build_per_row_batch_upsert_sql(len(chunk))
+            params: dict[str, Any] = {}
+            for idx, (report_type, bucket_start, delta) in enumerate(chunk):
+                params[f"report_type_{idx}"] = report_type
+                params[f"created_at_{idx}"] = bucket_start
+                params[f"sales_delta_{idx}"] = delta
+                params[f"count_delta_{idx}"] = 0
+            db.execute(stmt, params)
+        return
+
+    for report_type, bucket_start, delta in ordered_updates:
+        _upsert_rollup_bucket_orm(
             db,
             report_type=report_type,
             bucket_start=bucket_start,
@@ -224,7 +348,11 @@ def record_order_created(
 ) -> None:
     if order.status == schemas.OrderStatus.CANCELLED.value or not has_active_items:
         return
-    if has_lifetime_rollup(db) or not has_active_orders(db, exclude_order_id=order.id):
+    if (
+        is_sales_rollups_initialized(db)
+        or has_lifetime_rollup(db)
+        or not has_active_orders(db, exclude_order_id=order.id)
+    ):
         apply_order_sales_delta(db, order.created_at, order_total, 1)
     else:
         backfill_sales_reports(db)
@@ -241,7 +369,7 @@ def record_order_status_transition(
 ) -> None:
     if was_active == is_active or not has_active_items:
         return
-    if not has_lifetime_rollup(db):
+    if not is_sales_rollups_initialized(db) and not has_lifetime_rollup(db):
         backfill_sales_reports(db)
         return
     if was_active and not is_active:
@@ -260,7 +388,7 @@ def reconcile_product_price_change(
     if price_delta == 0.0:
         return
 
-    if not has_lifetime_rollup(db):
+    if not is_sales_rollups_initialized(db) and not has_lifetime_rollup(db):
         if has_active_orders(db):
             backfill_sales_reports(db)
         return
@@ -432,3 +560,5 @@ def ensure_sales_rollups(bind_engine: Engine | Connection) -> None:
     else:
         with bind_engine.begin() as conn:
             _run_on_conn(conn)
+
+    mark_sales_rollups_initialized(bind_engine)

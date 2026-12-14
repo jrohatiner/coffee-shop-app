@@ -449,11 +449,25 @@ def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp
                 assert "orders" not in pg_sql.lower()
                 assert "order_items" not in pg_sql.lower()
 
-        # Confirm upsert SQL compiles cleanly for PostgreSQL
+        # Confirm multi-row batch upsert SQL compiles cleanly for PostgreSQL
         pg_upsert = str(
-            sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+            sales_rollups._BATCH_UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
         )
         assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_upsert
+        for idx in range(4):
+            assert f"%(report_type_{idx})s" in pg_upsert
+            assert f"%(created_at_{idx})s" in pg_upsert
+
+        pg_multi_bucket_upsert = str(
+            sales_rollups._build_per_row_batch_upsert_sql(4).compile(
+                dialect=postgresql.dialect()
+            )
+        )
+        assert (
+            "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_multi_bucket_upsert
+        )
+        assert "excluded.total_sales" in pg_multi_bucket_upsert
+        assert "excluded.active_order_count" in pg_multi_bucket_upsert
     finally:
         engine.dispose()
 
@@ -631,3 +645,232 @@ def test_multi_day_price_update_reconciles_all_affected_buckets(rollup_env):
     assert (
         client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 43.75
     )
+
+
+def test_steady_state_order_writes_batch_rollups_into_single_sql_statement(rollup_env):
+    engine, SessionLocal, client = rollup_env
+    sales_rollups.ensure_sales_rollups(engine)
+    assert sales_rollups.is_sales_rollups_initialized(engine)
+
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        espresso = models.Product(name="Espresso", price=3.50, stock=100)
+        db.add_all([mgr, espresso])
+        db.commit()
+        espresso_id = espresso.id
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+    recorded_sql: list[str] = []
+
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _parameters: Any,
+        _context: Any,
+        _executemany: bool,
+    ) -> None:
+        recorded_sql.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _record_sql)
+    try:
+        # 1. Steady-state POST /orders/: 6 total SQL, 1 sales_reports upsert, 0 SELECTs
+        recorded_sql.clear()
+        create_resp = client.post(
+            "/orders/",
+            json={
+                "status": "pending",
+                "items": [{"product_id": espresso_id, "quantity": 2}],
+            },
+            headers=headers,
+        )
+        assert create_resp.status_code == 200
+        order_id = create_resp.json()["id"]
+
+        create_rollup_sql = [s for s in recorded_sql if "sales_reports" in s.lower()]
+        assert len(recorded_sql) == 6, (
+            f"Expected 6 SQL statements for POST /orders/, got {len(recorded_sql)}: "
+            f"{recorded_sql}"
+        )
+        assert len(create_rollup_sql) == 1
+        assert "INSERT INTO sales_reports" in create_rollup_sql[0]
+        assert "ON CONFLICT (report_type, created_at) DO UPDATE" in create_rollup_sql[0]
+        assert not any(
+            s.lstrip().upper().startswith("SELECT") and "sales_reports" in s.lower()
+            for s in recorded_sql
+        )
+
+        # 2. PUT /orders/{id} (pending -> in_progress): 0 sales_reports statements
+        recorded_sql.clear()
+        update_resp = client.put(
+            f"/orders/{order_id}?status=in_progress", headers=headers
+        )
+        assert update_resp.status_code == 200
+        assert not [s for s in recorded_sql if "sales_reports" in s.lower()]
+
+        # 3. Steady-state POST /orders/{id}/cancel: 7 total SQL, 1 sales_reports upsert
+        recorded_sql.clear()
+        cancel_resp = client.post(f"/orders/{order_id}/cancel", headers=headers)
+        assert cancel_resp.status_code == 200
+
+        cancel_rollup_sql = [s for s in recorded_sql if "sales_reports" in s.lower()]
+        assert len(recorded_sql) == 7, (
+            f"Expected 7 SQL statements for POST /orders/{{id}}/cancel, got "
+            f"{len(recorded_sql)}: {recorded_sql}"
+        )
+        assert len(cancel_rollup_sql) == 1
+        assert "INSERT INTO sales_reports" in cancel_rollup_sql[0]
+        assert "ON CONFLICT (report_type, created_at) DO UPDATE" in cancel_rollup_sql[0]
+        assert not any(
+            s.lstrip().upper().startswith("SELECT") and "sales_reports" in s.lower()
+            for s in recorded_sql
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+    assert client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 0.0
+
+
+def test_price_change_reconciliation_batches_multi_bucket_upsert(rollup_env):
+    engine, SessionLocal, client = rollup_env
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="Cold Brew", price=4.00, stock=100)
+        db.add_all([mgr, prod])
+        db.flush()
+
+        base = datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC)
+        for day_offset, qty in [(0, 2), (3, 1), (7, 3)]:
+            order = models.Order(
+                status="completed",
+                created_at=base + timedelta(days=day_offset),
+            )
+            db.add(order)
+            db.flush()
+            db.add(
+                models.OrderItem(order_id=order.id, product_id=prod.id, quantity=qty)
+            )
+        db.commit()
+        prod_id = prod.id
+    finally:
+        db.close()
+
+    sales_rollups.ensure_sales_rollups(engine)
+    assert sales_rollups.is_sales_rollups_initialized(engine)
+
+    headers = _manager_headers()
+    recorded_sql: list[str] = []
+
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _parameters: Any,
+        _context: Any,
+        _executemany: bool,
+    ) -> None:
+        recorded_sql.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _record_sql)
+    try:
+        resp = client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Cold Brew", "price": 5.00, "stock": 100},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
+    rollup_sql = [s for s in recorded_sql if "sales_reports" in s.lower()]
+    assert len(rollup_sql) == 1
+    assert "INSERT INTO sales_reports" in rollup_sql[0]
+    assert "ON CONFLICT (report_type, created_at) DO UPDATE" in rollup_sql[0]
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+    assert (
+        client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 30.0
+    )
+
+
+def test_initialization_guard_resets_and_uninitialized_db_backfills_safely(rollup_env):
+    engine, SessionLocal, client = rollup_env
+
+    # Mark initialized via ensure_sales_rollups, then reset database
+    sales_rollups.ensure_sales_rollups(engine)
+    assert sales_rollups.is_sales_rollups_initialized(engine)
+
+    reset_test_database(engine)
+    assert not sales_rollups.is_sales_rollups_initialized(engine)
+
+    # Seed an active order directly without calling ensure_sales_rollups
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="Flat White", price=4.50, stock=100)
+        db.add_all([mgr, prod])
+        db.flush()
+
+        seeded_order = models.Order(
+            status="completed",
+            created_at=datetime(2026, 10, 1, 9, 0, 0, tzinfo=UTC),
+        )
+        db.add(seeded_order)
+        db.flush()
+        db.add(
+            models.OrderItem(order_id=seeded_order.id, product_id=prod.id, quantity=2)
+        )
+        db.commit()
+        prod_id = prod.id
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+
+    # Creating a new order on an uninitialized DB with existing orders backfills safely
+    resp = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [{"product_id": prod_id, "quantity": 1}],
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+    assert (
+        client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 13.5
+    )
+
+    # Direct negative delta on a fresh table clamps both count and sales to zero
+    reset_test_database(engine)
+    db = SessionLocal()
+    try:
+        sales_rollups.apply_order_sales_delta(
+            db,
+            datetime(2026, 10, 2, 12, 0, 0, tzinfo=UTC),
+            -25.0,
+            -1,
+        )
+        db.commit()
+        rows = db.scalars(select(models.SalesReport)).all()
+        assert len(rows) == 4
+        assert all(r.active_order_count == 0 and r.total_sales == 0.0 for r in rows)
+    finally:
+        db.close()
