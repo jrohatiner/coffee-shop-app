@@ -1,9 +1,12 @@
+import base64
+import binascii
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from app import auth, database, models, sales_rollups, schemas
@@ -144,6 +147,40 @@ def _escape_like_pattern(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _encode_product_cursor(name: str, product_id: int) -> str:
+    payload = json.dumps(
+        {"name": name, "id": product_id},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_product_cursor(cursor: str) -> tuple[str, int]:
+    if not cursor or cursor.strip() != cursor:
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
+        raise HTTPException(status_code=422, detail="Invalid cursor") from None
+
+    if not isinstance(data, dict) or set(data.keys()) != {"name", "id"}:
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+
+    raw_name = data.get("name")
+    raw_id = data.get("id")
+    if (
+        not isinstance(raw_name, str)
+        or isinstance(raw_id, bool)
+        or not isinstance(raw_id, int)
+        or raw_id <= 0
+    ):
+        raise HTTPException(status_code=422, detail="Invalid cursor")
+
+    return raw_name, raw_id
+
+
 @router.get("/", response_model=list[schemas.ProductOut])
 @router.get("", response_model=list[schemas.ProductOut], include_in_schema=False)
 def get_inventory(
@@ -158,6 +195,12 @@ def get_inventory(
         ),
     ] = None,
 ) -> list[models.Product]:
+    if cursor is not None and offset > 0:
+        raise HTTPException(
+            status_code=422,
+            detail="Cannot combine 'cursor' with non-zero 'offset'",
+        )
+
     stmt = select(models.Product)
     search_term = q.strip() if q else ""
     if search_term:
