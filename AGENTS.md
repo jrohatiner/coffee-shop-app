@@ -425,9 +425,13 @@ assert build_script.count("npm run check") == 1
 assert build_script.index("npm run check") < build_script.index("npm run build")
 fe_scripts = pkg.get("scripts", {})
 fe_check_cmds = [cmd.strip() for cmd in fe_scripts.get("check", "").split("&&")]
-for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit"):
+for req_script in ("typecheck", "lint:all", "format:check", "test:unit"):
     assert f"npm run {req_script}" in fe_check_cmds
     assert req_script in fe_scripts
+fe_lint_all_cmds = [cmd.strip() for cmd in fe_scripts.get("lint:all", "").split("&&")]
+for req_lint in ("lint", "lint:css", "lint:tokens"):
+    assert f"npm run {req_lint}" in fe_lint_all_cmds
+    assert req_lint in fe_scripts
 
 workflow_paths = [
     ".github/workflows/ci.yml",

@@ -14,7 +14,6 @@ import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
 import { toast } from '../components/ui/use-toast'
-import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import { getApiErrorDetail, getApiErrorStatus, type Token } from '../types/api'
 
 const readQueryParam = (
@@ -47,7 +46,6 @@ export default function Login() {
       ? SESSION_EXPIRED_MESSAGE
       : null
   )
-  const { isSubmitting, run } = useSubmitGuard()
 
   useEffect(() => {
     resetSessionExpiredRedirectState()
