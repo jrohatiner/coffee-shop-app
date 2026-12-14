@@ -603,6 +603,35 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert "python -m compileall -q backend" in schema_run
 
 
+def test_frontend_cloudbuild_uses_npm_run_check_and_matches_package_scripts():
+    if not FRONTEND_CLOUDBUILD_PATH.exists() or not FRONTEND_PACKAGE_JSON_PATH.exists():
+        pytest.skip(
+            "frontend/cloudbuild.yaml excluded from standalone container context"
+        )
+    raw_text = FRONTEND_CLOUDBUILD_PATH.read_text()
+    assert "node --test" not in raw_text
+    assert "orderState.test.mjs" not in raw_text
+    assert "tsc --noEmit" not in raw_text
+
+    cfg = yaml.safe_load(raw_text)
+    assert isinstance(cfg, dict)
+    assert cfg.get("timeout") == "1200s"
+
+    build_step = next(
+        step for step in cfg["steps"] if step.get("id") == "build-static-export"
+    )
+    build_script = build_step["args"][1]
+    assert build_script.count("npm run check") == 1
+    assert build_script.index("npm run check") < build_script.index("npm run build")
+
+    pkg = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text())
+    scripts = pkg.get("scripts", {})
+    check_cmds = [cmd.strip() for cmd in scripts.get("check", "").split("&&")]
+    for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit"):
+        assert f"npm run {req_script}" in check_cmds
+        assert req_script in scripts
+
+
 @pytest.mark.parametrize(
     "prod_marker", [{"K_SERVICE": "coffee-backend"}, {"APP_ENV": "production"}]
 )
