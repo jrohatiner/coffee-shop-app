@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import bindparam, delete, func, inspect, select, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.elements import ColumnElement, TextClause
 
 from app import models, schemas
 
@@ -19,6 +20,7 @@ ROLLUP_TYPE_RANK: dict[str, int] = {
     LIFETIME_REPORT_TYPE: 3,
 }
 LIFETIME_BUCKET_START = datetime(1970, 1, 1, tzinfo=UTC)
+ROLLUP_UPSERT_BATCH_SIZE = 200
 
 _POSTGRES_TRUNC_UNIT: dict[str, str] = {
     "daily": "day",
@@ -45,6 +47,40 @@ _UPSERT_ROLLUP_SQL = text(
         END
     """
 ).bindparams(bindparam("created_at", type_=models._UTCDateTime()))
+
+
+@lru_cache(maxsize=16)
+def _build_batch_sales_delta_upsert_sql(batch_size: int) -> TextClause:
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    values_sql = ", ".join(
+        f"(:report_type_{idx}, :created_at_{idx}, :sales_delta_{idx}, 0)"
+        for idx in range(batch_size)
+    )
+    return text(
+        f"""
+        INSERT INTO sales_reports (
+            report_type, created_at, total_sales, active_order_count
+        )
+        VALUES {values_sql}
+        ON CONFLICT (report_type, created_at) DO UPDATE SET
+            total_sales = CASE
+                WHEN sales_reports.active_order_count > 0
+                THEN sales_reports.total_sales + excluded.total_sales
+                ELSE 0.0
+            END,
+            active_order_count = CASE
+                WHEN sales_reports.active_order_count > 0
+                THEN sales_reports.active_order_count
+                ELSE 0
+            END
+        """
+    ).bindparams(
+        *(
+            bindparam(f"created_at_{idx}", type_=models._UTCDateTime())
+            for idx in range(batch_size)
+        )
+    )
 
 
 def bucket_expression(dialect_name: str, report_type: str) -> ColumnElement[Any]:
@@ -196,16 +232,37 @@ def apply_order_sales_delta(
 def apply_multi_bucket_sales_deltas(
     db: Session,
     bucket_deltas: dict[tuple[str, datetime], float],
+    *,
+    batch_size: int = ROLLUP_UPSERT_BATCH_SIZE,
 ) -> None:
     """Apply revenue-only deltas across multiple buckets in deterministic lock order."""
-    ordered_keys = sorted(
-        bucket_deltas.keys(),
-        key=lambda key: (ROLLUP_TYPE_RANK[key[0]], key[1]),
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+
+    ordered_entries = sorted(
+        (
+            (report_type, bucket_start, float(delta))
+            for (report_type, bucket_start), delta in bucket_deltas.items()
+            if delta != 0.0
+        ),
+        key=lambda entry: (ROLLUP_TYPE_RANK[entry[0]], entry[1]),
     )
-    for report_type, bucket_start in ordered_keys:
-        delta = bucket_deltas[(report_type, bucket_start)]
-        if delta == 0.0:
-            continue
+    if not ordered_entries:
+        return
+
+    dialect_name = db.get_bind().dialect.name
+    if dialect_name in ("sqlite", "postgresql"):
+        for start in range(0, len(ordered_entries), batch_size):
+            chunk = ordered_entries[start : start + batch_size]
+            params: dict[str, Any] = {}
+            for idx, (report_type, bucket_start, delta) in enumerate(chunk):
+                params[f"report_type_{idx}"] = report_type
+                params[f"created_at_{idx}"] = bucket_start
+                params[f"sales_delta_{idx}"] = delta
+            db.execute(_build_batch_sales_delta_upsert_sql(len(chunk)), params)
+        return
+
+    for report_type, bucket_start, delta in ordered_entries:
         _upsert_rollup_bucket(
             db,
             report_type=report_type,
@@ -265,23 +322,33 @@ def reconcile_product_price_change(
             backfill_sales_reports(db)
         return
 
-    affected_rows = db.execute(
-        select(models.Order.created_at, models.OrderItem.quantity)
+    dialect_name = db.get_bind().dialect.name
+    day_bucket_col = bucket_expression(dialect_name, "daily").label("day_bucket")
+    affected_days = db.execute(
+        select(
+            day_bucket_col,
+            func.coalesce(func.sum(models.OrderItem.quantity), 0),
+        )
         .select_from(models.OrderItem)
         .join(models.Order, models.Order.id == models.OrderItem.order_id)
         .where(
             models.OrderItem.product_id == product_id,
             models.Order.status != schemas.OrderStatus.CANCELLED.value,
         )
+        .group_by(day_bucket_col)
     ).all()
-    if not affected_rows:
+    if not affected_days:
         return
 
     bucket_deltas: dict[tuple[str, datetime], float] = {}
-    for order_created_at, quantity in affected_rows:
-        item_delta = float(quantity) * price_delta
-        for key in compute_bucket_starts(order_created_at):
-            bucket_deltas[key] = bucket_deltas.get(key, 0.0) + item_delta
+    for day_bucket, total_quantity in affected_days:
+        quantity = int(total_quantity or 0)
+        if quantity == 0:
+            continue
+        day_start = normalize_bucket_start(day_bucket)
+        day_delta = float(quantity) * price_delta
+        for key in compute_bucket_starts(day_start):
+            bucket_deltas[key] = bucket_deltas.get(key, 0.0) + day_delta
 
     apply_multi_bucket_sales_deltas(db, bucket_deltas)
 

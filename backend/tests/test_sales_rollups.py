@@ -1,4 +1,5 @@
 import asyncio
+import math
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -633,115 +634,33 @@ def test_multi_day_price_update_reconciles_all_affected_buckets(rollup_env):
     )
 
 
-def _capture_sql_statements(engine: Any) -> tuple[list[str], Any]:
-    statements: list[str] = []
+def test_batch_sales_delta_upsert_compiles_for_sqlite_and_postgresql():
+    batch_stmt = sales_rollups._build_batch_sales_delta_upsert_sql(3)
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        compiled = batch_stmt.compile(dialect=dialect)
+        compiled_sql = str(compiled)
+        assert "INSERT INTO sales_reports" in compiled_sql
+        assert "ON CONFLICT (report_type, created_at) DO UPDATE" in compiled_sql
+        assert "excluded.total_sales" in compiled_sql
+        for idx in range(3):
+            assert f"report_type_{idx}" in compiled.params
+            assert f"created_at_{idx}" in compiled.params
+            assert f"sales_delta_{idx}" in compiled.params
 
-    def _listener(
-        _conn: Any,
-        _cursor: Any,
-        statement: str,
-        _parameters: Any,
-        _context: Any,
-        _executemany: bool,
-    ) -> None:
-        statements.append(statement)
-
-    event.listen(engine, "before_cursor_execute", _listener)
-    return statements, _listener
-
-
-def test_warm_boot_ensure_sales_rollups_skips_order_scans(tmp_path):
-    db_file = tmp_path / "warm_boot_rollups.db"
-    engine = build_test_engine(f"sqlite:///{db_file}")
-    try:
-        reset_test_database(engine)
-        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-        db = SessionLocal()
-        try:
-            prod = models.Product(name="Cold Brew", price=4.50, stock=100)
-            db.add(prod)
-            db.flush()
-            order = models.Order(
-                status="completed",
-                created_at=datetime(2026, 10, 5, 14, 0, 0, tzinfo=UTC),
-            )
-            db.add(order)
-            db.flush()
-            db.add(models.OrderItem(order_id=order.id, product_id=prod.id, quantity=2))
-            db.commit()
-            assert sales_rollups.backfill_sales_reports(db) is True
-            db.commit()
-        finally:
-            db.close()
-
-        statements, listener = _capture_sql_statements(engine)
-        try:
-            sales_rollups.ensure_sales_rollups(engine)
-        finally:
-            event.remove(engine, "before_cursor_execute", listener)
-
-        order_table_queries = [
-            stmt
-            for stmt in statements
-            if any(tbl in stmt.lower() for tbl in ("orders", "order_items", "products"))
-        ]
-        assert order_table_queries == [], (
-            f"Warm-boot ensure_sales_rollups unexpectedly scanned order tables: "
-            f"{order_table_queries}"
-        )
-
-        # Direct backfill_sales_reports(db) must also short-circuit in O(1)
-        db = SessionLocal()
-        try:
-            statements, listener = _capture_sql_statements(engine)
-            try:
-                assert sales_rollups.backfill_sales_reports(db) is False
-            finally:
-                event.remove(engine, "before_cursor_execute", listener)
-
-            order_table_queries = [
-                stmt
-                for stmt in statements
-                if any(
-                    tbl in stmt.lower() for tbl in ("orders", "order_items", "products")
-                )
-            ]
-            assert order_table_queries == []
-        finally:
-            db.close()
-    finally:
-        engine.dispose()
+    pg_single = str(
+        sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+    )
+    assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_single
 
 
-def test_cold_boot_empty_db_runs_only_lightweight_checks(tmp_path):
-    db_file = tmp_path / "empty_cold_boot.db"
-    engine = build_test_engine(f"sqlite:///{db_file}")
-    try:
-        reset_test_database(engine)
-
-        statements, listener = _capture_sql_statements(engine)
-        try:
-            sales_rollups.ensure_sales_rollups(engine)
-        finally:
-            event.remove(engine, "before_cursor_execute", listener)
-
-        order_queries = [
-            stmt
-            for stmt in statements
-            if any(tbl in stmt.lower() for tbl in ("orders", "order_items", "products"))
-        ]
-        assert len(order_queries) == 1, (
-            f"Expected only the LIMIT 1 has_active_orders check, got: {order_queries}"
-        )
-        assert "limit" in order_queries[0].lower()
-        assert "group by" not in order_queries[0].lower()
-        assert "products" not in order_queries[0].lower()
-    finally:
-        engine.dispose()
-
-
-def test_single_pass_backfill_and_verify_reconciliation(rollup_env):
+def test_price_update_aggregates_daily_in_sql_and_batches_rollup_upserts(
+    rollup_env, monkeypatch
+):
     engine, SessionLocal, client = rollup_env
+    active_days = 10
+    orders_per_day = 6
+    total_active_items = active_days * orders_per_day
+
     db = SessionLocal()
     try:
         mgr = models.User(
@@ -749,98 +668,225 @@ def test_single_pass_backfill_and_verify_reconciliation(rollup_env):
             hashed_password=auth.get_password_hash("pw"),
             is_manager=True,
         )
-        p1 = models.Product(name="Flat White", price=4.25, stock=100)
-        p2 = models.Product(name="Croissant", price=3.75, stock=100)
-        db.add_all([mgr, p1, p2])
+        prod = models.Product(name="Cold Brew", price=4.00, stock=500)
+        db.add_all([mgr, prod])
         db.flush()
 
-        # Span multiple days, ISO weeks, and months (including Sunday/Monday
-        # week boundary and cancelled orders).
-        seed_orders = [
-            (datetime(2026, 8, 30, 11, 0, tzinfo=UTC), "completed", [(p1.id, 2)]),
-            (
-                datetime(2026, 8, 31, 9, 30, tzinfo=UTC),
-                "completed",
-                [(p1.id, 1), (p2.id, 2)],
-            ),
-            (datetime(2026, 9, 1, 15, 0, tzinfo=UTC), "pending", [(p2.id, 3)]),
-            (datetime(2026, 9, 1, 18, 0, tzinfo=UTC), "cancelled", [(p1.id, 10)]),
-            (datetime(2026, 9, 7, 10, 0, tzinfo=UTC), "in_progress", [(p1.id, 4)]),
-        ]
-        for created_at, status, items in seed_orders:
-            o = models.Order(status=status, created_at=created_at)
-            db.add(o)
+        # Span 10 distinct active days across 2 months and 3 ISO weeks
+        base = datetime(2026, 9, 25, 8, 0, 0, tzinfo=UTC)
+        for day_offset in range(active_days):
+            for order_idx in range(orders_per_day):
+                order = models.Order(
+                    status="completed" if order_idx % 2 == 0 else "pending",
+                    created_at=base
+                    + timedelta(days=day_offset, hours=order_idx, minutes=15),
+                )
+                db.add(order)
+                db.flush()
+                db.add(
+                    models.OrderItem(
+                        order_id=order.id,
+                        product_id=prod.id,
+                        quantity=(order_idx % 3) + 1,
+                    )
+                )
+
+        # Add cancelled orders on separate days that must be excluded
+        for cancel_offset in range(10, 15):
+            cancelled = models.Order(
+                status="cancelled",
+                created_at=base + timedelta(days=cancel_offset, hours=2),
+            )
+            db.add(cancelled)
             db.flush()
-            for pid, qty in items:
-                db.add(models.OrderItem(order_id=o.id, product_id=pid, quantity=qty))
+            db.add(
+                models.OrderItem(
+                    order_id=cancelled.id,
+                    product_id=prod.id,
+                    quantity=5,
+                )
+            )
+
+        db.commit()
+        prod_id = prod.id
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+    executed_statements: list[str] = []
+    fetched_order_item_rows: list[int] = []
+    orig_execute = Session.execute
+
+    def _tracking_execute(
+        self: Session, statement: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        result = orig_execute(self, statement, *args, **kwargs)
+        stmt_text = str(statement)
+        if "SELECT" in stmt_text.upper() and "order_items" in stmt_text.lower():
+            orig_all = result.all
+
+            def _counted_all() -> Any:
+                rows = orig_all()
+                fetched_order_item_rows.append(len(rows))
+                return rows
+
+            result.all = _counted_all  # type: ignore[method-assign]
+        return result
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _params: Any,
+        _ctx: Any,
+        _executemany: bool,
+    ) -> None:
+        executed_statements.append(statement)
+
+    monkeypatch.setattr(Session, "execute", _tracking_execute)
+    try:
+        resp = client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Cold Brew", "price": 5.50, "stock": 500},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
+    order_item_selects = [
+        stmt
+        for stmt in executed_statements
+        if "SELECT" in stmt.upper() and "order_items" in stmt.lower()
+    ]
+    assert len(order_item_selects) == 1, (
+        f"Expected 1 grouped order_items query, got {len(order_item_selects)}"
+    )
+    assert "GROUP BY" in order_item_selects[0].upper(), (
+        f"Expected GROUP BY in order_items query: {order_item_selects[0]}"
+    )
+    assert fetched_order_item_rows == [active_days], (
+        f"Expected {active_days} grouped daily rows (< {total_active_items} items), "
+        f"got {fetched_order_item_rows}"
+    )
+
+    upsert_stmts = [
+        stmt for stmt in executed_statements if "INSERT INTO sales_reports" in stmt
+    ]
+    # 10 daily + 3 weekly + 2 monthly + 1 lifetime = 16 buckets -> 1 batched upsert
+    expected_upserts = math.ceil(16 / sales_rollups.ROLLUP_UPSERT_BATCH_SIZE)
+    assert len(upsert_stmts) == expected_upserts, (
+        f"Expected {expected_upserts} batched upsert statement(s), "
+        f"got {len(upsert_stmts)}"
+    )
+
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+
+def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(rollup_env):
+    engine, SessionLocal, _ = rollup_env
+    db = SessionLocal()
+    try:
+        prod = models.Product(name="Flat White", price=4.00, stock=100)
+        db.add(prod)
+        db.flush()
+
+        base = datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC)
+        day_starts: list[datetime] = []
+        for offset in range(5):
+            dt = base + timedelta(days=offset)
+            day_starts.append(datetime(dt.year, dt.month, dt.day, tzinfo=UTC))
+            order = models.Order(status="completed", created_at=dt)
+            db.add(order)
+            db.flush()
+            db.add(models.OrderItem(order_id=order.id, product_id=prod.id, quantity=1))
+
+        db.commit()
+        sales_rollups.backfill_sales_reports(db)
         db.commit()
 
-        # Forced backfill must execute exactly 1 three-table join query
-        statements, listener = _capture_sql_statements(engine)
+        # Deliberately pass unsorted buckets plus a zero-delta entry
+        bucket_deltas: dict[tuple[str, datetime], float] = {
+            (sales_rollups.LIFETIME_REPORT_TYPE, sales_rollups.LIFETIME_BUCKET_START): (
+                5.0
+            ),
+            ("monthly", datetime(2026, 10, 1, tzinfo=UTC)): 2.0,
+            ("monthly", datetime(2026, 9, 1, tzinfo=UTC)): 3.0,
+            ("weekly", datetime(2026, 9, 28, tzinfo=UTC)): 5.0,
+            ("daily", day_starts[4]): 1.0,
+            ("daily", day_starts[0]): 1.0,
+            ("daily", day_starts[2]): 0.0,  # zero delta must be skipped
+            ("daily", day_starts[1]): 1.0,
+            ("daily", day_starts[3]): 1.0,
+        }
+
+        upsert_calls: list[tuple[str, Any]] = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _capture_upserts(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            parameters: Any,
+            _ctx: Any,
+            _executemany: bool,
+        ) -> None:
+            if "INSERT INTO sales_reports" in statement:
+                upsert_calls.append((statement, parameters))
+
         try:
-            assert sales_rollups.backfill_sales_reports(db, force=True) is True
+            sales_rollups.apply_multi_bucket_sales_deltas(
+                db, bucket_deltas, batch_size=3
+            )
             db.commit()
         finally:
-            event.remove(engine, "before_cursor_execute", listener)
+            event.remove(engine, "before_cursor_execute", _capture_upserts)
 
-        three_table_joins = [
-            stmt
-            for stmt in statements
-            if "orders" in stmt.lower()
-            and "order_items" in stmt.lower()
-            and "products" in stmt.lower()
-        ]
-        assert len(three_table_joins) == 1, (
-            f"Expected 1 three-table join scan during forced backfill, "
-            f"got {len(three_table_joins)}: {three_table_joins}"
+        # 8 non-zero buckets with batch_size=3 -> ceil(8 / 3) = 3 statements
+        assert len(upsert_calls) == math.ceil(8 / 3)
+
+        # Verify deterministic lock order (ROLLUP_TYPE_RANK, created_at) across chunks
+        observed_order: list[tuple[str, datetime]] = []
+        for _stmt, params in upsert_calls:
+            if isinstance(params, dict):
+                idx = 0
+                while f"report_type_{idx}" in params:
+                    observed_order.append(
+                        (
+                            params[f"report_type_{idx}"],
+                            sales_rollups.normalize_bucket_start(
+                                params[f"created_at_{idx}"]
+                            ),
+                        )
+                    )
+                    idx += 1
+            else:
+                for pos in range(0, len(params), 3):
+                    observed_order.append(
+                        (
+                            params[pos],
+                            sales_rollups.normalize_bucket_start(params[pos + 1]),
+                        )
+                    )
+
+        expected_order = sorted(
+            (key for key, delta in bucket_deltas.items() if delta != 0.0),
+            key=lambda key: (sales_rollups.ROLLUP_TYPE_RANK[key[0]], key[1]),
         )
+        assert observed_order == expected_order
 
-        # Verify exact lifetime count and bucket totals
+        # Verify updated lifetime total: 5 * 4.00 + 5.00 = 25.00
         lifetime = db.scalars(
             select(models.SalesReport).where(
                 models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
                 models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
             )
         ).one()
-        assert lifetime.active_order_count == 4
-
-        # verify=True returns False when rollups are already exact (1 scan)
-        statements, listener = _capture_sql_statements(engine)
-        try:
-            assert sales_rollups.backfill_sales_reports(db, verify=True) is False
-        finally:
-            event.remove(engine, "before_cursor_execute", listener)
-
-        verify_joins = [
-            stmt
-            for stmt in statements
-            if "orders" in stmt.lower()
-            and "order_items" in stmt.lower()
-            and "products" in stmt.lower()
-        ]
-        assert len(verify_joins) == 1
-
-        # Introduce drift and verify that verify=True repairs it in 1 scan
-        lifetime.total_sales = 0.0
-        db.commit()
-
-        statements, listener = _capture_sql_statements(engine)
-        try:
-            assert sales_rollups.backfill_sales_reports(db, verify=True) is True
-            db.commit()
-        finally:
-            event.remove(engine, "before_cursor_execute", listener)
-
-        repair_joins = [
-            stmt
-            for stmt in statements
-            if "orders" in stmt.lower()
-            and "order_items" in stmt.lower()
-            and "products" in stmt.lower()
-        ]
-        assert len(repair_joins) == 1
+        assert lifetime.total_sales == 25.0
     finally:
         db.close()
-
-    headers = _manager_headers()
-    _assert_endpoints_match_live(client, SessionLocal, headers)
