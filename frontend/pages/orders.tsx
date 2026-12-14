@@ -576,7 +576,7 @@ export const OrderCreator = memo(function OrderCreator({
                 }
               />
             )}
-            {isProductsLoading && (
+            {isProductsLoading && !productsError && (
               <div
                 role="status"
                 aria-live="polite"
