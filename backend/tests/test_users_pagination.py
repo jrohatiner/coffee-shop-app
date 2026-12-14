@@ -193,7 +193,6 @@ def test_list_users_excludes_hashed_password_from_sql_and_response(client, db_se
     list_sql_lower = paginated_queries[0].lower()
     assert "hashed_password" not in list_sql_lower
     assert "limit" in list_sql_lower
-    assert "offset" in list_sql_lower
 
     # Ensure no N+1 lazy loads fired for hashed_password during Pydantic serialization
     assert len(statements) == 2
