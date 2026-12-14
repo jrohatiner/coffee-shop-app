@@ -110,7 +110,7 @@ mypy --config-file backend/pyproject.toml backend
 ```bash
 npm --prefix frontend ci --no-audit --no-fund
 (cd frontend && ./node_modules/.bin/tsc --noEmit --incremental false)
-npm --prefix frontend run lint
+npm --prefix frontend run lint:all
 npm --prefix frontend run format:check
 npm --prefix frontend run format
 ```
@@ -137,7 +137,7 @@ Whenever a branch merges `main` (`git merge main`) and resolves any conflict—e
    - `mypy --config-file backend/pyproject.toml backend`
    - `cd backend && JWT_SECRET="local-dev-jwt-secret-key-12345" python -c "import app.main" && PYTHONPATH=. python -m pytest -v`
 2. **Frontend**:
-   - `cd frontend && npm run typecheck && npm run lint && npm run lint:css && npm run format:check && npm run test:unit`
+   - `cd frontend && npm run typecheck && npm run lint:all && npm run format:check && npm run test:unit`
    - `cd frontend && NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build`
    - `cd frontend && npm run test:e2e`
 3. **GitHub Branch Protection & Merge Queue (`main`)**:
@@ -309,7 +309,10 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/coffee_test" \
 cd frontend
 npm ci --no-audit --no-fund
 
-# Static analysis & unit tests: runs typecheck, lint, lint:css, format:check, and test:unit
+# Full local lint checks (ESLint, Stylelint, and TSX token guard)
+npm run lint:all
+
+# Static analysis & unit tests: runs typecheck, lint:all, format:check, and test:unit
 # (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
 npm run check
 
