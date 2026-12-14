@@ -104,23 +104,82 @@ def reset_test_database(
 
 
 @contextmanager
+def isolated_sqlite_env(
+    sqlite_url: str | os.PathLike[str] = "sqlite:///:memory:",
+    *,
+    sqlite_connect_args: dict[str, Any] | None = None,
+    init_schema: bool = True,
+    create_indexes: bool = True,
+    expire_on_commit: bool = True,
+    **extra_engine_kwargs: Any,
+) -> Iterator[tuple[Engine, sessionmaker[Session]]]:
+    from app import database as database_module
+
+    if isinstance(sqlite_url, os.PathLike):
+        resolved_url = f"sqlite:///{os.fspath(sqlite_url)}"
+    else:
+        resolved_url = sqlite_url
+        if not resolved_url.startswith("sqlite"):
+            raise ValueError(
+                f"isolated_sqlite_env requires a sqlite URL, got: {resolved_url!r}"
+            )
+
+    connect_args: dict[str, Any] = {"check_same_thread": False}
+    if sqlite_connect_args:
+        connect_args.update(sqlite_connect_args)
+    engine_kwargs: dict[str, Any] = {
+        "connect_args": connect_args,
+        **extra_engine_kwargs,
+    }
+    engine = database_module.enable_sqlite_foreign_keys(
+        create_engine(resolved_url, **engine_kwargs)
+    )
+    try:
+        if init_schema:
+            from app.database import Base
+
+            with engine.begin() as conn:
+                Base.metadata.create_all(bind=conn)
+                if create_indexes:
+                    from app.main import ensure_indexes
+
+                    ensure_indexes(bind_engine=conn)
+
+        session_factory: sessionmaker[Session] = sessionmaker(
+            autocommit=False,
+            autoflush=False,
+            expire_on_commit=expire_on_commit,
+            bind=engine,
+        )
+        yield engine, session_factory
+    finally:
+        engine.dispose()
+
+
+@contextmanager
 def isolated_db_env(
     fallback_sqlite_url: str = "sqlite:///:memory:",
     *,
     sqlite_connect_args: dict[str, Any] | None = None,
     sqlite_wal: bool = False,
     sqlite_synchronous_normal: bool = False,
+    sqlite_busy_timeout_ms: int | None = None,
     drop_on_sqlite: bool = True,
     drop_on_exit: bool = False,
     expire_on_commit: bool = True,
     **extra_engine_kwargs: Any,
 ) -> Iterator[tuple[Engine, sessionmaker[Session]]]:
+    if sqlite_busy_timeout_ms is not None and sqlite_busy_timeout_ms < 0:
+        raise ValueError("sqlite_busy_timeout_ms must be >= 0")
+
     engine = build_test_engine(
         fallback_sqlite_url,
         sqlite_connect_args=sqlite_connect_args,
         **extra_engine_kwargs,
     )
-    if engine.dialect.name == "sqlite" and (sqlite_wal or sqlite_synchronous_normal):
+    if engine.dialect.name == "sqlite" and (
+        sqlite_wal or sqlite_synchronous_normal or sqlite_busy_timeout_ms is not None
+    ):
 
         @event.listens_for(engine, "connect")
         def _configure_sqlite_pragmas(
@@ -131,6 +190,8 @@ def isolated_db_env(
                 cursor.execute("PRAGMA journal_mode=WAL")
             if sqlite_synchronous_normal:
                 cursor.execute("PRAGMA synchronous=NORMAL")
+            if sqlite_busy_timeout_ms is not None:
+                cursor.execute(f"PRAGMA busy_timeout={int(sqlite_busy_timeout_ms)}")
             cursor.close()
 
     reset_test_database(engine, drop_on_sqlite=drop_on_sqlite)
@@ -151,6 +212,24 @@ def isolated_db_env(
 
 
 @contextmanager
+def override_app_dependency(
+    target_app: FastAPI,
+    dependency: Callable[..., Any],
+    override: Callable[..., Any],
+) -> Iterator[Callable[..., Any]]:
+    had_prev = dependency in target_app.dependency_overrides
+    prev_override = target_app.dependency_overrides.get(dependency)
+    target_app.dependency_overrides[dependency] = override
+    try:
+        yield override
+    finally:
+        if had_prev and prev_override is not None:
+            target_app.dependency_overrides[dependency] = prev_override
+        else:
+            target_app.dependency_overrides.pop(dependency, None)
+
+
+@contextmanager
 def override_app_db(
     target_app: FastAPI,
     session_factory: sessionmaker[Session] | Callable[[], Session],
@@ -164,16 +243,8 @@ def override_app_db(
         finally:
             db.close()
 
-    had_prev = get_db in target_app.dependency_overrides
-    prev_override = target_app.dependency_overrides.get(get_db)
-    target_app.dependency_overrides[get_db] = _override_get_db
-    try:
+    with override_app_dependency(target_app, get_db, _override_get_db):
         yield _override_get_db
-    finally:
-        if had_prev and prev_override is not None:
-            target_app.dependency_overrides[get_db] = prev_override
-        else:
-            target_app.dependency_overrides.pop(get_db, None)
 
 
 @contextmanager
@@ -268,7 +339,9 @@ __all__ = [
     "create_user",
     "get_configured_database_url",
     "isolated_db_env",
+    "isolated_sqlite_env",
     "naive_utc",
     "override_app_db",
+    "override_app_dependency",
     "reset_test_database",
 ]

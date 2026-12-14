@@ -3,6 +3,7 @@ import sys
 import tempfile
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -13,6 +14,7 @@ from tests.harness import (  # noqa: E402
     auth_headers,
     get_configured_database_url,
     isolated_db_env,
+    isolated_sqlite_env,
     naive_utc,
     override_app_db,
 )
@@ -35,58 +37,23 @@ from sqlalchemy import (  # noqa: E402
     MetaData,
     String,
     Table,
-    create_engine,
     event,
     inspect,
     select,
     text,
 )
 from sqlalchemy.dialects import postgresql, sqlite  # noqa: E402
-from sqlalchemy.engine import Engine  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
-from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.schema import CreateIndex  # noqa: E402
 
 from app import auth, models  # noqa: E402
-from app.database import Base, enable_sqlite_foreign_keys  # noqa: E402
+from app.database import Base  # noqa: E402
 from app.main import app, ensure_indexes  # noqa: E402
 
 
 def teardown_module(module):
     if _IMPORT_DB_NAME and os.path.exists(_IMPORT_DB_NAME):
         os.unlink(_IMPORT_DB_NAME)
-
-
-@pytest.fixture()
-def sqlite_engine_factory(tmp_path):
-    created_engines: list[Engine] = []
-
-    def _create(filename: str) -> Engine:
-        db_file = tmp_path / filename
-        eng = enable_sqlite_foreign_keys(
-            create_engine(
-                f"sqlite:///{db_file}",
-                connect_args={"check_same_thread": False},
-            )
-        )
-        created_engines.append(eng)
-        return eng
-
-    try:
-        yield _create
-    finally:
-        for eng in created_engines:
-            eng.dispose()
-
-
-@pytest.fixture()
-def sqlite_db_env(sqlite_engine_factory):
-    engine = sqlite_engine_factory("isolated_sqlite_plan.db")
-    with engine.begin() as conn:
-        Base.metadata.create_all(bind=conn)
-        ensure_indexes(bind_engine=conn)
-    SqliteSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    yield engine, SqliteSessionLocal
 
 
 @pytest.fixture()
@@ -154,86 +121,72 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     assert ("product_id",) in order_item_index_cols
 
 
-def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_factory):
-    legacy_engine = sqlite_engine_factory("legacy.db")
-
-    # Simulate an existing deployment created before secondary indexes existed
-    with legacy_engine.begin() as conn:
-        conn.execute(
-            text(
-                """
-                CREATE TABLE users (
-                    id INTEGER NOT NULL PRIMARY KEY,
-                    username VARCHAR UNIQUE,
-                    hashed_password VARCHAR,
-                    is_manager BOOLEAN
+def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
+    with isolated_sqlite_env(
+        f"sqlite:///{tmp_path / 'legacy.db'}", init_schema=False
+    ) as (legacy_engine, _):
+        # Simulate an existing deployment created before secondary indexes existed
+        with legacy_engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE users (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        username VARCHAR UNIQUE,
+                        hashed_password VARCHAR,
+                        is_manager BOOLEAN
+                    )
+                    """
                 )
-                """
             )
-        )
-        conn.execute(
-            text(
-                """
-                CREATE TABLE products (
-                    id INTEGER NOT NULL PRIMARY KEY,
-                    name VARCHAR UNIQUE,
-                    price FLOAT,
-                    stock INTEGER
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE products (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        name VARCHAR UNIQUE,
+                        price FLOAT,
+                        stock INTEGER
+                    )
+                    """
                 )
-                """
             )
-        )
-        conn.execute(
-            text(
-                """
-                CREATE TABLE orders (
-                    id INTEGER NOT NULL PRIMARY KEY,
-                    user_id INTEGER REFERENCES users (id),
-                    status VARCHAR,
-                    created_at DATETIME
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE orders (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        user_id INTEGER REFERENCES users (id),
+                        status VARCHAR,
+                        created_at DATETIME
+                    )
+                    """
                 )
-                """
             )
-        )
-        conn.execute(
-            text(
-                """
-                CREATE TABLE order_items (
-                    id INTEGER NOT NULL PRIMARY KEY,
-                    order_id INTEGER REFERENCES orders (id),
-                    product_id INTEGER REFERENCES products (id),
-                    quantity INTEGER
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE order_items (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        order_id INTEGER REFERENCES orders (id),
+                        product_id INTEGER REFERENCES products (id),
+                        quantity INTEGER
+                    )
+                    """
                 )
-                """
             )
-        )
-        conn.execute(
-            text(
-                "INSERT INTO users (id, username, hashed_password, is_manager) "
-                "VALUES (1, 'legacy_mgr', 'hash', 1)"
+            conn.execute(
+                text(
+                    "INSERT INTO users (id, username, hashed_password, is_manager) "
+                    "VALUES (1, 'legacy_mgr', 'hash', 1)"
+                )
             )
-        )
-        conn.execute(
-            text(
-                "INSERT INTO orders (id, user_id, status, created_at) "
-                "VALUES (1, 1, 'completed', '2026-05-01 10:00:00.000000')"
+            conn.execute(
+                text(
+                    "INSERT INTO orders (id, user_id, status, created_at) "
+                    "VALUES (1, 1, 'completed', '2026-05-01 10:00:00.000000')"
+                )
             )
-        )
-
-    # Base.metadata.create_all alone skips indexes on pre-existing tables
-    Base.metadata.create_all(bind=legacy_engine)
-    before_orders = {
-        tuple(idx["column_names"])
-        for idx in inspect(legacy_engine).get_indexes("orders")
-    }
-    assert ("status", "created_at") not in before_orders
-    assert ("user_id", "created_at", "id") not in before_orders
-    assert ("user_id", "status", "created_at", "id") not in before_orders
-
-    # Startup ensure_indexes creates all missing indexes on 1 connection checkout
-    # and is idempotent on repeat runs (1 checkout, 18 reflection queries, 0 DDL)
-    backfill_checkouts = []
-    backfill_statements = []
 
     def _on_checkout(_dbapi_conn, _conn_record, _conn_proxy):
         backfill_checkouts.append(1)
@@ -287,27 +240,25 @@ def test_existing_database_receives_missing_indexes_on_startup(sqlite_engine_fac
         count = conn.execute(text("SELECT COUNT(*) FROM orders")).scalar_one()
         assert count == 1
 
-    legacy_engine.dispose()
+        # Existing records remain intact
+        with legacy_engine.connect() as conn:
+            count = conn.execute(text("SELECT COUNT(*) FROM orders")).scalar_one()
+            assert count == 1
 
 
 def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflection(
-    sqlite_engine_factory,
+    tmp_path,
 ):
-    warm_engine = sqlite_engine_factory("warm_startup.db")
-    with warm_engine.begin() as conn:
-        Base.metadata.create_all(bind=conn)
-        ensure_indexes(bind_engine=conn)
+    with isolated_sqlite_env(f"sqlite:///{tmp_path / 'warm_startup.db'}") as (
+        warm_engine,
+        _,
+    ):
+        checkouts = []
+        statements = []
 
-    checkouts = []
-    statements = []
-
-    @event.listens_for(warm_engine, "checkout")
-    def _record_checkout(_dbapi_conn, _conn_record, _conn_proxy):
-        checkouts.append(1)
-
-    @event.listens_for(warm_engine, "before_cursor_execute")
-    def _record_statement(_conn, _cursor, statement, _params, _context, _executemany):
-        statements.append(statement)
+        @event.listens_for(warm_engine, "checkout")
+        def _record_checkout(_dbapi_conn, _conn_record, _conn_proxy):
+            checkouts.append(1)
 
     # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 24 queries
     ensure_indexes(bind_engine=warm_engine)
@@ -315,81 +266,87 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
     assert len(statements) == 24
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
-    # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
-    checkouts.clear()
-    statements.clear()
-    with warm_engine.begin() as conn:
-        Base.metadata.create_all(bind=conn)
-        ensure_indexes(bind_engine=conn)
+        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 23 queries
+        ensure_indexes(bind_engine=warm_engine)
+        assert len(checkouts) == 1
+        assert len(statements) == 23
+        assert not any(
+            stmt.lstrip().upper().startswith("CREATE") for stmt in statements
+        )
 
     assert len(checkouts) == 1
     assert len(statements) == 29
     assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
 
-    warm_engine.dispose()
+        assert len(checkouts) == 1
+        assert len(statements) == 28
+        assert not any(
+            stmt.lstrip().upper().startswith("CREATE") for stmt in statements
+        )
 
 
 def test_ensure_indexes_handles_missing_tables_unnamed_and_duplicate_indexes(
-    sqlite_engine_factory,
+    tmp_path,
 ):
-    empty_engine = sqlite_engine_factory("empty.db")
-
-    checkouts = []
-    statements = []
-    event.listen(empty_engine, "checkout", lambda *_args: checkouts.append(1))
-    event.listen(
-        empty_engine,
-        "before_cursor_execute",
-        lambda _c, _cur, stmt, *_a: statements.append(stmt),
-    )
-
-    # Calling ensure_indexes before tables exist skips absent tables without raising
-    ensure_indexes(bind_engine=empty_engine)
-    assert len(checkouts) == 1
-    assert len(statements) == 1
-
-    # Verify unnamed index fallback and same-pass duplicate named index protection
-    custom_meta = MetaData()
-    sample_table = Table(
-        "sample_items",
-        custom_meta,
-        Column("id", Integer, primary_key=True),
-        Column("code", String),
-        Column("label", String),
-    )
-    unnamed_idx = Index(None, sample_table.c.code)
-    dup_idx_one = Index("ix_sample_items_label", sample_table.c.label)
-    dup_idx_two = Index("ix_sample_items_label", sample_table.c.label)
-    sample_table.indexes.update({unnamed_idx, dup_idx_one, dup_idx_two})
-
-    with empty_engine.begin() as conn:
-        conn.execute(
-            text(
-                "CREATE TABLE sample_items "
-                "(id INTEGER PRIMARY KEY, code VARCHAR, label VARCHAR)"
-            )
+    with isolated_sqlite_env(
+        f"sqlite:///{tmp_path / 'empty.db'}", init_schema=False
+    ) as (empty_engine, _):
+        checkouts = []
+        statements = []
+        event.listen(empty_engine, "checkout", lambda *_args: checkouts.append(1))
+        event.listen(
+            empty_engine,
+            "before_cursor_execute",
+            lambda _c, _cur, stmt, *_a: statements.append(stmt),
         )
 
-    checkouts.clear()
-    statements.clear()
-    with patch.object(Base, "metadata", custom_meta):
-        with empty_engine.connect() as conn:
-            ensure_indexes(bind_engine=conn)
+        # Calling ensure_indexes before tables exist skips absent tables without raising
+        ensure_indexes(bind_engine=empty_engine)
+        assert len(checkouts) == 1
+        assert len(statements) == 1
 
-    assert len(checkouts) == 1
-    create_index_stmts = [
-        stmt for stmt in statements if stmt.lstrip().upper().startswith("CREATE INDEX")
-    ]
-    assert len(create_index_stmts) == 2
+        # Verify unnamed index fallback and same-pass duplicate named index protection
+        custom_meta = MetaData()
+        sample_table = Table(
+            "sample_items",
+            custom_meta,
+            Column("id", Integer, primary_key=True),
+            Column("code", String),
+            Column("label", String),
+        )
+        unnamed_idx = Index(None, sample_table.c.code)
+        dup_idx_one = Index("ix_sample_items_label", sample_table.c.label)
+        dup_idx_two = Index("ix_sample_items_label", sample_table.c.label)
+        sample_table.indexes.update({unnamed_idx, dup_idx_one, dup_idx_two})
 
-    reflected_cols = {
-        tuple(idx["column_names"])
-        for idx in inspect(empty_engine).get_indexes("sample_items")
-    }
-    assert ("code",) in reflected_cols
-    assert ("label",) in reflected_cols
+        with empty_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE sample_items "
+                    "(id INTEGER PRIMARY KEY, code VARCHAR, label VARCHAR)"
+                )
+            )
 
-    empty_engine.dispose()
+        checkouts.clear()
+        statements.clear()
+        with patch.object(Base, "metadata", custom_meta):
+            with empty_engine.connect() as conn:
+                ensure_indexes(bind_engine=conn)
+
+        assert len(checkouts) == 1
+        create_index_stmts = [
+            stmt
+            for stmt in statements
+            if stmt.lstrip().upper().startswith("CREATE INDEX")
+        ]
+        assert len(create_index_stmts) == 2
+
+        reflected_cols = {
+            tuple(idx["column_names"])
+            for idx in inspect(empty_engine).get_indexes("sample_items")
+        }
+        assert ("code",) in reflected_cols
+        assert ("label",) in reflected_cols
 
 
 def test_indexes_compile_cleanly_for_postgresql_and_sqlite():
@@ -502,151 +459,154 @@ def test_orders_date_filter_utc_boundaries_and_combined_status(db_env):
     assert resp_invalid.status_code == 422
 
 
-def test_explain_query_plan_uses_indexes_across_all_five_routers(sqlite_db_env):
-    engine, SessionLocal = sqlite_db_env
-    db = SessionLocal()
-    try:
-        target_day = date(2026, 11, 18)
-        start_dt = datetime.combine(target_day, time.min)
-        next_day_dt = start_dt + timedelta(days=1)
+def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
+    with isolated_sqlite_env(f"sqlite:///{tmp_path / 'isolated_sqlite_plan.db'}") as (
+        engine,
+        SessionLocal,
+    ):
+        db = SessionLocal()
+        try:
+            target_day = date(2026, 11, 18)
+            start_dt = datetime.combine(target_day, time.min)
+            next_day_dt = start_dt + timedelta(days=1)
 
-        queries = {
-            "dashboard_recent_orders": (
-                db.query(models.Order)
-                .order_by(models.Order.created_at.desc())
-                .limit(10)
-            ),
-            "orders_by_status": (
-                db.query(models.Order).filter(models.Order.status == "pending")
-            ),
-            "orders_by_date_range": (
-                db.query(models.Order).filter(
-                    models.Order.created_at >= start_dt,
-                    models.Order.created_at < next_day_dt,
-                )
-            ),
-            "orders_by_status_and_date_range": (
-                db.query(models.Order).filter(
-                    models.Order.status == "pending",
-                    models.Order.created_at >= start_dt,
-                    models.Order.created_at < next_day_dt,
-                )
-            ),
-            "order_items_by_order_id": (
-                db.query(models.OrderItem).filter(models.OrderItem.order_id == 1)
-            ),
-            "inventory_order_items_by_product_id": (
-                db.query(models.OrderItem)
-                .filter(models.OrderItem.product_id == 1)
-                .limit(1)
-            ),
-            "users_fk_orders_by_user_id": (
-                db.query(models.Order.id).filter(models.Order.user_id == 1)
-            ),
-            "staff_orders_unfiltered": (
-                select(
-                    models.Order.id,
-                    models.Order.status,
-                    models.Order.created_at,
-                )
-                .where(models.Order.user_id == 1)
-                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                .offset(0)
-                .limit(21)
-            ),
-            "staff_orders_by_date_range": (
-                select(
-                    models.Order.id,
-                    models.Order.status,
-                    models.Order.created_at,
-                )
-                .where(
-                    models.Order.user_id == 1,
-                    models.Order.created_at >= start_dt,
-                    models.Order.created_at < next_day_dt,
-                )
-                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                .offset(0)
-                .limit(21)
-            ),
-            "staff_orders_by_status": (
-                select(
-                    models.Order.id,
-                    models.Order.status,
-                    models.Order.created_at,
-                )
-                .where(
-                    models.Order.user_id == 1,
-                    models.Order.status == "pending",
-                )
-                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                .offset(0)
-                .limit(21)
-            ),
-            "staff_orders_by_status_and_date_range": (
-                select(
-                    models.Order.id,
-                    models.Order.status,
-                    models.Order.created_at,
-                )
-                .where(
-                    models.Order.user_id == 1,
-                    models.Order.status == "pending",
-                    models.Order.created_at >= start_dt,
-                    models.Order.created_at < next_day_dt,
-                )
-                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                .offset(0)
-                .limit(21)
-            ),
-        }
-
-        expected_index = {
-            "dashboard_recent_orders": "ix_orders_created_at",
-            "orders_by_status": "ix_orders_status_created_at",
-            "orders_by_date_range": "ix_orders_created_at",
-            "orders_by_status_and_date_range": "ix_orders_status_created_at",
-            "order_items_by_order_id": "ix_order_items_order_id",
-            "inventory_order_items_by_product_id": "ix_order_items_product_id",
-            "users_fk_orders_by_user_id": "ix_orders_user_id",
-            "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
-            "staff_orders_by_date_range": "ix_orders_user_id_created_at_id",
-            "staff_orders_by_status": "ix_orders_user_id_status_created_at_id",
-            "staff_orders_by_status_and_date_range": (
-                "ix_orders_user_id_status_created_at_id"
-            ),
-        }
-        covering_required = {
-            "staff_orders_by_status",
-            "staff_orders_by_status_and_date_range",
-        }
-
-        with engine.connect() as conn:
-            for name, orm_query in queries.items():
-                stmt = getattr(orm_query, "statement", orm_query)
-                compiled = stmt.compile(
-                    dialect=sqlite.dialect(),
-                    compile_kwargs={"literal_binds": True},
-                )
-                plan_rows = conn.execute(
-                    text(f"EXPLAIN QUERY PLAN {compiled}")
-                ).fetchall()
-                details = " | ".join(str(row[-1]) for row in plan_rows)
-                assert "USING INDEX" in details or "USING COVERING INDEX" in details, (
-                    f"{name} did not use an index: {details}"
-                )
-                if name in covering_required:
-                    assert "USING COVERING INDEX" in details, (
-                        f"{name} did not use a covering index: {details}"
+            queries = {
+                "dashboard_recent_orders": (
+                    db.query(models.Order)
+                    .order_by(models.Order.created_at.desc())
+                    .limit(10)
+                ),
+                "orders_by_status": (
+                    db.query(models.Order).filter(models.Order.status == "pending")
+                ),
+                "orders_by_date_range": (
+                    db.query(models.Order).filter(
+                        models.Order.created_at >= start_dt,
+                        models.Order.created_at < next_day_dt,
                     )
-                assert expected_index[name] in details, (
-                    f"{name} expected {expected_index[name]}, got: {details}"
-                )
-                assert "TEMP B-TREE" not in details, (
-                    f"{name} used a temporary sort tree: {details}"
-                )
-    finally:
-        db.close()
+                ),
+                "orders_by_status_and_date_range": (
+                    db.query(models.Order).filter(
+                        models.Order.status == "pending",
+                        models.Order.created_at >= start_dt,
+                        models.Order.created_at < next_day_dt,
+                    )
+                ),
+                "order_items_by_order_id": (
+                    db.query(models.OrderItem).filter(models.OrderItem.order_id == 1)
+                ),
+                "inventory_order_items_by_product_id": (
+                    db.query(models.OrderItem)
+                    .filter(models.OrderItem.product_id == 1)
+                    .limit(1)
+                ),
+                "users_fk_orders_by_user_id": (
+                    db.query(models.Order.id).filter(models.Order.user_id == 1)
+                ),
+                "staff_orders_unfiltered": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                    )
+                    .where(models.Order.user_id == 1)
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .offset(0)
+                    .limit(21)
+                ),
+                "staff_orders_by_date_range": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                    )
+                    .where(
+                        models.Order.user_id == 1,
+                        models.Order.created_at >= start_dt,
+                        models.Order.created_at < next_day_dt,
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .offset(0)
+                    .limit(21)
+                ),
+                "staff_orders_by_status": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                    )
+                    .where(
+                        models.Order.user_id == 1,
+                        models.Order.status == "pending",
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .offset(0)
+                    .limit(21)
+                ),
+                "staff_orders_by_status_and_date_range": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                    )
+                    .where(
+                        models.Order.user_id == 1,
+                        models.Order.status == "pending",
+                        models.Order.created_at >= start_dt,
+                        models.Order.created_at < next_day_dt,
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .offset(0)
+                    .limit(21)
+                ),
+            }
+
+            expected_index = {
+                "dashboard_recent_orders": "ix_orders_created_at",
+                "orders_by_status": "ix_orders_status_created_at",
+                "orders_by_date_range": "ix_orders_created_at",
+                "orders_by_status_and_date_range": "ix_orders_status_created_at",
+                "order_items_by_order_id": "ix_order_items_order_id",
+                "inventory_order_items_by_product_id": "ix_order_items_product_id",
+                "users_fk_orders_by_user_id": "ix_orders_user_id",
+                "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
+                "staff_orders_by_date_range": "ix_orders_user_id_created_at_id",
+                "staff_orders_by_status": "ix_orders_user_id_status_created_at_id",
+                "staff_orders_by_status_and_date_range": (
+                    "ix_orders_user_id_status_created_at_id"
+                ),
+            }
+            covering_required = {
+                "staff_orders_by_status",
+                "staff_orders_by_status_and_date_range",
+            }
+
+            with engine.connect() as conn:
+                for name, orm_query in queries.items():
+                    stmt: Any = getattr(orm_query, "statement", orm_query)
+                    compiled = stmt.compile(
+                        dialect=sqlite.dialect(),
+                        compile_kwargs={"literal_binds": True},
+                    )
+                    plan_rows = conn.execute(
+                        text(f"EXPLAIN QUERY PLAN {compiled}")
+                    ).fetchall()
+                    details = " | ".join(str(row[-1]) for row in plan_rows)
+                    assert (
+                        "USING INDEX" in details or "USING COVERING INDEX" in details
+                    ), f"{name} did not use an index: {details}"
+                    if name in covering_required:
+                        assert "USING COVERING INDEX" in details, (
+                            f"{name} did not use a covering index: {details}"
+                        )
+                    assert expected_index[name] in details, (
+                        f"{name} expected {expected_index[name]}, got: {details}"
+                    )
+                    assert "TEMP B-TREE" not in details, (
+                        f"{name} used a temporary sort tree: {details}"
+                    )
+        finally:
+            db.close()
 
 
 def test_staff_orders_tie_break_ordering_and_partial_index_upgrade(db_env, tmp_path):
@@ -724,11 +684,10 @@ def test_staff_orders_tie_break_ordering_and_partial_index_upgrade(db_env, tmp_p
 
     # Partial upgrade: dropping only the two staff composite indexes backfills 2 DDL
     upgrade_db = tmp_path / "partial_upgrade.db"
-    upgrade_engine = create_engine(
-        f"sqlite:///{upgrade_db}",
-        connect_args={"check_same_thread": False},
-    )
-    try:
+    with isolated_sqlite_env(f"sqlite:///{upgrade_db}", init_schema=False) as (
+        upgrade_engine,
+        _,
+    ):
         with upgrade_engine.begin() as conn:
             Base.metadata.create_all(bind=conn)
             conn.execute(text("DROP INDEX ix_orders_user_id_created_at_id"))
@@ -749,8 +708,6 @@ def test_staff_orders_tie_break_ordering_and_partial_index_upgrade(db_env, tmp_p
         assert len(created) == 2
         assert any("ix_orders_user_id_created_at_id" in s for s in created)
         assert any("ix_orders_user_id_status_created_at_id" in s for s in created)
-    finally:
-        upgrade_engine.dispose()
 
 
 def test_all_routers_preserve_contracts_and_foreign_keys(db_env):

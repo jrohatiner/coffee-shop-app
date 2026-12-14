@@ -7,48 +7,37 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, inspect, select, text
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
 os.environ.setdefault("JWT_SECRET", "test-secret-key-for-sales-rollups-12345")
 
-from app import auth, database, models, sales_rollups, schemas  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
+from app import auth, models, sales_rollups, schemas  # noqa: E402
+from app.database import Base  # noqa: E402
 from app.main import app, ensure_indexes  # noqa: E402
 from app.websockets import flush_broadcast_queue, sio  # noqa: E402
-from tests.harness import build_test_engine, reset_test_database  # noqa: E402
+from tests.harness import (  # noqa: E402
+    auth_headers,
+    bind_app_database,
+    isolated_db_env,
+    isolated_sqlite_env,
+    override_app_db,
+)
 
 
 @pytest.fixture
 def rollup_env(tmp_path):
     db_file = tmp_path / "sales_rollups.db"
-    engine = build_test_engine(f"sqlite:///{db_file}")
-    reset_test_database(engine)
-    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-    def override_get_db():
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    previous_overrides = dict(app.dependency_overrides)
-    app.dependency_overrides[get_db] = override_get_db
-    client = TestClient(app)
-    try:
-        yield engine, TestingSessionLocal, client
-    finally:
-        app.dependency_overrides.clear()
-        app.dependency_overrides.update(previous_overrides)
-        engine.dispose()
+    with isolated_db_env(f"sqlite:///{db_file}") as (engine, TestingSessionLocal):
+        with override_app_db(app, TestingSessionLocal):
+            client = TestClient(app)
+            yield engine, TestingSessionLocal, client
 
 
 def _manager_headers(username: str = "rollup_mgr") -> dict[str, str]:
-    token = auth.create_access_token({"sub": username, "is_manager": True})
-    return {"Authorization": f"Bearer {token}"}
+    return auth_headers(username, is_manager=True)
 
 
 def _live_totals(db: Session) -> tuple[float, dict[str, list[tuple[str, float]]]]:
@@ -256,11 +245,10 @@ def test_rollups_stay_exact_across_create_cancel_status_update_and_price_change(
 
 def test_idempotent_startup_backfill_and_legacy_schema_upgrade(tmp_path):
     legacy_db = tmp_path / "legacy_rollups.db"
-    engine = create_engine(
-        f"sqlite:///{legacy_db}",
-        connect_args={"check_same_thread": False},
-    )
-    try:
+    with isolated_sqlite_env(f"sqlite:///{legacy_db}", init_schema=False) as (
+        engine,
+        SessionLocal,
+    ):
         # Simulate an older database with sales_reports missing active_order_count
         # and a non-unique ix_sales_reports_report_type_created_at index.
         with engine.begin() as conn:
@@ -361,7 +349,6 @@ def test_idempotent_startup_backfill_and_legacy_schema_upgrade(tmp_path):
         indexes = {idx["name"]: idx for idx in inspector.get_indexes("sales_reports")}
         assert indexes["ix_sales_reports_report_type_created_at"]["unique"]
 
-        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
         db = SessionLocal()
         try:
             lifetime = db.scalars(
@@ -379,21 +366,11 @@ def test_idempotent_startup_backfill_and_legacy_schema_upgrade(tmp_path):
             assert sales_rollups.backfill_sales_reports(db) is False
         finally:
             db.close()
-    finally:
-        engine.dispose()
 
 
 def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp_path):
     db_file = tmp_path / "explain_rollups.db"
-    engine = create_engine(
-        f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False},
-    )
-    try:
-        with engine.begin() as conn:
-            Base.metadata.create_all(bind=conn)
-            ensure_indexes(bind_engine=conn)
-
+    with isolated_sqlite_env(f"sqlite:///{db_file}") as (engine, _):
         dashboard_stmt = select(models.SalesReport.total_sales).where(
             models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
             models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
@@ -477,122 +454,118 @@ def test_concurrent_order_writes_and_cancellations_keep_rollups_exact(
     tmp_path, monkeypatch
 ):
     db_file = tmp_path / "concurrent_rollups.db"
-    test_engine = build_test_engine(
-        f"sqlite:///{db_file}",
-        sqlite_connect_args={"timeout": 30.0},
-        poolclass=QueuePool,
-        pool_size=5,
-        max_overflow=10,
-        pool_timeout=5.0,
-    )
-    if test_engine.dialect.name == "sqlite":
-
-        @event.listens_for(test_engine, "connect")
-        def _set_wal(dbapi_conn: Any, _record: Any) -> None:
-            cursor = dbapi_conn.cursor()
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.execute("PRAGMA busy_timeout=30000")
-            cursor.close()
-
-    TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-    monkeypatch.setattr(database, "engine", test_engine)
-    monkeypatch.setattr(database, "SessionLocal", TestSessionLocal)
 
     async def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(sio, "emit", _noop_emit)
-    reset_test_database(test_engine)
 
-    db = TestSessionLocal()
-    try:
-        mgr = models.User(
-            username="conc_mgr",
-            hashed_password=auth.get_password_hash("pw"),
-            is_manager=True,
-        )
-        p1 = models.Product(name="Americano", price=3.50, stock=500)
-        p2 = models.Product(name="Cappuccino", price=4.75, stock=500)
-        db.add_all([mgr, p1, p2])
-        db.commit()
-        p1_id, p2_id = p1.id, p2.id
-    finally:
-        db.close()
-
-    headers = _manager_headers("conc_mgr")
-
-    async def _exercise_concurrency() -> None:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client:
-            # 1. Create 16 orders concurrently
-            create_tasks = [
-                asyncio.create_task(
-                    client.post(
-                        "/orders/",
-                        json={
-                            "status": "pending",
-                            "items": [
-                                {"product_id": p1_id, "quantity": (idx % 3) + 1},
-                                {"product_id": p2_id, "quantity": 1},
-                            ],
-                        },
-                        headers=headers,
-                    )
-                )
-                for idx in range(16)
-            ]
-            create_resps = await asyncio.gather(*create_tasks)
-            assert all(r.status_code == 200 for r in create_resps)
-            order_ids = [r.json()["id"] for r in create_resps]
-
-            # 2. Simultaneously cancel half of them AND create 8 more orders
-            cancel_tasks = [
-                asyncio.create_task(
-                    client.post(f"/orders/{oid}/cancel", headers=headers)
-                )
-                for oid in order_ids[:8]
-            ]
-            more_create_tasks = [
-                asyncio.create_task(
-                    client.post(
-                        "/orders/",
-                        json={
-                            "status": "pending",
-                            "items": [{"product_id": p2_id, "quantity": 2}],
-                        },
-                        headers=headers,
-                    )
-                )
-                for _ in range(8)
-            ]
-            mixed_resps = await asyncio.gather(*cancel_tasks, *more_create_tasks)
-            assert all(r.status_code == 200 for r in mixed_resps)
-            await flush_broadcast_queue()
-
-            # 3. Verify dashboard and all report buckets match live SQL totals exactly
-            dash = await client.get("/dashboard/summary", headers=headers)
-            assert dash.status_code == 200
-
-            check_db = TestSessionLocal()
+    with isolated_db_env(
+        f"sqlite:///{db_file}",
+        sqlite_connect_args={"timeout": 30.0},
+        sqlite_wal=True,
+        sqlite_synchronous_normal=True,
+        sqlite_busy_timeout_ms=30000,
+        poolclass=QueuePool,
+        pool_size=5,
+        max_overflow=10,
+        pool_timeout=5.0,
+    ) as (test_engine, TestSessionLocal):
+        with bind_app_database(test_engine, TestSessionLocal):
+            db = TestSessionLocal()
             try:
-                expected_total, expected_by_type = _live_totals(check_db)
+                mgr = models.User(
+                    username="conc_mgr",
+                    hashed_password=auth.get_password_hash("pw"),
+                    is_manager=True,
+                )
+                p1 = models.Product(name="Americano", price=3.50, stock=500)
+                p2 = models.Product(name="Cappuccino", price=4.75, stock=500)
+                db.add_all([mgr, p1, p2])
+                db.commit()
+                p1_id, p2_id = p1.id, p2.id
             finally:
-                check_db.close()
+                db.close()
 
-            assert dash.json()["totalSales"] == expected_total
-            for rtype in sales_rollups.PERIOD_REPORT_TYPES:
-                rep = await client.get(f"/reports/{rtype}?limit=100", headers=headers)
-                assert rep.status_code == 200
-                actual = [(r["created_at"], r["total_sales"]) for r in rep.json()]
-                assert actual == expected_by_type[rtype]
+            headers = _manager_headers("conc_mgr")
 
-    try:
-        asyncio.run(_exercise_concurrency())
-    finally:
-        test_engine.dispose()
+            async def _exercise_concurrency() -> None:
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://testserver"
+                ) as client:
+                    # 1. Create 16 orders concurrently
+                    create_tasks = [
+                        asyncio.create_task(
+                            client.post(
+                                "/orders/",
+                                json={
+                                    "status": "pending",
+                                    "items": [
+                                        {
+                                            "product_id": p1_id,
+                                            "quantity": (idx % 3) + 1,
+                                        },
+                                        {"product_id": p2_id, "quantity": 1},
+                                    ],
+                                },
+                                headers=headers,
+                            )
+                        )
+                        for idx in range(16)
+                    ]
+                    create_resps = await asyncio.gather(*create_tasks)
+                    assert all(r.status_code == 200 for r in create_resps)
+                    order_ids = [r.json()["id"] for r in create_resps]
+
+                    # 2. Simultaneously cancel half of them AND create 8 more orders
+                    cancel_tasks = [
+                        asyncio.create_task(
+                            client.post(f"/orders/{oid}/cancel", headers=headers)
+                        )
+                        for oid in order_ids[:8]
+                    ]
+                    more_create_tasks = [
+                        asyncio.create_task(
+                            client.post(
+                                "/orders/",
+                                json={
+                                    "status": "pending",
+                                    "items": [{"product_id": p2_id, "quantity": 2}],
+                                },
+                                headers=headers,
+                            )
+                        )
+                        for _ in range(8)
+                    ]
+                    mixed_resps = await asyncio.gather(
+                        *cancel_tasks, *more_create_tasks
+                    )
+                    assert all(r.status_code == 200 for r in mixed_resps)
+                    await flush_broadcast_queue()
+
+                    # 3. Verify dashboard and all report buckets match live SQL totals
+                    dash = await client.get("/dashboard/summary", headers=headers)
+                    assert dash.status_code == 200
+
+                    check_db = TestSessionLocal()
+                    try:
+                        expected_total, expected_by_type = _live_totals(check_db)
+                    finally:
+                        check_db.close()
+
+                    assert dash.json()["totalSales"] == expected_total
+                    for rtype in sales_rollups.PERIOD_REPORT_TYPES:
+                        rep = await client.get(
+                            f"/reports/{rtype}?limit=100", headers=headers
+                        )
+                        assert rep.status_code == 200
+                        actual = [
+                            (r["created_at"], r["total_sales"]) for r in rep.json()
+                        ]
+                        assert actual == expected_by_type[rtype]
+
+            asyncio.run(_exercise_concurrency())
 
 
 def test_multi_day_price_update_reconciles_all_affected_buckets(rollup_env):
