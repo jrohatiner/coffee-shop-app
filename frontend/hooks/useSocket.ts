@@ -319,8 +319,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     let activeInstance: SocketWithManager | null = null
     let cleanupListeners: (() => void) | null = null
 
-    setStatus('connecting')
-
     void import('socket.io-client')
       .then(({ io }) => {
         if (disposed) {
@@ -331,8 +329,8 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           createSharedSocketOptions(activeToken)
         ) as SocketWithManager
         activeInstance = s
-        setActiveSocket(s)
         socketRef.current = s
+        setActiveSocket(s)
         setStatus(s.connected ? 'connected' : 'connecting')
 
         const handleConnect = () => {
