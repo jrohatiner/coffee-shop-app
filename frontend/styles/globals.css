@@ -2,6 +2,10 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: light;
+}
+
 body {
   background-color: var(--color-surface-page);
   color: var(--color-ink-primary);
@@ -17,6 +21,11 @@ body {
     display: block;
     min-width: 0;
     border-width: 0;
+
+    @container table-reflow (width >= 40rem) {
+      display: table;
+      border-width: 1px;
+    }
   }
 
   .table-reflow-head {
@@ -29,49 +38,8 @@ body {
     clip-path: inset(50%);
     white-space: nowrap;
     border-width: 0;
-  }
 
-  .table-reflow-body {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .table-reflow-row {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    padding: 0.75rem;
-    background-color: var(--color-surface-card);
-    border-width: 1px;
-    border-radius: 0.25rem;
-  }
-
-  .table-reflow-cell {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    min-width: 0;
-    overflow-wrap: break-word;
-  }
-
-  .table-reflow-cell-labeled::before {
-    content: attr(data-label);
-    font-size: 0.75rem;
-    line-height: 1rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.025em;
-    color: var(--color-ink-muted);
-  }
-
-  @container table-reflow (min-width: 40rem) {
-    .table-reflow-table {
-      display: table;
-      border-width: 1px;
-    }
-
-    .table-reflow-head {
+    @container table-reflow (width >= 40rem) {
       position: static;
       display: table-header-group;
       width: auto;
@@ -82,13 +50,29 @@ body {
       clip-path: none;
       white-space: normal;
     }
+  }
 
-    .table-reflow-body {
+  .table-reflow-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+
+    @container table-reflow (width >= 40rem) {
       display: table-row-group;
       gap: 0;
     }
+  }
 
-    .table-reflow-row {
+  .table-reflow-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    background-color: var(--color-surface-card);
+    border-width: 1px;
+    border-radius: 0.25rem;
+
+    @container table-reflow (width >= 40rem) {
       display: table-row;
       gap: 0;
       padding: 0;
@@ -96,21 +80,43 @@ body {
       border-width: 0;
       border-radius: 0;
     }
+  }
 
+  .table-reflow-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    overflow-wrap: break-word;
+
+    @container table-reflow (width >= 40rem) {
+      display: table-cell;
+    }
+  }
+
+  .table-reflow-cell-labeled {
+    &::before {
+      content: attr(data-label);
+      font-size: 0.75rem;
+      line-height: 1rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.025em;
+      color: var(--color-ink-muted);
+
+      @container table-reflow (width >= 40rem) {
+        content: none;
+      }
+    }
+  }
+
+  @container table-reflow (width >= 40rem) {
     .table-reflow-head-row {
       display: table-row;
     }
 
     .table-reflow-head-cell {
       display: table-cell;
-    }
-
-    .table-reflow-cell {
-      display: table-cell;
-    }
-
-    .table-reflow-cell-labeled::before {
-      content: none;
     }
   }
 
@@ -122,10 +128,8 @@ body {
   .order-creator-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-  }
 
-  @container order-creator (min-width: 48rem) {
-    .order-creator-grid {
+    @container order-creator (width >= 48rem) {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
