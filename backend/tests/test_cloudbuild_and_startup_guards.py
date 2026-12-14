@@ -510,6 +510,140 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
     assert len(artifact_names) >= 2
     assert len(set(artifact_names)) == len(artifact_names)
 
+    cb_cfg = yaml.safe_load(CLOUDBUILD_PATH.read_text())
+    cb_subs = cb_cfg["substitutions"]
+    cb_deploy_args = cb_cfg["steps"][-1]["args"]
+    assert "--concurrency=${_RUN_CONCURRENCY}" in cb_deploy_args
+
+    deploy_steps = deploy_job["steps"]
+    validate_step = next(s for s in deploy_steps if s.get("id") == "validate")
+    deploy_step = next(
+        s
+        for s in deploy_steps
+        if s.get("name") == "Deploy attested digest to Cloud Run"
+    )
+    pool_var_map = {
+        "RUN_CONCURRENCY": ("_RUN_CONCURRENCY", "run_concurrency"),
+        "DB_POOL_SIZE": ("_DB_POOL_SIZE", "db_pool_size"),
+        "DB_MAX_OVERFLOW": ("_DB_MAX_OVERFLOW", "db_max_overflow"),
+        "DB_POOL_TIMEOUT": ("_DB_POOL_TIMEOUT", "db_pool_timeout"),
+        "DB_POOL_RECYCLE": ("_DB_POOL_RECYCLE", "db_pool_recycle"),
+        "DB_POOL_PRE_PING": ("_DB_POOL_PRE_PING", "db_pool_pre_ping"),
+    }
+    for env_name, (sub_name, output_name) in pool_var_map.items():
+        expected_default = cb_subs[sub_name]
+        assert (
+            validate_step["env"][env_name]
+            == f"${{{{ vars.{env_name} || '{expected_default}' }}}}"
+        )
+        assert f"{output_name}=%s" in validate_step["run"]
+        assert (
+            deploy_step["env"][env_name]
+            == f"${{{{ steps.validate.outputs.{output_name} }}}}"
+        )
+
+    deploy_run = deploy_step["run"]
+    assert '--concurrency="$RUN_CONCURRENCY"' in deploy_run
+    env_flag_match = re.search(r'--set-env-vars="([^"]+)"', deploy_run)
+    assert env_flag_match is not None
+    parsed_wf_env = _parse_gcloud_dict_flag(env_flag_match.group(1))
+    cb_env_flag = next(a for a in cb_deploy_args if a.startswith("--set-env-vars="))
+    parsed_cb_env = _parse_gcloud_dict_flag(cb_env_flag.split("=", 1)[1])
+    assert list(parsed_wf_env.keys()) == list(parsed_cb_env.keys())
+    assert parsed_wf_env == {
+        "INSTANCE_UNIX_SOCKET": "${CLOUD_SQL_INSTANCE}",
+        "APP_ENV": "production",
+        "DB_POOL_SIZE": "${DB_POOL_SIZE}",
+        "DB_MAX_OVERFLOW": "${DB_MAX_OVERFLOW}",
+        "DB_POOL_TIMEOUT": "${DB_POOL_TIMEOUT}",
+        "DB_POOL_RECYCLE": "${DB_POOL_RECYCLE}",
+        "DB_POOL_PRE_PING": "${DB_POOL_PRE_PING}",
+    }
+
+
+def _run_deploy_workflow_validate_step(
+    env_overrides: dict[str, str], github_output: Path
+) -> subprocess.CompletedProcess[str]:
+    if not DEPLOY_BACKEND_WORKFLOW_PATH.exists():
+        pytest.skip("deploy-backend.yml excluded from standalone container context")
+    cfg = yaml.safe_load(DEPLOY_BACKEND_WORKFLOW_PATH.read_text())
+    validate_step = next(
+        s for s in cfg["jobs"]["deploy"]["steps"] if s.get("id") == "validate"
+    )
+    base_env = {
+        "PATH": "/usr/bin:/bin",
+        "GITHUB_OUTPUT": str(github_output),
+        "GCP_PROJECT_ID": "prod-coffee-123",
+        "GCP_REGION": "us-central1",
+        "GCP_WORKLOAD_IDENTITY_PROVIDER": (
+            "projects/123456789/locations/global/"
+            "workloadIdentityPools/github/providers/actions"
+        ),
+        "GCP_SERVICE_ACCOUNT": VALID_BUILD_SA,
+        "GCP_RUN_SERVICE_ACCOUNT": VALID_RUN_SA,
+        "CLOUD_SQL_INSTANCE": "prod-coffee-123:us-central1:coffee-db",
+        "DB_URL_SECRET": "coffee-db-url",
+        "JWT_SECRET_NAME": "coffee-jwt-secret",
+        "RUN_CONCURRENCY": "40",
+        "DB_POOL_SIZE": "20",
+        "DB_MAX_OVERFLOW": "20",
+        "DB_POOL_TIMEOUT": "15",
+        "DB_POOL_RECYCLE": "1800",
+        "DB_POOL_PRE_PING": "true",
+        **env_overrides,
+    }
+    return subprocess.run(
+        ["bash", "-c", validate_step["run"]],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_deploy_backend_validate_step_exports_concurrency_and_pool_outputs(tmp_path):
+    github_output = tmp_path / "github_output.txt"
+    res = _run_deploy_workflow_validate_step({}, github_output)
+    assert res.returncode == 0, res.stderr
+    outputs = dict(
+        line.split("=", 1) for line in github_output.read_text().splitlines() if line
+    )
+    assert outputs["run_concurrency"] == "40"
+    assert outputs["db_pool_size"] == "20"
+    assert outputs["db_max_overflow"] == "20"
+    assert outputs["db_pool_timeout"] == "15"
+    assert outputs["db_pool_recycle"] == "1800"
+    assert outputs["db_pool_pre_ping"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("env_var", "bad_value"),
+    [
+        ("RUN_CONCURRENCY", "0"),
+        ("RUN_CONCURRENCY", "-10"),
+        ("RUN_CONCURRENCY", "abc"),
+        ("DB_POOL_SIZE", "0"),
+        ("DB_POOL_SIZE", "-5"),
+        ("DB_POOL_SIZE", "twenty"),
+        ("DB_MAX_OVERFLOW", "-1"),
+        ("DB_MAX_OVERFLOW", "1.5"),
+        ("DB_POOL_TIMEOUT", "0"),
+        ("DB_POOL_TIMEOUT", "-1"),
+        ("DB_POOL_RECYCLE", "-1"),
+        ("DB_POOL_RECYCLE", "30m"),
+        ("DB_POOL_PRE_PING", "yes"),
+        ("DB_POOL_PRE_PING", "1"),
+        ("DB_POOL_PRE_PING", ""),
+    ],
+)
+def test_deploy_backend_validate_step_rejects_invalid_pool_and_concurrency_vars(
+    tmp_path, env_var, bad_value
+):
+    github_output = tmp_path / "github_output.txt"
+    res = _run_deploy_workflow_validate_step({env_var: bad_value}, github_output)
+    assert res.returncode != 0
+    assert env_var in res.stderr
+
 
 @pytest.mark.parametrize(
     "prod_marker", [{"K_SERVICE": "coffee-backend"}, {"APP_ENV": "production"}]
