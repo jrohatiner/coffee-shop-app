@@ -310,7 +310,7 @@ export default function Reports() {
                     <div
                       role="status"
                       aria-live="polite"
-                      className="mt-4 text-sm text-gray-700"
+                      className="mt-4 text-sm text-ink-muted"
                     >
                       Loading {period} sales reports...
                     </div>
@@ -329,7 +329,7 @@ export default function Reports() {
                       <div
                         role="status"
                         aria-live="polite"
-                        className="mt-4 text-sm text-gray-700"
+                        className="mt-4 text-sm text-ink-muted"
                       >
                         No {period} sales reports available.
                       </div>
