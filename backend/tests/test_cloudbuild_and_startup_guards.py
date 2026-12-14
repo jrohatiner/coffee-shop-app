@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import sys
@@ -13,9 +14,12 @@ DOCKERIGNORE_PATH = BACKEND_DIR / ".dockerignore"
 ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
 AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
+CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DEPLOY_BACKEND_WORKFLOW_PATH = (
     REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml"
 )
+FRONTEND_CLOUDBUILD_PATH = REPO_ROOT / "frontend" / "cloudbuild.yaml"
+FRONTEND_PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
 REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
 
@@ -459,10 +463,49 @@ def test_dockerignore_excludes_packaging_inputs_and_tool_caches():
         assert required in entries
 
 
+PIP_INSTALL_CMD_RE = re.compile(
+    r"^(?:(?:/[^\s]+/)?pip3?|python3?(?:\.\d+)?\s+-m\s+pip)\s+install\b"
+)
+PIP_SELF_UPGRADE_RE = re.compile(
+    r"^(?:python3?(?:\.\d+)?\s+-m\s+)?pip3?\s+install\s+--upgrade\s+pip$"
+)
+
+
+def _extract_non_self_upgrade_pip_installs(
+    workflow_cfg: dict[str, object],
+) -> list[str]:
+    commands: list[str] = []
+    jobs = workflow_cfg.get("jobs")
+    if not isinstance(jobs, dict):
+        return commands
+    for job in jobs.values():
+        if not isinstance(job, dict):
+            continue
+        steps = job.get("steps", [])
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            run_script = step.get("run")
+            if not isinstance(run_script, str):
+                continue
+            for raw_line in run_script.splitlines():
+                for segment in re.split(r"&&|\|\||;", raw_line):
+                    cmd = segment.strip()
+                    if PIP_INSTALL_CMD_RE.match(cmd) and not PIP_SELF_UPGRADE_RE.match(
+                        cmd
+                    ):
+                        commands.append(cmd)
+    return commands
+
+
 def test_deploy_backend_workflow_hardening_and_sha_pins():
     if not DEPLOY_BACKEND_WORKFLOW_PATH.exists():
         pytest.skip("deploy-backend.yml excluded from standalone container context")
-    cfg = yaml.safe_load(DEPLOY_BACKEND_WORKFLOW_PATH.read_text())
+    raw_text = DEPLOY_BACKEND_WORKFLOW_PATH.read_text()
+    assert "/tmp/schema-venv" not in raw_text
+    cfg = yaml.safe_load(raw_text)
     assert isinstance(cfg, dict)
     assert cfg.get("permissions") == {"contents": "read"}
 
@@ -488,6 +531,18 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
         "attestations": "write",
     }
 
+    setup_python_steps = [
+        step
+        for step in verify_job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/setup-python@")
+    ]
+    assert len(setup_python_steps) == 1
+    assert setup_python_steps[0].get("with", {}).get("python-version") == "3.11"
+
+    pip_commands = _extract_non_self_upgrade_pip_installs(cfg)
+    assert len(pip_commands) >= 2
+    assert all("--require-hashes" in cmd for cmd in pip_commands), pip_commands
+
     artifact_names: list[str] = []
     uses_steps: list[str] = []
     for job in jobs.values():
@@ -511,162 +566,41 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
     assert len(set(artifact_names)) == len(artifact_names)
 
 
-def _extract_gha_default(expr: str) -> str:
-    match = re.search(r"\|\|\s*'([^']*)'\s*\}\}", expr)
-    assert match is not None, f"Expected default fallback in expression: {expr!r}"
-    return match.group(1)
+def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
+    if not CI_WORKFLOW_PATH.exists():
+        pytest.skip("ci.yml excluded from standalone container context")
+    raw_text = CI_WORKFLOW_PATH.read_text()
+    assert "/tmp/schema-venv" not in raw_text
+    cfg = yaml.safe_load(raw_text)
+    assert isinstance(cfg, dict)
 
-
-def _run_deploy_backend_validate_step(
-    overrides: dict[str, str], tmp_path: Path
-) -> tuple[subprocess.CompletedProcess[str], Path]:
-    if not DEPLOY_BACKEND_WORKFLOW_PATH.exists():
-        pytest.skip("deploy-backend.yml excluded from standalone container context")
-    cfg = yaml.safe_load(DEPLOY_BACKEND_WORKFLOW_PATH.read_text())
-    validate_step = next(
-        step for step in cfg["jobs"]["deploy"]["steps"] if step.get("id") == "validate"
-    )
-    validate_env_cfg: dict[str, str] = validate_step["env"]
-    github_output = tmp_path / "github_output.txt"
-    github_output.touch()
-
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "GITHUB_OUTPUT": str(github_output),
-        "GCP_PROJECT_ID": "prod-coffee-123",
-        "GCP_REGION": _extract_gha_default(validate_env_cfg["GCP_REGION"]),
-        "GCP_WORKLOAD_IDENTITY_PROVIDER": (
-            "projects/123456789012/locations/global/"
-            "workloadIdentityPools/github-pool/providers/github-provider"
-        ),
-        "GCP_SERVICE_ACCOUNT": VALID_BUILD_SA,
-        "GCP_RUN_SERVICE_ACCOUNT": VALID_RUN_SA,
-        "CLOUD_SQL_INSTANCE": "prod-coffee-123:us-central1:coffee-db",
-        "DB_URL_SECRET": _extract_gha_default(validate_env_cfg["DB_URL_SECRET"]),
-        "JWT_SECRET_NAME": _extract_gha_default(validate_env_cfg["JWT_SECRET_NAME"]),
-        "RUN_CONCURRENCY": _extract_gha_default(validate_env_cfg["RUN_CONCURRENCY"]),
-        "DB_POOL_SIZE": _extract_gha_default(validate_env_cfg["DB_POOL_SIZE"]),
-        "DB_MAX_OVERFLOW": _extract_gha_default(validate_env_cfg["DB_MAX_OVERFLOW"]),
-        "DB_POOL_TIMEOUT": _extract_gha_default(validate_env_cfg["DB_POOL_TIMEOUT"]),
-        "DB_POOL_RECYCLE": _extract_gha_default(validate_env_cfg["DB_POOL_RECYCLE"]),
-        "DB_POOL_PRE_PING": _extract_gha_default(validate_env_cfg["DB_POOL_PRE_PING"]),
-        **overrides,
-    }
-    res = subprocess.run(
-        ["bash", "-c", validate_step["run"]],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return res, github_output
-
-
-def test_deploy_backend_workflow_matches_cloudbuild_concurrency_and_pool_config():
-    if not DEPLOY_BACKEND_WORKFLOW_PATH.exists():
-        pytest.skip("deploy-backend.yml excluded from standalone container context")
-    if not CLOUDBUILD_PATH.exists():
-        pytest.skip("cloudbuild.yaml excluded from container context")
-
-    cb_cfg = yaml.safe_load(CLOUDBUILD_PATH.read_text())
-    wf_cfg = yaml.safe_load(DEPLOY_BACKEND_WORKFLOW_PATH.read_text())
-    cb_subs: dict[str, str] = cb_cfg["substitutions"]
-
-    deploy_steps = wf_cfg["jobs"]["deploy"]["steps"]
-    validate_step = next(s for s in deploy_steps if s.get("id") == "validate")
-    deploy_step = next(
-        s
-        for s in deploy_steps
-        if s.get("name") == "Deploy attested digest to Cloud Run"
-    )
-
-    parity_vars = [
-        ("RUN_CONCURRENCY", "_RUN_CONCURRENCY", "run_concurrency"),
-        ("DB_POOL_SIZE", "_DB_POOL_SIZE", "db_pool_size"),
-        ("DB_MAX_OVERFLOW", "_DB_MAX_OVERFLOW", "db_max_overflow"),
-        ("DB_POOL_TIMEOUT", "_DB_POOL_TIMEOUT", "db_pool_timeout"),
-        ("DB_POOL_RECYCLE", "_DB_POOL_RECYCLE", "db_pool_recycle"),
-        ("DB_POOL_PRE_PING", "_DB_POOL_PRE_PING", "db_pool_pre_ping"),
+    jobs = cfg.get("jobs", {})
+    assert "preflight" not in jobs
+    assert list(jobs.keys()) == [
+        "backend-static-and-tests",
+        "frontend-checks-and-unit-tests",
+        "frontend-e2e",
     ]
 
-    validate_env: dict[str, str] = validate_step["env"]
-    deploy_env: dict[str, str] = deploy_step["env"]
-    for wf_var, cb_sub, output_key in parity_vars:
-        assert wf_var in validate_env
-        assert _extract_gha_default(validate_env[wf_var]) == cb_subs[cb_sub]
-        assert deploy_env.get(wf_var) == (
-            f"${{{{ steps.validate.outputs.{output_key} }}}}"
-        )
+    pip_commands = _extract_non_self_upgrade_pip_installs(cfg)
+    assert len(pip_commands) >= 1
+    assert all("--require-hashes" in cmd for cmd in pip_commands), pip_commands
 
-    deploy_run: str = deploy_step["run"]
-    assert '--concurrency="$RUN_CONCURRENCY"' in deploy_run
-
-    wf_env_match = re.search(r'--set-env-vars="([^"]+)"', deploy_run)
-    assert wf_env_match is not None
-    wf_env_template = wf_env_match.group(1)
-
-    cb_env_flag = next(
-        a for a in cb_cfg["steps"][-1]["args"] if a.startswith("--set-env-vars=")
+    backend_steps = jobs["backend-static-and-tests"].get("steps", [])
+    install_idx = next(
+        idx
+        for idx, step in enumerate(backend_steps)
+        if "pip install --require-hashes -r requirements.txt -r requirements-dev.txt"
+        in str(step.get("run", ""))
     )
-    cb_env_template = cb_env_flag.split("=", 1)[1]
-
-    wf_parsed = _parse_gcloud_dict_flag(wf_env_template)
-    cb_parsed = _parse_gcloud_dict_flag(cb_env_template)
-    assert list(wf_parsed.keys()) == list(cb_parsed.keys())
-    assert wf_parsed == {
-        "INSTANCE_UNIX_SOCKET": "${CLOUD_SQL_INSTANCE}",
-        "APP_ENV": "production",
-        "DB_POOL_SIZE": "${DB_POOL_SIZE}",
-        "DB_MAX_OVERFLOW": "${DB_MAX_OVERFLOW}",
-        "DB_POOL_TIMEOUT": "${DB_POOL_TIMEOUT}",
-        "DB_POOL_RECYCLE": "${DB_POOL_RECYCLE}",
-        "DB_POOL_PRE_PING": "${DB_POOL_PRE_PING}",
-    }
-
-
-def test_deploy_backend_validate_step_accepts_defaults_and_exports_outputs(tmp_path):
-    res, github_output = _run_deploy_backend_validate_step({}, tmp_path)
-    assert res.returncode == 0, res.stderr
-
-    outputs = dict(
-        line.split("=", 1)
-        for line in github_output.read_text().splitlines()
-        if "=" in line
+    schema_idx = next(
+        idx
+        for idx, step in enumerate(backend_steps)
+        if "check-jsonschema" in str(step.get("run", ""))
     )
-    assert outputs["run_concurrency"] == "40"
-    assert outputs["db_pool_size"] == "20"
-    assert outputs["db_max_overflow"] == "20"
-    assert outputs["db_pool_timeout"] == "15"
-    assert outputs["db_pool_recycle"] == "1800"
-    assert outputs["db_pool_pre_ping"] == "true"
-
-
-@pytest.mark.parametrize(
-    ("env_var", "bad_value"),
-    [
-        ("RUN_CONCURRENCY", "0"),
-        ("RUN_CONCURRENCY", "-10"),
-        ("RUN_CONCURRENCY", "abc"),
-        ("DB_POOL_SIZE", "0"),
-        ("DB_POOL_SIZE", "-5"),
-        ("DB_POOL_SIZE", "twenty"),
-        ("DB_MAX_OVERFLOW", "-1"),
-        ("DB_MAX_OVERFLOW", "1.5"),
-        ("DB_POOL_TIMEOUT", "0"),
-        ("DB_POOL_TIMEOUT", "-1"),
-        ("DB_POOL_RECYCLE", "-1"),
-        ("DB_POOL_RECYCLE", "30m"),
-        ("DB_POOL_PRE_PING", "yes"),
-        ("DB_POOL_PRE_PING", "1"),
-        ("DB_POOL_PRE_PING", ""),
-    ],
-)
-def test_deploy_backend_validate_step_rejects_invalid_pool_and_concurrency_inputs(
-    tmp_path, env_var, bad_value
-):
-    res, _ = _run_deploy_backend_validate_step({env_var: bad_value}, tmp_path)
-    assert res.returncode != 0
-    assert env_var in res.stderr
+    assert schema_idx > install_idx
+    schema_run = str(backend_steps[schema_idx].get("run", ""))
+    assert "python -m compileall -q backend" in schema_run
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
 import api from '../lib/api'
 import { resolveLegacyTokenClaims, setAuthToken } from '../hooks/useAuth'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   isSafeNextPath,
   resetSessionExpiredRedirectState,
@@ -40,6 +41,7 @@ export default function Login() {
     password?: string
   }>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
   const [sessionNotice, setSessionNotice] = useState<string | null>(() =>
     readQueryParam(r?.query, 'reason') === SESSION_EXPIRED_REASON
       ? SESSION_EXPIRED_MESSAGE

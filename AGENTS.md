@@ -36,7 +36,7 @@ cp backend/.env.example backend/.env
 
 ### Backend (`backend/requirements.in` -> `backend/requirements.txt`, `backend/requirements-dev.in` -> `backend/requirements-dev.txt`)
 
-`backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (linting, typechecking, and testing: `ruff`, `mypy`, `pytest`, `httpx`, `websockets`, `pyyaml`, constrained via `-c requirements.txt`) are hash-locked files compiled for Python 3.11 (`python:3.11-slim` in `backend/Dockerfile`). Never hand-edit `backend/requirements.txt` or `backend/requirements-dev.txt`, and never mix unhashed packages into a `--require-hashes` install command.
+`backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (linting, typechecking, schema validation, and testing: `ruff`, `mypy`, `pytest`, `httpx`, `websockets`, `pyyaml`, `check-jsonschema`, constrained via `-c requirements.txt`) are hash-locked files compiled for Python 3.11 (`python:3.11-slim` in `backend/Dockerfile`). Never hand-edit `backend/requirements.txt` or `backend/requirements-dev.txt`, and never mix unhashed packages into a `--require-hashes` install command.
 
 To update backend runtime or development dependencies, edit `backend/requirements.in` and/or `backend/requirements-dev.in` and recompile against Python 3.11 so wheel and sdist SHA-256 hashes match `python:3.11-slim` (always compile `requirements.txt` before `requirements-dev.txt` so `-c requirements.txt` constraints stay synchronized):
 
@@ -110,7 +110,7 @@ mypy --config-file backend/pyproject.toml backend
 ```bash
 npm --prefix frontend ci --no-audit --no-fund
 (cd frontend && ./node_modules/.bin/tsc --noEmit --incremental false)
-npm --prefix frontend run lint
+npm --prefix frontend run lint:all
 npm --prefix frontend run format:check
 npm --prefix frontend run format
 ```
@@ -137,7 +137,7 @@ Whenever a branch merges `main` (`git merge main`) and resolves any conflict—e
    - `mypy --config-file backend/pyproject.toml backend`
    - `cd backend && JWT_SECRET="local-dev-jwt-secret-key-12345" python -c "import app.main" && PYTHONPATH=. python -m pytest -v`
 2. **Frontend**:
-   - `cd frontend && npm run typecheck && npm run lint && npm run lint:css && npm run format:check && npm run test:unit`
+   - `cd frontend && npm run typecheck && npm run lint:all && npm run format:check && npm run test:unit`
    - `cd frontend && NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build`
    - `cd frontend && npm run test:e2e`
 3. **GitHub Branch Protection & Merge Queue (`main`)**:
@@ -315,7 +315,10 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/coffee_test" \
 cd frontend
 npm ci --no-audit --no-fund
 
-# Static analysis & unit tests: runs typecheck, lint, lint:css, format:check, and test:unit
+# Full local lint checks (ESLint, Stylelint, and TSX token guard)
+npm run lint:all
+
+# Static analysis & unit tests: runs typecheck, lint:all, format:check, and test:unit
 # (matches CI frontend-checks-and-unit-tests, deploy-frontend.yml, and frontend/cloudbuild.yaml)
 npm run check
 
@@ -420,11 +423,17 @@ assert [s["id"] for s in cb["steps"]] == ["validate-substitutions", "build-stati
 for step in cb["steps"]:
     assert step["name"] == "node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb"
     assert "secretEnv" not in step
+assert "node --test" not in cb_raw
+assert "orderState.test.mjs" not in cb_raw
+assert "tsc --noEmit" not in cb_raw
 build_script = next(s for s in cb["steps"] if s["id"] == "build-static-export")["args"][1]
-assert "npm run lint:css" in build_script
-assert build_script.index("npm run lint:css") < build_script.index("npm run build")
-assert build_script.count("npm run typecheck") == 1
-assert "tsc --noEmit" not in build_script
+assert build_script.count("npm run check") == 1
+assert build_script.index("npm run check") < build_script.index("npm run build")
+fe_scripts = pkg.get("scripts", {})
+fe_check_cmds = [cmd.strip() for cmd in fe_scripts.get("check", "").split("&&")]
+for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit"):
+    assert f"npm run {req_script}" in fe_check_cmds
+    assert req_script in fe_scripts
 
 workflow_paths = [
     ".github/workflows/ci.yml",
@@ -466,6 +475,7 @@ assert "npm ci --ignore-scripts" in deploy_runs
 print("Frontend Cloud Build and GitHub Actions release assertions verified.")
 '
 
+# Run check-jsonschema from the hash-locked backend dev environment (backend/requirements-dev.txt)
 check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/ci.yml .github/workflows/deploy-frontend.yml .github/workflows/deploy-backend.yml
 check-jsonschema --builtin-schema vendor.cloudbuild backend/cloudbuild.yaml frontend/cloudbuild.yaml
 ```
@@ -476,6 +486,6 @@ check-jsonschema --builtin-schema vendor.cloudbuild backend/cloudbuild.yaml fron
 - Keep `"strict": true`, `"skipLibCheck": false`, `"noUnusedLocals": true`, and `"noUnusedParameters": true` enabled in `frontend/tsconfig.json`.
 - Avoid explicit `any` annotations; share API payload interfaces via `frontend/types/api.ts` (matching `backend/app/schemas.py`) and narrow `unknown` errors with `axios.isAxiosError`.
 - Do not add workflow path filters to `.github/workflows/ci.yml` or `pull_request` triggers in `.github/workflows/deploy-backend.yml` that could skip required branch-protection checks.
-- Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions across `.github/workflows/ci.yml`, `.github/workflows/deploy-backend.yml`, and `.github/workflows/deploy-frontend.yml` to 40-character commit SHAs with `persist-credentials: false` on every `actions/checkout` step, install backend container test dependencies with `--require-hashes -r requirements.txt -r requirements-dev.txt`, enforce `timeout: '1200s'` and `npm run lint:css` in `frontend/cloudbuild.yaml`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
+- Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions across `.github/workflows/ci.yml`, `.github/workflows/deploy-backend.yml`, and `.github/workflows/deploy-frontend.yml` to 40-character commit SHAs with `persist-credentials: false` on every `actions/checkout` step, install backend container test dependencies with `--require-hashes -r requirements.txt -r requirements-dev.txt`, enforce `timeout: '1200s'` and `npm run check` in `frontend/cloudbuild.yaml`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
 - Never allow `http://localhost:8000` fallbacks in production frontend builds (`frontend/out`).
 - Remove untracked local artifacts (`backend/dev.db`, `frontend/tsconfig.tsbuildinfo`) before committing.
