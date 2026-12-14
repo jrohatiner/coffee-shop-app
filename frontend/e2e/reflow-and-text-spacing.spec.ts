@@ -408,6 +408,7 @@ test.describe('CSS container query reflow on desktop 1280x720 viewport', () => {
             .length
         : 0
       return {
+        colorScheme: getComputedStyle(document.documentElement).colorScheme,
         hasWrapper: Boolean(wrapper),
         tableDisplay: table ? getComputedStyle(table).display : '',
         theadDisplay: thead ? getComputedStyle(thead).display : '',
@@ -416,6 +417,7 @@ test.describe('CSS container query reflow on desktop 1280x720 viewport', () => {
       }
     })
 
+    expect(desktopMetrics.colorScheme).toBe('light')
     expect(desktopMetrics.hasWrapper).toBe(true)
     expect(desktopMetrics.tableDisplay).toBe('table')
     expect(desktopMetrics.theadDisplay).toBe('table-header-group')

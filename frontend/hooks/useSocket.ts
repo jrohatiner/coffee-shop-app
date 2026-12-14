@@ -326,7 +326,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     let disposed = false
     let activeInstance: SocketWithManager | null = null
     let cleanupListeners: (() => void) | null = null
-    setStatus('connecting')
 
     void import('socket.io-client')
       .then(({ io }) => {
@@ -394,9 +393,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
               s.disconnect()
             }
             clearActiveSocket(s)
-            if (socketRef.current === s) {
-              socketRef.current = null
-            }
             clearAuthToken()
             if (routerRef.current?.pathname !== '/login') {
               routerRef.current?.push('/login')
