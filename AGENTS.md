@@ -141,8 +141,9 @@ Whenever a branch merges `main` (`git merge main`) and resolves any conflict—e
    - `cd frontend && NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build`
    - `cd frontend && npm run test:e2e`
 3. **GitHub Branch Protection & Merge Queue (`main`)**:
-   - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main`.
-   - Repository branch protection on `main` should require all three CI status checks (`Backend Static Analysis & Tests`, `Frontend Checks & Unit Tests`, and `Frontend Playwright E2E`) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
+   - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main` (with no `paths:` filters).
+   - Four parallel CI jobs (`Preflight Workflow & Compile Checks`, `Backend Static Analysis & Tests`, `Frontend Checks & Unit Tests`, and `Frontend Playwright E2E`) feed into the terminal `CI Gate` (`ci-gate`) aggregator job, which runs with `if: always()` and passes only when all four upstream jobs succeed.
+   - Repository branch protection on `main` should require the `CI Gate` status check (covering all four parallel CI jobs without check-name drift) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
 
 ### 1. Backend Setup, Static Analysis & `.gitignore` Verification
 
