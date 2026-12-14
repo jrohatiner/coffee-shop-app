@@ -317,7 +317,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
 
     let disposed = false
     let activeInstance: SocketWithManager | null = null
-    let detachAllListeners: (() => void) | null = null
+    let cleanupListeners: (() => void) | null = null
 
     void import('socket.io-client')
       .then(({ io }) => {
@@ -408,7 +408,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         attachListener(manager, 'reconnect_error', handleReconnectError)
         attachListener(manager, 'reconnect_failed', handleReconnectError)
 
-        detachAllListeners = () => {
+        cleanupListeners = () => {
           detachListener(s, 'connect', handleConnect)
           detachListener(s, 'disconnect', handleDisconnect)
           detachListener(s, 'connect_error', handleConnectError)
@@ -435,9 +435,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
 
     return () => {
       disposed = true
-      if (detachAllListeners) {
-        detachAllListeners()
-      }
+      cleanupListeners?.()
       const s = activeInstance
       if (s) {
         if (typeof s.disconnect === 'function') {

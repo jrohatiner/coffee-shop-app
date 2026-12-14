@@ -36,7 +36,7 @@ if get_configured_database_url() is None:
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
-from app import websockets as websockets_mod  # noqa: E402
+from app import websockets as websockets_module  # noqa: E402
 from app.main import app  # noqa: E402
 
 test_engine = (
@@ -63,7 +63,7 @@ def _dispose_ws_test_engine():
 
 @pytest.fixture(autouse=True)
 def reset_db(monkeypatch):
-    monkeypatch.setattr(websockets_mod, "_fastapi_app", app)
+    monkeypatch.setattr(websockets_module, "_fastapi_app", app)
     with bind_app_database(test_engine) as session_local:
         reset_test_database(test_engine)
         db = session_local()
