@@ -633,6 +633,8 @@ export const OrderCreator = memo(function OrderCreator({
               isLoading={isSubmitting}
               loadingText="Creating Order..."
               onClick={createOrder}
+              isLoading={isSubmitting}
+              loadingText="Creating Order..."
             >
               Create Order
             </Button>
