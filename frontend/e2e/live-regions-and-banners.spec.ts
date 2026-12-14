@@ -146,9 +146,11 @@ test.describe('Unified live-region toasts and async route banners', () => {
     await expect(
       page.getByRole('heading', { name: 'Dashboard', level: 1 })
     ).toBeVisible()
-    await expect(page.locator('main [role="status"]')).toContainText(
-      'Loading dashboard summary...'
-    )
+    await expect(
+      page.locator('main [role="status"]', {
+        hasText: 'Loading dashboard summary...',
+      })
+    ).toBeVisible()
     await expect(page.locator('main')).not.toContainText('$0')
 
     releaseFailure()
