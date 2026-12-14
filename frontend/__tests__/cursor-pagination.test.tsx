@@ -34,11 +34,7 @@ jest.mock('next/router', () => ({
 
 jest.mock('../hooks/useSocket', () => ({
   useSocket: () => null,
-  useSocketStatus: () => ({
-    status: 'connected',
-    lastError: null,
-    retry: jest.fn(),
-  }),
+  useSocketStatus: () => ({ status: 'connected', reconnectNow: jest.fn() }),
 }))
 
 jest.mock('../components/ui/use-toast', () => ({

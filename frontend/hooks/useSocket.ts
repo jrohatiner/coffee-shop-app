@@ -318,13 +318,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
 
     let disposed = false
     let activeInstance: SocketWithManager | null = null
-    let handleConnect: (() => void) | null = null
-    let handleDisconnect: (() => void) | null = null
-    let handleConnectError: ((err: unknown) => void) | null = null
-    let handleReconnectAttempt: (() => void) | null = null
-    let handleReconnectFailed: (() => void) | null = null
-
-    setStatus('connecting')
+    let cleanupListeners: (() => void) | null = null
 
     void import('socket.io-client')
       .then(({ io }) => {
@@ -337,42 +331,61 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         ) as SocketWithManager
         activeInstance = s
         socketRef.current = s
-        if (s.connected) {
-          setActiveSocket(s)
-          setStatus('connected')
-        } else {
-          setStatus('connecting')
+        setActiveSocket(s)
+        setStatus(s.connected ? 'connected' : 'connecting')
+
+        const handleConnect = () => {
+          if (!disposed) {
+            setActiveSocket(s)
+            setStatus('connected')
+          }
         }
 
-        handleConnect = () => {
-          if (disposed) return
-          setActiveSocket(s)
-          setStatus('connected')
+        const handleDisconnect = () => {
+          if (!disposed) {
+            setStatus((prev) =>
+              prev === 'auth_error' ? 'auth_error' : 'disconnected'
+            )
+          }
         }
 
-        handleDisconnect = () => {
-          if (disposed) return
-          clearActiveSocket(s)
-          setStatus((prev) =>
-            prev === 'auth_error' ? 'auth_error' : 'disconnected'
-          )
+        const handleReconnectAttempt = () => {
+          if (!disposed) {
+            setStatus((prev) =>
+              prev === 'auth_error' ? 'auth_error' : 'reconnecting'
+            )
+          }
         }
 
-        handleConnectError = (err: unknown) => {
+        const handleReconnect = () => {
+          if (!disposed) {
+            setActiveSocket(s)
+            setStatus('connected')
+          }
+        }
+
+        const handleReconnectError = () => {
+          if (!disposed) {
+            setStatus((prev) =>
+              prev === 'auth_error' ? 'auth_error' : 'disconnected'
+            )
+          }
+        }
+
+        const handleConnectError = (err?: unknown) => {
           if (disposed) return
-          clearActiveSocket(s)
-          if (
-            isAuthConnectError(err) ||
-            (typeof userExpRef.current === 'number' &&
-              userExpRef.current * 1000 <= Date.now())
-          ) {
+          const exp = userExpRef.current
+          const tokenExpired =
+            !activeToken || (exp !== null && exp * 1000 <= Date.now())
+          if (tokenExpired || isAuthConnectError(err)) {
             if (s.io?.opts) {
               s.io.opts.reconnection = false
             }
+            setStatus('auth_error')
             if (typeof s.disconnect === 'function') {
               s.disconnect()
             }
-            setStatus('auth_error')
+            clearActiveSocket(s)
             clearAuthToken()
             if (routerRef.current?.pathname !== '/login') {
               routerRef.current?.push('/login')
@@ -382,21 +395,34 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           setStatus('disconnected')
         }
 
-        handleReconnectAttempt = () => {
-          if (disposed) return
-          setStatus('reconnecting')
-        }
-
-        handleReconnectFailed = () => {
-          if (disposed) return
-          setStatus('disconnected')
-        }
-
         attachListener(s, 'connect', handleConnect)
         attachListener(s, 'disconnect', handleDisconnect)
         attachListener(s, 'connect_error', handleConnectError)
-        attachListener(s.io, 'reconnect_attempt', handleReconnectAttempt)
-        attachListener(s.io, 'reconnect_failed', handleReconnectFailed)
+        attachListener(s, 'reconnect_attempt', handleReconnectAttempt)
+        attachListener(s, 'reconnect', handleReconnect)
+        attachListener(s, 'reconnect_error', handleReconnectError)
+        attachListener(s, 'reconnect_failed', handleReconnectError)
+
+        const manager = s.io
+        attachListener(manager, 'reconnect_attempt', handleReconnectAttempt)
+        attachListener(manager, 'reconnect', handleReconnect)
+        attachListener(manager, 'reconnect_error', handleReconnectError)
+        attachListener(manager, 'reconnect_failed', handleReconnectError)
+
+        cleanupListeners = () => {
+          detachListener(s, 'connect', handleConnect)
+          detachListener(s, 'disconnect', handleDisconnect)
+          detachListener(s, 'connect_error', handleConnectError)
+          detachListener(s, 'reconnect_attempt', handleReconnectAttempt)
+          detachListener(s, 'reconnect', handleReconnect)
+          detachListener(s, 'reconnect_error', handleReconnectError)
+          detachListener(s, 'reconnect_failed', handleReconnectError)
+
+          detachListener(manager, 'reconnect_attempt', handleReconnectAttempt)
+          detachListener(manager, 'reconnect', handleReconnect)
+          detachListener(manager, 'reconnect_error', handleReconnectError)
+          detachListener(manager, 'reconnect_failed', handleReconnectError)
+        }
         setSocket(s)
       })
       .catch(() => {
@@ -407,23 +433,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
 
     return () => {
       disposed = true
+      cleanupListeners?.()
       const s = activeInstance
       if (s) {
-        if (handleConnect) {
-          detachSocketListener(s, 'connect', handleConnect)
-        }
-        if (handleDisconnect) {
-          detachSocketListener(s, 'disconnect', handleDisconnect)
-        }
-        if (handleConnectError) {
-          detachSocketListener(s, 'connect_error', handleConnectError)
-        }
-        if (handleReconnectAttempt) {
-          detachListener(s.io, 'reconnect_attempt', handleReconnectAttempt)
-        }
-        if (handleReconnectFailed) {
-          detachListener(s.io, 'reconnect_failed', handleReconnectFailed)
-        }
         if (typeof s.disconnect === 'function') {
           s.disconnect()
         }

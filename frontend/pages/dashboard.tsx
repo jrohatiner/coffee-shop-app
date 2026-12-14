@@ -1,9 +1,8 @@
 'use client'
 import Link from 'next/link'
-import { useRouter } from 'next/router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Socket } from 'socket.io-client'
-import { useAuth } from '../hooks/useAuth'
+import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   detachSocketListener,
   SocketConnectionStatus,
@@ -66,18 +65,13 @@ type LoadSummaryOptions = {
 }
 
 export default function Dashboard() {
-  const user = useAuth()
-  const router = useRouter()
-  const routerRef = useRef(router)
-  routerRef.current = router
-  const hasRedirectedRef = useRef(false)
+  const user = useManagerGuard()
   const requestSeqRef = useRef(0)
   const isMountedRef = useRef(true)
   const socketReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   )
-  const isNonManager = user?.is_manager === false
-  const username = user && !isNonManager ? (user.sub ?? null) : null
+  const username = user ? (user.sub ?? null) : null
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false)
@@ -115,17 +109,6 @@ export default function Dashboard() {
     )
     return liveMatch ?? selectedOrderSnapshot
   }, [selectedOrderId, summary?.recentOrders, selectedOrderSnapshot])
-
-  useEffect(() => {
-    if (!isNonManager) {
-      hasRedirectedRef.current = false
-      return
-    }
-    if (!hasRedirectedRef.current) {
-      hasRedirectedRef.current = true
-      routerRef.current?.push('/orders')
-    }
-  }, [isNonManager])
 
   const loadSummary = useCallback((options: LoadSummaryOptions = {}) => {
     const {
@@ -320,7 +303,7 @@ export default function Dashboard() {
     void loadSummary()
   }, [username, loadSummary])
 
-  if (!user || isNonManager) return null
+  if (!user) return null
 
   return (
     <div className="flex flex-col gap-6">
