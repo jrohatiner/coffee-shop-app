@@ -7,6 +7,18 @@ jest.mock('next/router', () => ({
   useRouter: () => mockUseRouter(),
 }))
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string
+    children: React.ReactNode
+  }) => React.createElement('a', { href, ...rest }, children),
+}))
+
 const mockIo = jest.fn()
 jest.mock('socket.io-client', () => ({
   io: (...args: unknown[]) => mockIo(...args),
@@ -22,6 +34,7 @@ import {
   useSocketStatus,
 } from '../hooks/useSocket'
 import LiveSyncBanner from '../components/LiveSyncBanner'
+import Dashboard from '../pages/dashboard'
 import Inventory from '../pages/inventory'
 import Orders from '../pages/orders'
 import { clearToasts } from '../components/ui/use-toast'

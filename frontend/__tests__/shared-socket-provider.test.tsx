@@ -278,7 +278,7 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     }
   })
 
-  it('keeps 1 WebSocket-first session across /orders <-> /inventory transitions, disconnects on /dashboard, reconnects on return, and fires each toast once', async () => {
+  it('keeps 1 WebSocket-first session across /orders <-> /inventory <-> /dashboard transitions, disconnects on /reports, reconnects on return, and fires each toast once', async () => {
     const initialToken = createTestJwt({
       sub: 'manager@coffee.test',
       expOffsetSeconds: 3600,
@@ -306,14 +306,14 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
         expectedActiveSid: 'sid-shared-1',
       },
       {
-        path: '/orders',
-        Comp: Orders,
+        path: '/dashboard',
+        Comp: Dashboard,
         expectedIoCalls: 1,
         expectedActiveSid: 'sid-shared-1',
       },
       {
-        path: '/dashboard',
-        Comp: Dashboard,
+        path: '/reports',
+        Comp: StaticRouteStub,
         expectedIoCalls: 1,
         expectedActiveSid: null,
       },
@@ -390,7 +390,7 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
       assert.equal(getActiveSocketId(), step.expectedActiveSid)
 
       const currentSocket = createdSockets[createdSockets.length - 1]
-      if (step.path === '/dashboard') {
+      if (step.path === '/reports') {
         assert.equal(firstSocket.disconnectCount, 1)
         assert.equal(firstSocket.connected, false)
         assert.equal(firstSocket.listenerCount('new_order'), 0)
@@ -399,9 +399,15 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
 
         capturedSocketHeaders.length = 0
         await act(async () => {
-          await api.get('/dashboard/summary')
+          await api.get('/reports/daily')
         })
         assert.equal(capturedSocketHeaders[0]?.socketId, undefined)
+      } else if (step.path === '/dashboard') {
+        assert.equal(currentSocket.disconnectCount, 0)
+        assert.equal(currentSocket.listenerCount('new_order'), 1)
+        assert.equal(currentSocket.listenerCount('order_updated'), 1)
+        assert.equal(currentSocket.listenerCount('order_cancelled'), 1)
+        assert.equal(currentSocket.listenerCount('stock_update'), 0)
       } else if (step.path === '/orders') {
         assert.equal(currentSocket.disconnectCount, 0)
         assert.equal(currentSocket.listenerCount('new_order'), 1)
@@ -481,7 +487,7 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
     assert.equal(secondSocket.listenerCount('reconnect_failed'), 0)
   })
 
-  it('opens zero Socket.IO connections on non-realtime routes (/, /login, /dashboard, /reports, /users)', async () => {
+  it('opens zero Socket.IO connections on non-realtime routes (/, /login, /reports, /users)', async () => {
     storage.setItem(
       'token',
       createTestJwt({
@@ -492,13 +498,7 @@ describe('Shared authenticated SocketProvider across route transitions', () => {
       })
     )
 
-    const nonRealtimeRoutes = [
-      '/',
-      '/login',
-      '/dashboard',
-      '/reports',
-      '/users',
-    ]
+    const nonRealtimeRoutes = ['/', '/login', '/reports', '/users']
 
     let renderer: TestRenderer.ReactTestRenderer | null = null
     for (const pathname of nonRealtimeRoutes) {

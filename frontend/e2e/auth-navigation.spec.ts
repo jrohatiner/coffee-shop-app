@@ -189,7 +189,7 @@ test.describe('AuthProvider navigation, hydration parity, and session sync', () 
     await expect(page.locator('main')).toContainText('$284.50')
 
     // Navigate across all five protected pages via Navbar links
-    await page.getByRole('link', { name: 'Orders' }).click()
+    await page.getByRole('link', { name: 'Orders', exact: true }).click()
     await expect(page).toHaveURL(/\/orders$/, { timeout: 15000 })
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })

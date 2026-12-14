@@ -8,6 +8,18 @@ jest.mock('next/router', () => ({
   useRouter: () => mockUseRouter(),
 }))
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string
+    children: React.ReactNode
+  }) => React.createElement('a', { href, ...rest }, children),
+}))
+
 const mockIo = jest.fn()
 jest.mock('socket.io-client', () => ({
   io: (...args: unknown[]) => mockIo(...args),
@@ -236,7 +248,7 @@ describe('AuthProvider and cached token store', () => {
     })
   })
 
-  it('supplies user synchronously on commit one across all 5 protected pages and starts 6 GETs + 2 sockets on commit one', async () => {
+  it('supplies user synchronously on commit one across all 5 protected pages and starts 6 GETs + 3 sockets on commit one', async () => {
     storage.setItem('token', createTestJwt({ sub: 'staff@coffee.test' }))
 
     const routes: Array<{ path: string; Comp: React.ComponentType }> = [
@@ -312,7 +324,7 @@ describe('AuthProvider and cached token store', () => {
 
     assert.equal(nullCommitOneCount, 0)
     assert.equal(commitOneGetCalls, 6)
-    assert.equal(commitOneSockets, 2)
+    assert.equal(commitOneSockets, 3)
     assert.equal(pushedRoutes.length, 0)
 
     renderer.unmount()

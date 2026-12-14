@@ -30,6 +30,7 @@ export type SocketStatusValue = {
 }
 
 export const REALTIME_ROUTES: ReadonlySet<string> = new Set([
+  '/dashboard',
   '/orders',
   '/inventory',
 ])
@@ -432,7 +433,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           detachListener(manager, 'reconnect_error', handleReconnectError)
           detachListener(manager, 'reconnect_failed', handleReconnectError)
         }
-
         setSocket(s)
       })
       .catch(() => {

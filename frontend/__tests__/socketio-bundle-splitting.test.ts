@@ -36,8 +36,12 @@ describe('Socket.IO bundle splitting and static import guardrails', () => {
     }
   })
 
-  it('keeps orders.tsx and inventory.tsx socket.io-client imports strictly type-only', () => {
-    for (const relPath of ['pages/orders.tsx', 'pages/inventory.tsx']) {
+  it('keeps orders.tsx, inventory.tsx, and dashboard.tsx socket.io-client imports strictly type-only', () => {
+    for (const relPath of [
+      'pages/orders.tsx',
+      'pages/inventory.tsx',
+      'pages/dashboard.tsx',
+    ]) {
       const source = fs.readFileSync(path.join(FRONTEND_ROOT, relPath), 'utf8')
       assert.equal(
         hasStaticSocketIoValueImport(source),

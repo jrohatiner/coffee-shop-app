@@ -9,6 +9,18 @@ jest.mock('next/router', () => ({
   useRouter: () => mockUseRouter(),
 }))
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string
+    children: React.ReactNode
+  }) => React.createElement('a', { href, ...rest }, children),
+}))
+
 const mockIo = jest.fn(() => ({
   id: 'sock-test',
   connected: false,
