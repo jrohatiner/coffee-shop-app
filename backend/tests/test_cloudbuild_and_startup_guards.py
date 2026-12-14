@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import sys
@@ -16,6 +17,8 @@ AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
 DEPLOY_BACKEND_WORKFLOW_PATH = (
     REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml"
 )
+FRONTEND_CLOUDBUILD_PATH = REPO_ROOT / "frontend" / "cloudbuild.yaml"
+FRONTEND_PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
 REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
 
@@ -509,6 +512,35 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
     assert len(uses_steps) > 0
     assert len(artifact_names) >= 2
     assert len(set(artifact_names)) == len(artifact_names)
+
+
+def test_frontend_cloudbuild_uses_npm_run_check_and_matches_package_scripts():
+    if not FRONTEND_CLOUDBUILD_PATH.exists() or not FRONTEND_PACKAGE_JSON_PATH.exists():
+        pytest.skip(
+            "frontend/cloudbuild.yaml excluded from standalone container context"
+        )
+    raw_text = FRONTEND_CLOUDBUILD_PATH.read_text()
+    assert "node --test" not in raw_text
+    assert "orderState.test.mjs" not in raw_text
+    assert "tsc --noEmit" not in raw_text
+
+    cfg = yaml.safe_load(raw_text)
+    assert isinstance(cfg, dict)
+    assert cfg.get("timeout") == "1200s"
+
+    build_step = next(
+        step for step in cfg["steps"] if step.get("id") == "build-static-export"
+    )
+    build_script = build_step["args"][1]
+    assert build_script.count("npm run check") == 1
+    assert build_script.index("npm run check") < build_script.index("npm run build")
+
+    pkg = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text())
+    scripts = pkg.get("scripts", {})
+    check_cmds = [cmd.strip() for cmd in scripts.get("check", "").split("&&")]
+    for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit"):
+        assert f"npm run {req_script}" in check_cmds
+        assert req_script in scripts
 
 
 @pytest.mark.parametrize(
