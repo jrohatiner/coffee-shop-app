@@ -446,8 +446,6 @@ def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp
         )
         assert "excluded.total_sales" in pg_multi_bucket_upsert
         assert "excluded.active_order_count" in pg_multi_bucket_upsert
-    finally:
-        engine.dispose()
 
 
 def test_concurrent_order_writes_and_cancellations_keep_rollups_exact(

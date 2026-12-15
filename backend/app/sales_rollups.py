@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
+from threading import Lock
 from typing import Any
 from weakref import WeakSet
 
 from sqlalchemy import bindparam, delete, event, func, inspect, select, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement, TextClause
 
@@ -367,7 +369,7 @@ def apply_multi_bucket_sales_deltas(
         return
 
     for report_type, bucket_start, delta in ordered_entries:
-        _upsert_rollup_bucket(
+        _upsert_rollup_bucket_orm(
             db,
             report_type=report_type,
             bucket_start=bucket_start,
@@ -461,13 +463,26 @@ def reconcile_product_price_change(
     apply_multi_bucket_sales_deltas(db, bucket_deltas)
 
 
-def ensure_sales_rollup_schema(conn: Connection) -> None:
+def ensure_sales_rollup_schema(
+    conn: Connection,
+    *,
+    inspector: Inspector | None = None,
+    table_names: set[str] | None = None,
+    existing_indexes: dict[str, dict[str, Any]] | None = None,
+) -> None:
     """Ensure legacy sales_reports tables have active_order_count and a unique index."""
-    inspector = inspect(conn)
-    if "sales_reports" not in inspector.get_table_names():
+    active_inspector = inspector if inspector is not None else inspect(conn)
+    known_tables = (
+        table_names
+        if table_names is not None
+        else set(active_inspector.get_table_names())
+    )
+    if "sales_reports" not in known_tables:
         return
 
-    existing_columns = {col["name"] for col in inspector.get_columns("sales_reports")}
+    existing_columns = {
+        col["name"] for col in active_inspector.get_columns("sales_reports")
+    }
     if "active_order_count" not in existing_columns:
         conn.execute(
             text(
@@ -476,12 +491,16 @@ def ensure_sales_rollup_schema(conn: Connection) -> None:
             )
         )
 
-    existing_indexes = {
-        idx["name"]: idx
-        for idx in inspector.get_indexes("sales_reports")
-        if idx.get("name") is not None
-    }
-    target_idx = existing_indexes.get("ix_sales_reports_report_type_created_at")
+    resolved_indexes = (
+        existing_indexes
+        if existing_indexes is not None
+        else {
+            idx["name"]: dict(idx)
+            for idx in active_inspector.get_indexes("sales_reports")
+            if idx.get("name") is not None
+        }
+    )
+    target_idx = resolved_indexes.get("ix_sales_reports_report_type_created_at")
     if target_idx is not None and not target_idx.get("unique"):
         conn.execute(text("DELETE FROM sales_reports"))
         conn.execute(text("DROP INDEX ix_sales_reports_report_type_created_at"))
@@ -609,11 +628,34 @@ def ensure_rollups_initialized_for_read(db: Session) -> bool:
     return changed
 
 
-def ensure_sales_rollups(bind_engine: Engine | Connection) -> None:
+def ensure_sales_rollups(
+    bind_engine: Engine | Connection,
+    *,
+    inspector: Inspector | None = None,
+    tables_by_schema: dict[str | None, set[str]] | None = None,
+    existing_indexes_by_table: (
+        dict[tuple[str | None, str], dict[str, dict[str, Any]]] | None
+    ) = None,
+) -> None:
     """Run rollup schema checks and O(1)-guarded backfill on startup."""
+    sales_reports_table = models.SalesReport.__table__
+    sales_schema = sales_reports_table.schema
+    table_names = (
+        tables_by_schema.get(sales_schema) if tables_by_schema is not None else None
+    )
+    existing_indexes = (
+        existing_indexes_by_table.get((sales_schema, "sales_reports"))
+        if existing_indexes_by_table is not None
+        else None
+    )
 
     def _run_on_conn(conn: Connection) -> None:
-        ensure_sales_rollup_schema(conn)
+        ensure_sales_rollup_schema(
+            conn,
+            inspector=inspector,
+            table_names=table_names,
+            existing_indexes=existing_indexes,
+        )
         with Session(bind=conn, autoflush=False, expire_on_commit=False) as db:
             if has_lifetime_rollup(db):
                 return
