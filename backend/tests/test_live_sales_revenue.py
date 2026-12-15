@@ -8,9 +8,8 @@ from sqlalchemy.dialects import postgresql, sqlite
 
 os.environ.setdefault("JWT_SECRET", "test-secret-key-12345")
 
-from app import auth, models
+from app import auth, models, sales_rollups
 from app.main import app
-from app.routers import reports as reports_router
 from tests.harness import auth_headers, isolated_db_env, override_app_db
 
 
@@ -150,7 +149,7 @@ def test_dashboard_and_reports_compute_live_revenue_and_exclude_cancelled(revenu
 def test_bucket_expressions_compile_for_sqlite_and_postgresql():
     for rtype, pg_unit in [("daily", "day"), ("weekly", "week"), ("monthly", "month")]:
         pg_sql = str(
-            select(reports_router._bucket_expression("postgresql", rtype)).compile(
+            select(sales_rollups.bucket_expression("postgresql", rtype)).compile(
                 dialect=postgresql.dialect(),
                 compile_kwargs={"literal_binds": True},
             )
@@ -158,7 +157,7 @@ def test_bucket_expressions_compile_for_sqlite_and_postgresql():
         assert f"date_trunc('{pg_unit}', orders.created_at)" in pg_sql
 
         sqlite_sql = str(
-            select(reports_router._bucket_expression("sqlite", rtype)).compile(
+            select(sales_rollups.bucket_expression("sqlite", rtype)).compile(
                 dialect=sqlite.dialect(),
                 compile_kwargs={"literal_binds": True},
             )
