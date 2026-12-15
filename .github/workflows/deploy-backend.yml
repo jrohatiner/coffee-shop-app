@@ -56,7 +56,7 @@ jobs:
             frontend/cloudbuild.yaml
 
           python -c '
-          import pathlib, re, yaml
+          import json, pathlib, re, yaml
 
           raw = pathlib.Path("backend/cloudbuild.yaml").read_text()
           assert "replace-me" not in raw
@@ -142,7 +142,17 @@ jobs:
           assert fe_build_script.index("npm run check") < fe_build_script.index("npm run build")
           fe_pkg = json.loads(pathlib.Path("frontend/package.json").read_text())
           fe_scripts = fe_pkg.get("scripts", {})
-          fe_check_cmds = [cmd.strip() for cmd in fe_scripts.get("check", "").split("&&")]
+          def expand_npm_runs(cmd_str, seen=frozenset()):
+              out = []
+              for part in (c.strip() for c in cmd_str.split("&&")):
+                  if part.startswith("npm run "):
+                      name = part.split()[2]
+                      assert name not in seen, f"Cycle in npm script: {name}"
+                      assert name in fe_scripts, f"Unknown npm script: {name}"
+                      out.append(part)
+                      out.extend(expand_npm_runs(fe_scripts[name], seen | {name}))
+              return out
+          fe_check_cmds = expand_npm_runs(fe_scripts.get("check", ""))
           for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit"):
               assert f"npm run {req_script}" in fe_check_cmds
               assert req_script in fe_scripts

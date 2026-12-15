@@ -15,11 +15,16 @@ from app.pagination import (
     DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
 )
 from app.pagination import (
-    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+    HAS_MORE_HEADER,
+    NEXT_CURSOR_HEADER,
+    LegacyPagination,
+    apply_lookahead_page,
 )
 from app.pagination import (
-    Pagination,
-    apply_lookahead_page,
+    MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
+)
+from app.pagination import (
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
 from app.websockets import (
     STOCK_ROOMS,
@@ -187,15 +192,21 @@ def get_inventory(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
-    pagination: Pagination,
+    pagination: LegacyPagination,
     q: Annotated[
         str | None,
         Query(
             description="Optional case-insensitive product name search filter",
         ),
     ] = None,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
+        ),
+    ] = None,
 ) -> list[models.Product]:
-    if cursor is not None and offset > 0:
+    if cursor is not None and pagination.offset > 0:
         raise HTTPException(
             status_code=422,
             detail="Cannot combine 'cursor' with non-zero 'offset'",
@@ -206,12 +217,23 @@ def get_inventory(
     if search_term:
         escaped = _escape_like_pattern(search_term)
         stmt = stmt.where(models.Product.name.ilike(f"%{escaped}%", escape="\\"))
-    rows = db.scalars(
-        stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
-        .offset(pagination.offset)
-        .limit(pagination.fetch_limit)
-    ).all()
-    return apply_lookahead_page(rows, pagination.limit, response)
+    if cursor is not None:
+        cursor_name, cursor_id = _decode_product_cursor(cursor)
+        stmt = stmt.where(
+            tuple_(models.Product.name, models.Product.id) > (cursor_name, cursor_id)
+        )
+
+    ordered_stmt = stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
+    if cursor is None and pagination.offset > 0:
+        ordered_stmt = ordered_stmt.offset(pagination.offset)
+    rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
+    page_rows = apply_lookahead_page(rows, pagination.limit, response)
+    if response.headers.get(HAS_MORE_HEADER) == "true" and page_rows:
+        last_row = page_rows[-1]
+        response.headers[NEXT_CURSOR_HEADER] = _encode_product_cursor(
+            last_row.name, last_row.id
+        )
+    return page_rows
 
 
 @router.post("/", response_model=schemas.ProductOut, status_code=201)
