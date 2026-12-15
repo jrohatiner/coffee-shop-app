@@ -1,6 +1,3 @@
-import base64
-import binascii
-import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -21,6 +18,9 @@ from app.pagination import (
 from app.pagination import (
     Pagination,
     apply_lookahead_page,
+    decode_cursor,
+    encode_cursor,
+    validate_cursor_id,
 )
 
 router = APIRouter()
@@ -29,31 +29,12 @@ _DEFAULT_GET_PASSWORD_HASH = get_password_hash
 
 
 def _encode_user_cursor(user_id: int) -> str:
-    payload = json.dumps(
-        {"id": user_id},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return encode_cursor({"id": user_id})
 
 
 def _decode_user_cursor(cursor: str) -> int:
-    if not cursor or cursor.strip() != cursor:
-        raise HTTPException(status_code=400, detail="Invalid cursor")
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
-        raise HTTPException(status_code=400, detail="Invalid cursor") from None
-
-    if not isinstance(data, dict) or set(data.keys()) != {"id"}:
-        raise HTTPException(status_code=400, detail="Invalid cursor")
-
-    raw_id = data.get("id")
-    if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id <= 0:
-        raise HTTPException(status_code=400, detail="Invalid cursor")
-
-    return raw_id
+    data = decode_cursor(cursor, expected_keys={"id"}, status_code=400)
+    return validate_cursor_id(data.get("id"), status_code=400)
 
 
 DbSession = Annotated[Session, Depends(get_db)]
