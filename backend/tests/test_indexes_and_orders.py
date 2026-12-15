@@ -188,6 +188,9 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                 )
             )
 
+    backfill_checkouts: list[int] = []
+    backfill_statements: list[str] = []
+
     def _on_checkout(_dbapi_conn, _conn_record, _conn_proxy):
         backfill_checkouts.append(1)
 
@@ -211,7 +214,7 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
 
         ensure_indexes(bind_engine=legacy_engine)
         assert len(backfill_checkouts) == 1
-        assert len(backfill_statements) == 24
+        assert len(backfill_statements) == 21
         assert not any(
             stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             for stmt in backfill_statements
@@ -260,26 +263,29 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         def _record_checkout(_dbapi_conn, _conn_record, _conn_proxy):
             checkouts.append(1)
 
-    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 24 queries
-    ensure_indexes(bind_engine=warm_engine)
-    assert len(checkouts) == 1
-    assert len(statements) == 24
-    assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
+        @event.listens_for(warm_engine, "before_cursor_execute")
+        def _record_statement(
+            _conn, _cursor, statement, _params, _context, _executemany
+        ):
+            statements.append(statement)
 
-        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 23 queries
+        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 24 queries
         ensure_indexes(bind_engine=warm_engine)
         assert len(checkouts) == 1
-        assert len(statements) == 23
+        assert len(statements) == 24
         assert not any(
             stmt.lstrip().upper().startswith("CREATE") for stmt in statements
         )
 
-    assert len(checkouts) == 1
-    assert len(statements) == 29
-    assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
+        # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
+        checkouts.clear()
+        statements.clear()
+        with warm_engine.begin() as conn:
+            Base.metadata.create_all(bind=conn)
+            ensure_indexes(bind_engine=conn)
 
         assert len(checkouts) == 1
-        assert len(statements) == 28
+        assert len(statements) == 29
         assert not any(
             stmt.lstrip().upper().startswith("CREATE") for stmt in statements
         )

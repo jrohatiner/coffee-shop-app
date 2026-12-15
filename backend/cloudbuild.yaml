@@ -195,6 +195,30 @@ steps:
           echo "Error: expected immutable @sha256: digest in /workspace/image-digest.txt, got '$$IMAGE_DIGEST'" >&2
           exit 1
         fi
+        JOB_ARGS=(
+          "--project=$$PROJECT"
+          "--region=$$REGION"
+          "--image=$$IMAGE_DIGEST"
+          "--command=python"
+          "--args=-m,app.db_bootstrap"
+          "--tasks=1"
+          "--max-retries=0"
+        )
+        for arg in "$$@"; do
+          case "$$arg" in
+            --service-account=*|--set-env-vars=*|--set-secrets=*)
+              JOB_ARGS+=("$$arg")
+              ;;
+            --add-cloudsql-instances=*)
+              JOB_ARGS+=("--set-cloudsql-instances=$${arg#--add-cloudsql-instances=}")
+              ;;
+          esac
+        done
+        gcloud run jobs deploy coffee-backend-migrate "$${JOB_ARGS[@]}"
+        gcloud run jobs execute coffee-backend-migrate \
+          --project="$$PROJECT" \
+          --region="$$REGION" \
+          --wait
         exec gcloud run deploy coffee-backend --image="$$IMAGE_DIGEST" "$$@"
       - '_'
       - '${_REGION}'
