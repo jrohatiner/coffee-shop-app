@@ -3,7 +3,7 @@ import binascii
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -19,12 +19,12 @@ from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
 from app.pagination import (
-    Pagination,
     apply_lookahead_page,
 )
 
 router = APIRouter()
 
+MAX_LEGACY_OFFSET = 1000
 _DEFAULT_GET_PASSWORD_HASH = get_password_hash
 
 
@@ -140,24 +140,59 @@ def list_users(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
-    pagination: Pagination,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=MAX_PAGE_SIZE,
+            description=f"Maximum number of users to return (1..{MAX_PAGE_SIZE})",
+        ),
+    ] = DEFAULT_PAGE_SIZE,
+    offset: Annotated[
+        int,
+        Query(
+            ge=0,
+            le=MAX_LEGACY_OFFSET,
+            description=(
+                f"Legacy offset (0..{MAX_LEGACY_OFFSET}); prefer cursor pagination"
+            ),
+        ),
+    ] = 0,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
+        ),
+    ] = None,
 ) -> list[models.User]:
     if not current_user.is_manager:
         raise HTTPException(403, "Only managers can view users")
-    rows = db.scalars(
-        select(models.User)
-        .options(
-            load_only(
-                models.User.id,
-                models.User.username,
-                models.User.is_manager,
-            )
+    if cursor is not None and offset > 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot combine 'cursor' with non-zero 'offset'",
         )
-        .order_by(models.User.id.asc())
-        .offset(pagination.offset)
-        .limit(pagination.fetch_limit)
-    ).all()
-    return apply_lookahead_page(rows, pagination.limit, response)
+
+    stmt = select(models.User).options(
+        load_only(
+            models.User.id,
+            models.User.username,
+            models.User.is_manager,
+        )
+    )
+    if cursor is not None:
+        cursor_id = _decode_user_cursor(cursor)
+        stmt = stmt.where(models.User.id > cursor_id)
+
+    ordered_stmt = stmt.order_by(models.User.id.asc())
+    if cursor is None and offset > 0:
+        ordered_stmt = ordered_stmt.offset(offset)
+
+    rows = db.scalars(ordered_stmt.limit(limit + 1)).all()
+    page_rows = apply_lookahead_page(rows, limit, response)
+    if response.headers.get("X-Has-More") == "true" and page_rows:
+        response.headers["X-Next-Cursor"] = _encode_user_cursor(page_rows[-1].id)
+    return page_rows
 
 
 @router.delete("/{user_id}")
