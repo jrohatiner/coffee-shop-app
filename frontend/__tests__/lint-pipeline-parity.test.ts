@@ -108,13 +108,13 @@ describe('frontend lint script unification and pipeline parity', () => {
     )
 
     assert.ok(
-      buildSection.includes('npm run lint:all'),
-      'frontend/cloudbuild.yaml must invoke npm run lint:all'
+      buildSection.includes('npm run check'),
+      'frontend/cloudbuild.yaml must invoke npm run check'
     )
     assert.ok(
-      buildSection.indexOf('npm run lint:all') <
+      buildSection.indexOf('npm run check') <
         buildSection.indexOf('npm run build'),
-      'frontend/cloudbuild.yaml must run npm run lint:all before npm run build'
+      'frontend/cloudbuild.yaml must run npm run check before npm run build'
     )
 
     const leafCommands = expandNpmRunCommands(buildSection, scripts)
