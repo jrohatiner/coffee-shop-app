@@ -482,12 +482,16 @@ class _PoolAndCommitTracker:
 def test_single_phase_endpoints_execute_one_checkout_and_zero_post_commit_selects(
     pool_env, monkeypatch
 ):
+    from app import sales_rollups
     from app.websockets import sio
 
     async def _noop_emit(*_args, **_kwargs):
         return None
 
     monkeypatch.setattr(sio, "emit", _noop_emit)
+    monkeypatch.setattr(
+        sales_rollups, "_drain_outbox_background_step", lambda _app=None: 0
+    )
     headers = {
         "Authorization": f"Bearer {auth.create_access_token({'sub': 'manager'})}"
     }
@@ -621,6 +625,11 @@ def test_post_commit_select_detector_catches_same_and_new_checkout_selects(
     pool_env, monkeypatch
 ):
     """Ensure instrumentation detects post-commit SELECTs even across new checkouts."""
+    from app import sales_rollups
+
+    monkeypatch.setattr(
+        sales_rollups, "_drain_outbox_background_step", lambda _app=None: 0
+    )
     post_commit_after_commit: list[str] = []
     saw_commit = False
 

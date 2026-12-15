@@ -158,15 +158,38 @@ def _build_engine_kwargs(db_url: str) -> dict[str, Any]:
     return engine_kwargs
 
 
+SQLITE_BUSY_TIMEOUT_MS = 5000
+
+
+def _is_file_backed_sqlite(target_engine: Engine) -> bool:
+    if target_engine.dialect.name != "sqlite":
+        return False
+    db_name = target_engine.url.database
+    return bool(
+        db_name and db_name != ":memory:" and not db_name.startswith("file::memory:")
+    )
+
+
 def _set_sqlite_foreign_keys(dbapi_connection: Any, *_args: Any) -> None:
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
 
 
+def _set_sqlite_file_pragmas(dbapi_connection: Any, *_args: Any) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+    cursor.close()
+
+
 def enable_sqlite_foreign_keys(target_engine: Engine) -> Engine:
     if target_engine.dialect.name == "sqlite":
-        if not event.contains(target_engine, "connect", _set_sqlite_foreign_keys):
+        if _is_file_backed_sqlite(target_engine):
+            if not event.contains(target_engine, "connect", _set_sqlite_file_pragmas):
+                event.listen(target_engine, "connect", _set_sqlite_file_pragmas)
+        elif not event.contains(target_engine, "connect", _set_sqlite_foreign_keys):
             event.listen(target_engine, "connect", _set_sqlite_foreign_keys)
         if not event.contains(target_engine, "checkout", _set_sqlite_foreign_keys):
             event.listen(target_engine, "checkout", _set_sqlite_foreign_keys)

@@ -17,7 +17,11 @@ from .auth import (
 from .database import Base, engine
 from .routers import auth as auth_router
 from .routers import dashboard, inventory, orders, reports, users
-from .sales_rollups import ensure_sales_rollups
+from .sales_rollups import (
+    ensure_sales_rollups,
+    start_rollup_worker,
+    stop_rollup_worker,
+)
 from .websockets import (
     init_websockets,
     start_broadcast_worker,
@@ -101,9 +105,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     get_jwt_secret()
     start_password_executor()
     await start_broadcast_worker()
+    await start_rollup_worker(_app)
     try:
         yield
     finally:
+        await stop_rollup_worker()
         await stop_broadcast_worker()
         await asyncio.to_thread(shutdown_password_executor)
 

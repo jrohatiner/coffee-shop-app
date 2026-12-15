@@ -17,6 +17,7 @@ def summary(
 ) -> schemas.DashboardSummaryOut:
     if not current_user.is_manager:
         raise HTTPException(403, "Only managers can view dashboard summary")
+    sales_rollups.drain_sales_rollup_outbox(db)
     raw_total = db.scalar(
         select(models.SalesReport.total_sales).where(
             models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,

@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import event, func, inspect, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
@@ -446,8 +446,6 @@ def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp
         )
         assert "excluded.total_sales" in pg_multi_bucket_upsert
         assert "excluded.active_order_count" in pg_multi_bucket_upsert
-    finally:
-        engine.dispose()
 
 
 def test_concurrent_order_writes_and_cancellations_keep_rollups_exact(
@@ -635,7 +633,7 @@ def test_batch_sales_delta_upsert_compiles_for_sqlite_and_postgresql():
             assert f"sales_delta_{idx}" in compiled.params
 
     pg_single = str(
-        sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+        sales_rollups._BATCH_UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
     )
     assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_single
 
@@ -743,6 +741,37 @@ def test_price_update_aggregates_daily_in_sql_and_batches_rollup_upserts(
             headers=headers,
         )
         assert resp.status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
+    # Price update commits without scanning order_items or upserting sales_reports
+    put_order_item_selects = [
+        stmt
+        for stmt in executed_statements
+        if "SELECT" in stmt.upper() and "order_items" in stmt.lower()
+    ]
+    assert put_order_item_selects == [], (
+        "PUT /inventory should not scan order_items synchronously: "
+        f"{put_order_item_selects}"
+    )
+    put_upsert_stmts = [
+        stmt for stmt in executed_statements if "INSERT INTO sales_reports" in stmt
+    ]
+    assert put_upsert_stmts == [], (
+        "PUT /inventory should not upsert sales_reports synchronously: "
+        f"{put_upsert_stmts}"
+    )
+    assert any(
+        "INSERT INTO sales_rollup_outbox" in stmt for stmt in executed_statements
+    ), "PUT /inventory must record a price-change event in sales_rollup_outbox"
+
+    # Drain the outbox and verify 1 grouped query and 1 batched upsert
+    executed_statements.clear()
+    fetched_order_item_rows.clear()
+    event.listen(engine, "before_cursor_execute", _record_sql)
+    try:
+        drained = sales_rollups.flush_sales_rollup_outbox(SessionLocal)
+        assert drained == 1
     finally:
         event.remove(engine, "before_cursor_execute", _record_sql)
 
@@ -877,3 +906,385 @@ def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(roll
         assert lifetime.total_sales == 25.0
     finally:
         db.close()
+
+
+def test_order_create_and_cancel_enqueue_outbox_without_touching_sales_reports(
+    rollup_env,
+):
+    engine, SessionLocal, client = rollup_env
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="Cortado", price=4.25, stock=50)
+        db.add_all([mgr, prod])
+        db.commit()
+        prod_id = prod.id
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+    executed: list[str] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _params: Any,
+        _ctx: Any,
+        _executemany: bool,
+    ) -> None:
+        executed.append(statement)
+
+    try:
+        create_resp = client.post(
+            "/orders/",
+            json={
+                "status": "pending",
+                "items": [{"product_id": prod_id, "quantity": 2}],
+            },
+            headers=headers,
+        )
+        assert create_resp.status_code == 200
+        order_id = create_resp.json()["id"]
+
+        assert not any("sales_reports" in s.lower() for s in executed), (
+            f"POST /orders/ touched sales_reports synchronously: {executed}"
+        )
+        assert any("INSERT INTO sales_rollup_outbox" in s for s in executed)
+
+        executed.clear()
+        cancel_resp = client.post(f"/orders/{order_id}/cancel", headers=headers)
+        assert cancel_resp.status_code == 200
+
+        assert not any("sales_reports" in s.lower() for s in executed), (
+            f"POST /orders/{{id}}/cancel touched sales_reports synchronously: "
+            f"{executed}"
+        )
+        assert any("INSERT INTO sales_rollup_outbox" in s for s in executed)
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
+    # Outbox holds 2 events (+8.50/+1 and -8.50/-1); draining coalesces them to 0
+    drained = sales_rollups.flush_sales_rollup_outbox(SessionLocal)
+    assert drained == 2
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+    assert client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 0.0
+
+
+def test_interleaved_creates_cancels_and_price_changes_before_drain_stay_exact(
+    rollup_env,
+):
+    _, SessionLocal, client = rollup_env
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        espresso = models.Product(name="Espresso", price=3.00, stock=200)
+        latte = models.Product(name="Latte", price=4.50, stock=200)
+        db.add_all([mgr, espresso, latte])
+        db.commit()
+        espresso_id, latte_id = espresso.id, latte.id
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+
+    # Interleave creates, price edits, and cancels WITHOUT draining in between
+    o1 = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [
+                {"product_id": espresso_id, "quantity": 2},
+                {"product_id": latte_id, "quantity": 1},
+            ],
+        },
+        headers=headers,
+    )
+    assert o1.status_code == 200
+    o1_id = o1.json()["id"]
+
+    # Price change #1: Espresso 3.00 -> 4.00
+    assert (
+        client.put(
+            f"/inventory/{espresso_id}",
+            json={"name": "Espresso", "price": 4.00, "stock": 198},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    # Order #2 created at new price 4.00
+    o2 = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [{"product_id": espresso_id, "quantity": 3}],
+        },
+        headers=headers,
+    )
+    assert o2.status_code == 200
+
+    # Cancel Order #1 (created at 3.00, cancelled at 4.00)
+    assert client.post(f"/orders/{o1_id}/cancel", headers=headers).status_code == 200
+
+    # Price change #2: Espresso 4.00 -> 5.50
+    assert (
+        client.put(
+            f"/inventory/{espresso_id}",
+            json={"name": "Espresso", "price": 5.50, "stock": 197},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    # Order #3 created at 5.50 + Latte at 4.50
+    o3 = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [
+                {"product_id": espresso_id, "quantity": 1},
+                {"product_id": latte_id, "quantity": 2},
+            ],
+        },
+        headers=headers,
+    )
+    assert o3.status_code == 200
+
+    # All 6 events accumulated in outbox before a single drain
+    drained = sales_rollups.flush_sales_rollup_outbox(SessionLocal)
+    assert drained == 6
+
+    # Live active orders: O2 (3*5.50=16.50) + O3 (1*5.50 + 2*4.50=14.50) = 31.00
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+    assert (
+        client.get("/dashboard/summary", headers=headers).json()["totalSales"] == 31.0
+    )
+
+
+def test_concurrent_orders_cancellations_and_price_updates_produce_exact_rollups(
+    tmp_path, monkeypatch
+):
+    db_file = tmp_path / "concurrent_mixed_outbox.db"
+
+    async def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(sio, "emit", _noop_emit)
+
+    with isolated_db_env(
+        f"sqlite:///{db_file}",
+        sqlite_connect_args={"timeout": 30.0},
+        poolclass=QueuePool,
+        pool_size=5,
+        max_overflow=10,
+        pool_timeout=5.0,
+    ) as (test_engine, TestSessionLocal):
+        with bind_app_database(test_engine, TestSessionLocal):
+            db = TestSessionLocal()
+            try:
+                mgr = models.User(
+                    username="mixed_mgr",
+                    hashed_password=auth.get_password_hash("pw"),
+                    is_manager=True,
+                )
+                p1 = models.Product(name="Drip", price=3.00, stock=1000)
+                p2 = models.Product(name="Mocha", price=4.50, stock=1000)
+                p3 = models.Product(name="Chai", price=5.00, stock=1000)
+                db.add_all([mgr, p1, p2, p3])
+                db.commit()
+                p1_id, p2_id, p3_id = p1.id, p2.id, p3.id
+            finally:
+                db.close()
+
+            headers = _manager_headers("mixed_mgr")
+
+            async def _run() -> None:
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://testserver"
+                ) as client:
+                    # Seed initial wave of orders concurrently
+                    wave1 = await asyncio.gather(
+                        *(
+                            client.post(
+                                "/orders/",
+                                json={
+                                    "status": "pending",
+                                    "items": [
+                                        {"product_id": p1_id, "quantity": 2},
+                                        {"product_id": p2_id, "quantity": 1},
+                                    ],
+                                },
+                                headers=headers,
+                            )
+                            for _ in range(12)
+                        )
+                    )
+                    assert all(r.status_code == 200 for r in wave1)
+                    wave1_ids = [r.json()["id"] for r in wave1]
+
+                    # Simultaneously create orders, cancel wave1 subset, and update
+                    # product prices in parallel
+                    create_tasks = [
+                        client.post(
+                            "/orders/",
+                            json={
+                                "status": "pending",
+                                "items": [
+                                    {"product_id": p1_id, "quantity": (i % 3) + 1},
+                                    {"product_id": p3_id, "quantity": 1},
+                                ],
+                            },
+                            headers=headers,
+                        )
+                        for i in range(12)
+                    ]
+                    cancel_tasks = [
+                        client.post(f"/orders/{oid}/cancel", headers=headers)
+                        for oid in wave1_ids[:6]
+                    ]
+                    price_tasks = [
+                        client.put(
+                            f"/inventory/{p1_id}",
+                            json={"name": "Drip", "price": 3.75, "stock": 900},
+                            headers=headers,
+                        ),
+                        client.put(
+                            f"/inventory/{p2_id}",
+                            json={"name": "Mocha", "price": 5.25, "stock": 900},
+                            headers=headers,
+                        ),
+                    ]
+                    mixed_resps = await asyncio.gather(
+                        *create_tasks, *cancel_tasks, *price_tasks
+                    )
+                    assert all(r.status_code == 200 for r in mixed_resps)
+
+                    await flush_broadcast_queue()
+                    await sales_rollups.flush_rollup_worker()
+
+                    check_db = TestSessionLocal()
+                    try:
+                        expected_total, expected_by_type = _live_totals(check_db)
+                        assert not sales_rollups.has_pending_outbox_events(check_db)
+                    finally:
+                        check_db.close()
+
+                    dash = await client.get("/dashboard/summary", headers=headers)
+                    assert dash.status_code == 200
+                    assert dash.json()["totalSales"] == expected_total
+
+                    for rtype in sales_rollups.PERIOD_REPORT_TYPES:
+                        rep = await client.get(
+                            f"/reports/{rtype}?limit=100", headers=headers
+                        )
+                        assert rep.status_code == 200
+                        actual = [
+                            (r["created_at"], r["total_sales"]) for r in rep.json()
+                        ]
+                        assert actual == expected_by_type[rtype]
+
+            asyncio.run(_run())
+
+
+def test_sqlite_file_pragmas_and_order_items_covering_index(tmp_path):
+    db_file = tmp_path / "wal_and_index.db"
+    with isolated_sqlite_env(f"sqlite:///{db_file}") as (engine, _):
+        with engine.connect() as conn:
+            journal_mode = conn.execute(text("PRAGMA journal_mode")).scalar_one()
+            busy_timeout = conn.execute(text("PRAGMA busy_timeout")).scalar_one()
+            assert str(journal_mode).lower() == "wal"
+            assert int(busy_timeout) == 5000
+
+        inspector = inspect(engine)
+        indexes = {
+            idx["name"]: tuple(idx["column_names"])
+            for idx in inspector.get_indexes("order_items")
+        }
+        assert indexes.get("ix_order_items_product_id_order_id_quantity") == (
+            "product_id",
+            "order_id",
+            "quantity",
+        )
+
+        # Confirm covering index is used for product price reconciliation scan
+        day_col = sales_rollups.bucket_expression("sqlite", "daily").label("day_bucket")
+        stmt = (
+            select(
+                day_col,
+                func.coalesce(func.sum(models.OrderItem.quantity), 0),
+            )
+            .select_from(models.OrderItem)
+            .join(models.Order, models.Order.id == models.OrderItem.order_id)
+            .where(
+                models.OrderItem.product_id == 1,
+                models.Order.status != schemas.OrderStatus.CANCELLED.value,
+            )
+            .group_by(day_col)
+        )
+        compiled = stmt.compile(
+            dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
+        )
+        with engine.connect() as conn:
+            plan_rows = conn.execute(text(f"EXPLAIN QUERY PLAN {compiled}")).fetchall()
+        plan_text = " | ".join(str(row[-1]) for row in plan_rows)
+        assert "ix_order_items_product_id_order_id_quantity" in plan_text
+        assert "COVERING INDEX" in plan_text
+
+
+def test_lifespan_rollup_worker_drains_automatically_and_flushes_on_shutdown(tmp_path):
+    db_file = tmp_path / "lifespan_worker.db"
+    with isolated_db_env(f"sqlite:///{db_file}") as (_, SessionLocal):
+        db = SessionLocal()
+        try:
+            mgr = models.User(
+                username="worker_mgr",
+                hashed_password=auth.get_password_hash("pw"),
+                is_manager=True,
+            )
+            prod = models.Product(name="Macchiato", price=4.00, stock=50)
+            db.add_all([mgr, prod])
+            db.commit()
+            prod_id = prod.id
+        finally:
+            db.close()
+
+        headers = _manager_headers("worker_mgr")
+        with override_app_db(app, SessionLocal):
+            with TestClient(app) as client:
+                r = client.post(
+                    "/orders/",
+                    json={
+                        "status": "pending",
+                        "items": [{"product_id": prod_id, "quantity": 3}],
+                    },
+                    headers=headers,
+                )
+                assert r.status_code == 200
+
+        # Exiting TestClient triggers lifespan shutdown -> stop_rollup_worker flushes
+        check_db = SessionLocal()
+        try:
+            assert not sales_rollups.has_pending_outbox_events(check_db)
+            lifetime = check_db.scalars(
+                select(models.SalesReport).where(
+                    models.SalesReport.report_type
+                    == sales_rollups.LIFETIME_REPORT_TYPE,
+                    models.SalesReport.created_at
+                    == sales_rollups.LIFETIME_BUCKET_START,
+                )
+            ).one()
+            assert lifetime.total_sales == 12.0
+            assert lifetime.active_order_count == 1
+        finally:
+            check_db.close()

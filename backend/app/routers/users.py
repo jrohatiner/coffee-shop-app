@@ -16,6 +16,9 @@ from app.pagination import (
     DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
 )
 from app.pagination import (
+    MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
+)
+from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
 from app.pagination import (
