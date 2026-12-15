@@ -44,21 +44,6 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return proto === null || proto === Object.prototype
 }
 
-const getStatusBadgeClasses = (status: string): string => {
-  switch (status) {
-    case 'pending':
-      return 'bg-blue-50 text-blue-800 border-blue-200'
-    case 'in_progress':
-      return 'bg-amber-50 text-amber-900 border-amber-200'
-    case 'completed':
-      return 'bg-emerald-50 text-emerald-900 border-emerald-200'
-    case 'cancelled':
-      return 'bg-red-50 text-red-900 border-red-200'
-    default:
-      return 'bg-surface-hover text-ink-secondary border-gray-200'
-  }
-}
-
 type LoadSummaryOptions = {
   preserveError?: boolean
   preserveData?: boolean
