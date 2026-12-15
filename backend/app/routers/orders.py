@@ -277,7 +277,7 @@ def _create_order_sync(
             item.quantity * float(product_map[item.product_id].price)
             for item in order.items
         )
-        sales_rollups.record_order_created(
+        sales_rollups.enqueue_order_created(
             db,
             db_order,
             order_total,
@@ -446,7 +446,7 @@ def _cancel_order_sync(
             for it in active_items
             if it.product_id is not None
         )
-        sales_rollups.record_order_status_transition(
+        sales_rollups.enqueue_order_status_transition(
             db,
             order,
             was_active=True,
@@ -479,6 +479,7 @@ async def create_order(
         order,
         request,
     )
+    sales_rollups.notify_rollup_worker()
 
     # Notify listeners with lightweight summary and stock delta data
     skip_sid = get_request_socket_id(request)
@@ -511,6 +512,7 @@ async def cancel_order(
         request,
     )
     if did_cancel:
+        sales_rollups.notify_rollup_worker()
         skip_sid = get_request_socket_id(request)
         enqueue_broadcast(
             "stock_update",

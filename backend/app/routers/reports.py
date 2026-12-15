@@ -79,6 +79,8 @@ def _list_reports_by_type(
         _parse_before_date(before_date) if before_date is not None else None
     )
 
+    sales_rollups.drain_sales_rollup_outbox(db)
+
     query = select(models.SalesReport).where(
         models.SalesReport.report_type == report_type,
         models.SalesReport.active_order_count > 0,
