@@ -1,7 +1,15 @@
 'use client'
 import { useManagerGuard } from '../hooks/useManagerGuard'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
+import {
+  createInitialCursorStack,
+  type CursorStackState,
+  getCurrentCursor,
+  parsePaginationHeaders,
+  popCursorPage,
+  pushCursorPage,
+} from '../lib/pagination'
 import PaginationControls from '../components/ui/PaginationControls'
 import { formatReportDate } from '../lib/dateFormat'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/Tabs'
@@ -18,10 +26,8 @@ export type SalesReport = Omit<SalesReportOut, 'created_at'> & {
   created_at?: string
 }
 
-type TabPageState = {
+type TabPageState = CursorStackState & {
   items: SalesReport[]
-  page: number
-  cursorStack: (string | null)[]
   nextCursor: string | null
   hasMore: boolean
   loadedPage: number | null
@@ -35,37 +41,20 @@ const DEFAULT_PAGE_SIZE = 20
 const isReportTab = (value: string): value is ReportTab =>
   REPORT_TABS.some((period) => period === value)
 
+const createInitialTabState = (): TabPageState => ({
+  ...createInitialCursorStack(),
+  items: [],
+  nextCursor: null,
+  hasMore: false,
+  loadedPage: null,
+  error: null,
+  isRetrying: false,
+})
+
 const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
-  daily: {
-    items: [],
-    page: 1,
-    cursorStack: [null],
-    nextCursor: null,
-    hasMore: false,
-    loadedPage: null,
-    error: null,
-    isRetrying: false,
-  },
-  weekly: {
-    items: [],
-    page: 1,
-    cursorStack: [null],
-    nextCursor: null,
-    hasMore: false,
-    loadedPage: null,
-    error: null,
-    isRetrying: false,
-  },
-  monthly: {
-    items: [],
-    page: 1,
-    cursorStack: [null],
-    nextCursor: null,
-    hasMore: false,
-    loadedPage: null,
-    error: null,
-    isRetrying: false,
-  },
+  daily: createInitialTabState(),
+  weekly: createInitialTabState(),
+  monthly: createInitialTabState(),
 })
 
 const isCanceledRequest = (err: unknown): boolean => {
@@ -103,8 +92,10 @@ export default function Reports() {
     const controller = new AbortController()
     const targetTab = tab
     const targetPage = activePage
-    const currentCursor =
-      tabStatesRef.current[targetTab].cursorStack[targetPage - 1] ?? null
+    const currentCursor = getCurrentCursor({
+      page: targetPage,
+      cursorStack: tabStatesRef.current[targetTab].cursorStack,
+    })
     const params: Record<string, string | number> = {
       limit: DEFAULT_PAGE_SIZE,
     }
@@ -134,20 +125,8 @@ export default function Reports() {
         settled = true
         if (controller.signal.aborted || seq !== requestSeqRef.current) return
         const data: SalesReport[] = Array.isArray(r?.data) ? r.data : []
-        const headerHasMore =
-          r?.headers?.['x-has-more'] ?? r?.headers?.['X-Has-More']
-        const headerNextCursor =
-          r?.headers?.['x-next-cursor'] ?? r?.headers?.['X-Next-Cursor']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : data.length === DEFAULT_PAGE_SIZE
-        const nextCursorValue =
-          more &&
-          typeof headerNextCursor === 'string' &&
-          headerNextCursor.length > 0
-            ? headerNextCursor
-            : null
+        const { hasMore: more, nextCursor: nextCursorValue } =
+          parsePaginationHeaders(r?.headers, data.length, DEFAULT_PAGE_SIZE)
         setTabStates((prev) => ({
           ...prev,
           [targetTab]: {
@@ -224,14 +203,13 @@ export default function Reports() {
   const handlePrevPage = useCallback(() => {
     setTabStates((prev) => {
       const current = prev[tab]
-      const nextPage = Math.max(1, current.page - 1)
-      if (nextPage === current.page) return prev
+      const nextStack = popCursorPage(current)
+      if (nextStack.page === current.page) return prev
       return {
         ...prev,
         [tab]: {
           ...current,
-          page: nextPage,
-          cursorStack: current.cursorStack.slice(0, nextPage),
+          ...nextStack,
           error: null,
         },
       }
@@ -242,15 +220,13 @@ export default function Reports() {
     setTabStates((prev) => {
       const current = prev[tab]
       if (!current.hasMore || !current.nextCursor) return prev
+      const nextStack = pushCursorPage(current, current.nextCursor)
+      if (nextStack.page === current.page) return prev
       return {
         ...prev,
         [tab]: {
           ...current,
-          page: current.page + 1,
-          cursorStack: [
-            ...current.cursorStack.slice(0, current.page),
-            current.nextCursor,
-          ],
+          ...nextStack,
           error: null,
         },
       }
