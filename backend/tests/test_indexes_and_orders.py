@@ -188,57 +188,71 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                 )
             )
 
-    def _on_checkout(_dbapi_conn, _conn_record, _conn_proxy):
-        backfill_checkouts.append(1)
+        # Base.metadata.create_all alone skips indexes on pre-existing tables
+        Base.metadata.create_all(bind=legacy_engine)
+        before_orders = {
+            tuple(idx["column_names"])
+            for idx in inspect(legacy_engine).get_indexes("orders")
+        }
+        assert ("status", "created_at") not in before_orders
+        assert ("user_id", "created_at", "id") not in before_orders
+        assert ("user_id", "status", "created_at", "id") not in before_orders
 
-    def _on_execute(_conn, _cursor, statement, _params, _context, _executemany):
-        backfill_statements.append(statement)
+        backfill_checkouts = []
+        backfill_statements = []
 
-    event.listen(legacy_engine, "checkout", _on_checkout)
-    event.listen(legacy_engine, "before_cursor_execute", _on_execute)
-    try:
-        ensure_indexes(bind_engine=legacy_engine)
-        assert len(backfill_checkouts) == 1
-        created_ddl = [
-            stmt
-            for stmt in backfill_statements
-            if stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
-        ]
-        assert len(created_ddl) == 16
+        def _on_checkout(_dbapi_conn, _conn_record, _conn_proxy):
+            backfill_checkouts.append(1)
 
-        backfill_checkouts.clear()
-        backfill_statements.clear()
+        def _on_execute(_conn, _cursor, statement, _params, _context, _executemany):
+            backfill_statements.append(statement)
 
-        ensure_indexes(bind_engine=legacy_engine)
-        assert len(backfill_checkouts) == 1
-        assert len(backfill_statements) == 24
-        assert not any(
-            stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
-            for stmt in backfill_statements
-        )
-    finally:
-        event.remove(legacy_engine, "checkout", _on_checkout)
-        event.remove(legacy_engine, "before_cursor_execute", _on_execute)
+        event.listen(legacy_engine, "checkout", _on_checkout)
+        event.listen(legacy_engine, "before_cursor_execute", _on_execute)
+        try:
+            ensure_indexes(bind_engine=legacy_engine)
+            assert len(backfill_checkouts) == 1
+            created_ddl = [
+                stmt
+                for stmt in backfill_statements
+                if stmt.lstrip()
+                .upper()
+                .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
+            ]
+            assert len(created_ddl) == 16
 
-    inspector = inspect(legacy_engine)
-    assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} >= {
-        ("user_id",),
-        ("created_at",),
-        ("created_at", "id"),
-        ("status", "created_at"),
-        ("status", "created_at", "id"),
-        ("user_id", "created_at", "id"),
-        ("user_id", "status", "created_at", "id"),
-    }
-    assert {tuple(i["column_names"]) for i in inspector.get_indexes("order_items")} >= {
-        ("order_id",),
-        ("product_id",),
-    }
+            backfill_checkouts.clear()
+            backfill_statements.clear()
 
-    # Existing records remain intact
-    with legacy_engine.connect() as conn:
-        count = conn.execute(text("SELECT COUNT(*) FROM orders")).scalar_one()
-        assert count == 1
+            ensure_indexes(bind_engine=legacy_engine)
+            assert len(backfill_checkouts) == 1
+            assert len(backfill_statements) == 24
+            assert not any(
+                stmt.lstrip()
+                .upper()
+                .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
+                for stmt in backfill_statements
+            )
+        finally:
+            event.remove(legacy_engine, "checkout", _on_checkout)
+            event.remove(legacy_engine, "before_cursor_execute", _on_execute)
+
+        inspector = inspect(legacy_engine)
+        assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} >= {
+            ("user_id",),
+            ("created_at",),
+            ("created_at", "id"),
+            ("status", "created_at"),
+            ("status", "created_at", "id"),
+            ("user_id", "created_at", "id"),
+            ("user_id", "status", "created_at", "id"),
+        }
+        assert {
+            tuple(i["column_names"]) for i in inspector.get_indexes("order_items")
+        } >= {
+            ("order_id",),
+            ("product_id",),
+        }
 
         # Existing records remain intact
         with legacy_engine.connect() as conn:
@@ -260,26 +274,29 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         def _record_checkout(_dbapi_conn, _conn_record, _conn_proxy):
             checkouts.append(1)
 
-    # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 24 queries
-    ensure_indexes(bind_engine=warm_engine)
-    assert len(checkouts) == 1
-    assert len(statements) == 24
-    assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
+        @event.listens_for(warm_engine, "before_cursor_execute")
+        def _record_statement(
+            _conn, _cursor, statement, _params, _context, _executemany
+        ):
+            statements.append(statement)
 
-        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 23 queries
+        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 24 queries
         ensure_indexes(bind_engine=warm_engine)
         assert len(checkouts) == 1
-        assert len(statements) == 23
+        assert len(statements) == 24
         assert not any(
             stmt.lstrip().upper().startswith("CREATE") for stmt in statements
         )
 
-    assert len(checkouts) == 1
-    assert len(statements) == 29
-    assert not any(stmt.lstrip().upper().startswith("CREATE") for stmt in statements)
+        # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
+        checkouts.clear()
+        statements.clear()
+        with warm_engine.begin() as conn:
+            Base.metadata.create_all(bind=conn)
+            ensure_indexes(bind_engine=conn)
 
         assert len(checkouts) == 1
-        assert len(statements) == 28
+        assert len(statements) == 29
         assert not any(
             stmt.lstrip().upper().startswith("CREATE") for stmt in statements
         )
