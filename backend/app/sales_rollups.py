@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
+from threading import Lock
 from typing import Any
 from weakref import WeakSet
 
@@ -367,7 +368,7 @@ def apply_multi_bucket_sales_deltas(
         return
 
     for report_type, bucket_start, delta in ordered_entries:
-        _upsert_rollup_bucket(
+        _upsert_rollup_bucket_orm(
             db,
             report_type=report_type,
             bucket_start=bucket_start,
