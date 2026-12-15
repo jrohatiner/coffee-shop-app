@@ -483,14 +483,29 @@ describe('Dashboard page', () => {
       })
 
       assert.equal(toLocaleStringCalls, 0)
-      const items = renderer.root
-        .findByType('ul')
-        .findAllByType('li')
-        .map(getText)
-      assert.deepEqual(items, [
-        `#201 — Completed — ${expectedDate}`,
-        '#202 — Pending — Invalid Date',
-      ])
+      assert.match(getText(renderer.root), /\$48\.50/)
+
+      const rows = renderer.root.findAllByType('tr')
+      assert.equal(rows.length, 3) // 1 header + 2 order rows
+      assert.equal(getText(rows[1].findByType('th')), '#201')
+      const row1Cells = rows[1].findAllByType('td').map(getText)
+      assert.equal(row1Cells[0], 'Completed')
+      assert.equal(row1Cells[1], expectedDate)
+      assert.equal(row1Cells[2], '$12.50')
+      assert.equal(row1Cells[3], 'View order #201')
+
+      assert.equal(getText(rows[2].findByType('th')), '#202')
+      const row2Cells = rows[2].findAllByType('td').map(getText)
+      assert.equal(row2Cells[0], 'Pending')
+      assert.equal(row2Cells[1], 'Invalid Date')
+      assert.equal(row2Cells[2], '$6.00')
+      assert.equal(row2Cells[3], 'View order #202')
+
+      // View all orders link points to /orders
+      const links = renderer.root.findAllByType('a')
+      const viewAllLink = links.find((a) => getText(a) === 'View all orders')
+      assert.ok(viewAllLink, 'Expected View all orders link')
+      assert.equal(viewAllLink.props.href, '/orders')
       // Ensure original API objects were not mutated
       assert.deepEqual(Object.keys(recentOrders[0]), [
         'id',
@@ -637,7 +652,7 @@ describe('Dashboard page', () => {
         await flushPromises()
       })
       assert.equal(summaryCalls, 2)
-      assert.match(getText(renderer.root), /in_progress/)
+      assert.match(getText(renderer.root), /In Progress/)
 
       // Cancel via modal -> reloads dashboard summary
       await act(async () => {
