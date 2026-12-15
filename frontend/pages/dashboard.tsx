@@ -44,21 +44,6 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return proto === null || proto === Object.prototype
 }
 
-const getStatusBadgeClasses = (status: string): string => {
-  switch (status) {
-    case 'pending':
-      return 'bg-blue-50 text-blue-800 border-blue-200'
-    case 'in_progress':
-      return 'bg-amber-50 text-amber-900 border-amber-200'
-    case 'completed':
-      return 'bg-emerald-50 text-emerald-900 border-emerald-200'
-    case 'cancelled':
-      return 'bg-red-50 text-red-900 border-red-200'
-    default:
-      return 'bg-surface-hover text-ink-secondary border-gray-200'
-  }
-}
-
 type LoadSummaryOptions = {
   preserveError?: boolean
   preserveData?: boolean
@@ -308,8 +293,19 @@ export default function Dashboard() {
 
   return (
     <div className="flex flex-col gap-6">
-      <h1 className="text-2xl font-bold">Dashboard</h1>
-      {isLoading && !error && (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-ink-primary">Dashboard</h1>
+        <Button
+          type="button"
+          onClick={handleRefresh}
+          isLoading={isRefreshing}
+          loadingText="Refreshing..."
+        >
+          Refresh
+        </Button>
+      </div>
+      <LiveSyncBanner onRefresh={handleLiveSyncRefresh} />
+      {isLoading && !error && !summary && (
         <div
           role="status"
           aria-live="polite"
@@ -342,23 +338,100 @@ export default function Dashboard() {
               </h2>
               <Link
                 href="/orders"
-                className="text-sm font-medium text-blue-700 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                className="text-sm font-medium text-accent-solid hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >
                 View all orders
               </Link>
             </div>
-          </div>
-          <div className="p-4 border rounded break-words">
-            <h2 className="font-semibold">Recent Orders</h2>
-            <ul className="list-disc ml-5 space-y-1">
-              {recentOrders.map(({ order: o, formattedCreatedAt }) => (
-                <li key={o.id} className="break-words">
-                  #{o.id} — <OrderStatusBadge status={o.status} /> —{' '}
-                  {formattedCreatedAt}
-                </li>
-              ))}
-            </ul>
-          </div>
+            {recentOrders.length === 0 ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="p-6 text-center text-sm text-ink-muted flex flex-col items-center gap-2"
+              >
+                <p>No recent orders yet.</p>
+                <Link
+                  href="/orders"
+                  className="font-medium text-accent-solid hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                >
+                  Go to Orders
+                </Link>
+              </div>
+            ) : (
+              <Table
+                caption="Recent Orders"
+                hideCaption
+                stackOnMobile
+                className="border-0 text-left border-collapse"
+              >
+                <TableHeader className="bg-surface-page border-b">
+                  <TableRow>
+                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary">
+                      ID
+                    </TableHead>
+                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary">
+                      Status
+                    </TableHead>
+                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary">
+                      Created
+                    </TableHead>
+                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary">
+                      Total
+                    </TableHead>
+                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary sm:text-right">
+                      Actions
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody className="divide-y">
+                  {recentOrders.map(({ order: o, formattedCreatedAt }) => (
+                    <TableRow
+                      key={o.id}
+                      className="hover:bg-surface-hover/60 transition-colors"
+                    >
+                      <TableRowHeader
+                        mobileLabel="ID"
+                        className="px-4 sm:px-6 py-3.5 font-semibold text-ink-primary tabular-nums"
+                      >
+                        #{o.id}
+                      </TableRowHeader>
+                      <TableCell
+                        mobileLabel="Status"
+                        className="px-4 sm:px-6 py-3.5"
+                      >
+                        <OrderStatusBadge status={o.status} />
+                      </TableCell>
+                      <TableCell
+                        mobileLabel="Created"
+                        className="px-4 sm:px-6 py-3.5 text-sm text-ink-secondary"
+                      >
+                        {formattedCreatedAt}
+                      </TableCell>
+                      <TableCell
+                        mobileLabel="Total"
+                        className="px-4 sm:px-6 py-3.5 text-sm font-medium text-ink-primary tabular-nums"
+                      >
+                        {formatCurrency(o.total_price)}
+                      </TableCell>
+                      <TableCell
+                        mobileLabel="Actions"
+                        className="px-4 sm:px-6 py-3.5 sm:text-right"
+                      >
+                        <Button
+                          type="button"
+                          contextLabel={`order #${o.id}`}
+                          className="px-3 py-1.5 text-xs"
+                          onClick={() => handleSelectOrder(o)}
+                        >
+                          View
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </section>
         </>
       )}
       {selectedOrder && (

@@ -1,6 +1,6 @@
 'use client'
 import { useManagerGuard } from '../hooks/useManagerGuard'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
 import PaginationControls from '../components/ui/PaginationControls'
 import { formatReportDate } from '../lib/dateFormat'

@@ -20,10 +20,6 @@ import {
 import Button from '../components/ui/Button'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { AuthProvider, clearAuthToken } from '../hooks/useAuth'
-import {
-  resetSessionExpiredRedirectState,
-  SESSION_EXPIRED_MESSAGE,
-} from '../lib/authRedirect'
 import { fireClick, render, TestElement, TestEvent } from './test-dom'
 import {
   createDeferred,
