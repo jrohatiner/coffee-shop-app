@@ -144,6 +144,7 @@ def _build_per_row_batch_upsert_sql(row_count: int) -> TextClause:
     )
 
 
+_UPSERT_ROLLUP_SQL = _build_uniform_batch_upsert_sql(1)
 _BATCH_UPSERT_ROLLUP_SQL = _build_uniform_batch_upsert_sql(4)
 
 

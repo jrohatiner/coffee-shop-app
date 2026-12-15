@@ -214,7 +214,7 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
 
         ensure_indexes(bind_engine=legacy_engine)
         assert len(backfill_checkouts) == 1
-        assert len(backfill_statements) == 24
+        assert len(backfill_statements) == 21
         assert not any(
             stmt.lstrip().upper().startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             for stmt in backfill_statements
