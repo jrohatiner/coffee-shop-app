@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import event, func, inspect, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
@@ -446,8 +446,6 @@ def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp
         )
         assert "excluded.total_sales" in pg_multi_bucket_upsert
         assert "excluded.active_order_count" in pg_multi_bucket_upsert
-    finally:
-        engine.dispose()
 
 
 def test_concurrent_order_writes_and_cancellations_keep_rollups_exact(
@@ -635,7 +633,7 @@ def test_batch_sales_delta_upsert_compiles_for_sqlite_and_postgresql():
             assert f"sales_delta_{idx}" in compiled.params
 
     pg_single = str(
-        sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+        sales_rollups._BATCH_UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
     )
     assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_single
 

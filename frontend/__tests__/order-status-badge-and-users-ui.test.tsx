@@ -11,6 +11,18 @@ jest.mock('next/router', () => ({
   useRouter: () => fakeRouter,
 }))
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string
+    children?: React.ReactNode
+  }) => React.createElement('a', { href, ...rest }, children),
+}))
+
 jest.mock('socket.io-client', () => ({
   io: () => ({
     on: () => {},
@@ -272,7 +284,10 @@ describe('Staff UI status badges, filter labels, and Users alignment', () => {
       const headings = renderer.root.findAllByType('h2').map(getText)
       assert.deepEqual(headings, ['Create New User', 'Existing Users'])
 
-      const pagination = renderer.root.findByType(PaginationControls)
+      const PaginationType =
+        (PaginationControls as unknown as { type?: React.ElementType }).type ??
+        PaginationControls
+      const pagination = renderer.root.findByType(PaginationType)
       assert.equal(pagination.props.singularLabel, 'user')
       assert.equal(pagination.props.pluralLabel, 'users')
       assert.equal(pagination.props.announceStatus, true)
