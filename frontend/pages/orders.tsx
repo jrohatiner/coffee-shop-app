@@ -39,6 +39,8 @@ import {
 } from '../hooks/useLocalEchoSuppression'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
+import { useCursorPagination } from '../hooks/useCursorPagination'
+import { parsePaginationHeaders } from '../lib/pagination'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
@@ -906,17 +908,21 @@ export default function Orders() {
   const productSearchQueryRef = useRef<string>(productSearchQuery)
   productSearchQueryRef.current = productSearchQuery
 
-  const [pagination, setPagination] = useState<{
-    page: number
-    cursorStack: (string | null)[]
-  }>({ page: 1, cursorStack: [null] })
-  const page = pagination.page
-  const currentCursor = pagination.cursorStack[page - 1] ?? null
+  const {
+    page,
+    currentCursor,
+    hasMore,
+    nextCursor,
+    applyHeaders: applyOrdersPaginationHeaders,
+    clearPageMeta: clearOrdersPaginationMeta,
+    setHasMore,
+    reset: resetOrdersPagination,
+    rewindPage: rewindOrdersPage,
+    advancePage: advanceOrdersPage,
+  } = useCursorPagination()
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE)
   const [statusFilter, setStatusFilter] = useState<string>('')
   const [dateFilter, setDateFilter] = useState<string>('')
-  const [hasMore, setHasMore] = useState<boolean>(false)
-  const [nextCursor, setNextCursor] = useState<string | null>(null)
 
   const { prepareFocusHandoff, handoffFocus } = useFocusHandoff()
   const ordersHeadingRef = useRef<HTMLHeadingElement>(null)
@@ -1038,26 +1044,29 @@ export default function Orders() {
     nextCursor,
   }
 
-  const applyCreatedOrder = useCallback((payload: unknown) => {
-    const view = viewStateRef.current
-    const summary = toOrderSummary(payload)
-    if (
-      summary &&
-      view.page === 1 &&
-      (!view.statusFilter || summary.status === view.statusFilter) &&
-      (!view.dateFilter ||
-        summary.created_at.slice(0, 10) === view.dateFilter) &&
-      ordersRef.current.length >= view.pageSize &&
-      !ordersRef.current.some((o) => o.id === summary.id)
-    ) {
-      setHasMore(true)
-    }
-    setOrders((prev) => {
-      const next = reconcileCreatedOrder(prev, payload, view)
-      ordersRef.current = next
-      return next
-    })
-  }, [])
+  const applyCreatedOrder = useCallback(
+    (payload: unknown) => {
+      const view = viewStateRef.current
+      const summary = toOrderSummary(payload)
+      if (
+        summary &&
+        view.page === 1 &&
+        (!view.statusFilter || summary.status === view.statusFilter) &&
+        (!view.dateFilter ||
+          summary.created_at.slice(0, 10) === view.dateFilter) &&
+        ordersRef.current.length >= view.pageSize &&
+        !ordersRef.current.some((o) => o.id === summary.id)
+      ) {
+        setHasMore(true)
+      }
+      setOrders((prev) => {
+        const next = reconcileCreatedOrder(prev, payload, view)
+        ordersRef.current = next
+        return next
+      })
+    },
+    [setHasMore]
+  )
 
   const applyUpdatedOrder = useCallback(
     (payload: unknown) => {
@@ -1167,8 +1176,7 @@ export default function Orders() {
           if (!Array.isArray(r?.data)) {
             ordersRef.current = []
             setOrders([])
-            setHasMore(false)
-            setNextCursor(null)
+            clearOrdersPaginationMeta()
             setOrdersError('Invalid orders response from server')
             setIsOrdersLoading(false)
             if (paginationHandoffRef.current) {
@@ -1181,22 +1189,7 @@ export default function Orders() {
           ordersRef.current = data
           setOrders(data)
           setOrdersError(null)
-          const headerHasMore =
-            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
-          const headerNextCursor =
-            r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
-          const more =
-            headerHasMore !== undefined
-              ? String(headerHasMore).toLowerCase() === 'true'
-              : data.length === pageSize
-          setHasMore(more)
-          setNextCursor(
-            more &&
-              typeof headerNextCursor === 'string' &&
-              headerNextCursor.length > 0
-              ? headerNextCursor
-              : null
-          )
+          applyOrdersPaginationHeaders(r.headers, data.length, pageSize)
           setIsOrdersLoading(false)
           if (paginationHandoffRef.current) {
             paginationHandoffRef.current.commit()
@@ -1214,8 +1207,7 @@ export default function Orders() {
           const detail = getApiErrorDetail(err, fallback)
           ordersRef.current = []
           setOrders([])
-          setHasMore(false)
-          setNextCursor(null)
+          clearOrdersPaginationMeta()
           setOrdersError(detail.trim() || fallback)
           setIsOrdersLoading(false)
           if (paginationHandoffRef.current) {
@@ -1229,7 +1221,15 @@ export default function Orders() {
           })
         })
     },
-    [currentCursor, dateFilter, ordersRequest, pageSize, statusFilter]
+    [
+      applyOrdersPaginationHeaders,
+      clearOrdersPaginationMeta,
+      currentCursor,
+      dateFilter,
+      ordersRequest,
+      pageSize,
+      statusFilter,
+    ]
   )
 
   const handleRetryOrders = useCallback(() => {
@@ -1242,7 +1242,7 @@ export default function Orders() {
       if (append && !productsNextCursorRef.current) {
         return Promise.resolve()
       }
-      const seq = ++productsSeqRef.current
+      const { signal, isCurrent, settle } = productsRequest.begin()
       if (append) {
         setIsLoadingMoreProducts(true)
       } else {
@@ -1280,20 +1280,9 @@ export default function Orders() {
             return
           }
           const loaded: Product[] = r.data
-          const headerHasMore =
-            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
-          const headerNextCursor =
-            r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
-          const more =
-            headerHasMore !== undefined
-              ? String(headerHasMore).toLowerCase() === 'true'
-              : loaded.length === PRODUCTS_PAGE_SIZE
-          productsNextCursorRef.current =
-            more &&
-            typeof headerNextCursor === 'string' &&
-            headerNextCursor.length > 0
-              ? headerNextCursor
-              : null
+          const { hasMore: more, nextCursor: resolvedNextCursor } =
+            parsePaginationHeaders(r.headers, loaded.length, PRODUCTS_PAGE_SIZE)
+          productsNextCursorRef.current = resolvedNextCursor
           if (append) {
             setProducts((prev) => {
               const seenIds = new Set(prev.map((p) => p.id))
@@ -1683,29 +1672,35 @@ export default function Orders() {
     setSelectedId(null)
   }, [])
 
-  const handleStatusFilterChange = useCallback((value: string) => {
-    paginationHandoffRef.current?.cancel()
-    paginationHandoffRef.current = null
-    setStatusFilter(value)
-    setNextCursor(null)
-    setPagination({ page: 1, cursorStack: [null] })
-  }, [])
+  const handleStatusFilterChange = useCallback(
+    (value: string) => {
+      paginationHandoffRef.current?.cancel()
+      paginationHandoffRef.current = null
+      setStatusFilter(value)
+      resetOrdersPagination()
+    },
+    [resetOrdersPagination]
+  )
 
-  const handleDateFilterChange = useCallback((value: string) => {
-    paginationHandoffRef.current?.cancel()
-    paginationHandoffRef.current = null
-    setDateFilter(value)
-    setNextCursor(null)
-    setPagination({ page: 1, cursorStack: [null] })
-  }, [])
+  const handleDateFilterChange = useCallback(
+    (value: string) => {
+      paginationHandoffRef.current?.cancel()
+      paginationHandoffRef.current = null
+      setDateFilter(value)
+      resetOrdersPagination()
+    },
+    [resetOrdersPagination]
+  )
 
-  const handlePageSizeChange = useCallback((size: number) => {
-    paginationHandoffRef.current?.cancel()
-    paginationHandoffRef.current = null
-    setPageSize(size)
-    setNextCursor(null)
-    setPagination({ page: 1, cursorStack: [null] })
-  }, [])
+  const handlePageSizeChange = useCallback(
+    (size: number) => {
+      paginationHandoffRef.current?.cancel()
+      paginationHandoffRef.current = null
+      setPageSize(size)
+      resetOrdersPagination()
+    },
+    [resetOrdersPagination]
+  )
 
   const handleClearFilters = useCallback(() => {
     paginationHandoffRef.current?.cancel()
@@ -1713,9 +1708,8 @@ export default function Orders() {
     handoffFocus(clearFiltersButtonRef, '#orders-status-filter')
     setStatusFilter('')
     setDateFilter('')
-    setNextCursor(null)
-    setPagination({ page: 1, cursorStack: [null] })
-  }, [handoffFocus])
+    resetOrdersPagination()
+  }, [handoffFocus, resetOrdersPagination])
 
   const handlePrevPage = useCallback(() => {
     if (viewStateRef.current.page <= 1) return
@@ -1724,14 +1718,8 @@ export default function Orders() {
       prevPageButtonRef,
       () => [nextPageButtonRef, ordersHeadingRef, '#orders-heading']
     )
-    setPagination((prev) => {
-      const nextPage = Math.max(1, prev.page - 1)
-      return {
-        page: nextPage,
-        cursorStack: prev.cursorStack.slice(0, nextPage),
-      }
-    })
-  }, [prepareFocusHandoff])
+    rewindOrdersPage()
+  }, [prepareFocusHandoff, rewindOrdersPage])
 
   const handleNextPage = useCallback(() => {
     const cursorToUse = viewStateRef.current.nextCursor
@@ -1741,11 +1729,8 @@ export default function Orders() {
       nextPageButtonRef,
       () => [prevPageButtonRef, ordersHeadingRef, '#orders-heading']
     )
-    setPagination((prev) => ({
-      page: prev.page + 1,
-      cursorStack: [...prev.cursorStack.slice(0, prev.page), cursorToUse],
-    }))
-  }, [prepareFocusHandoff])
+    advanceOrdersPage(cursorToUse)
+  }, [advanceOrdersPage, prepareFocusHandoff])
 
   const selected = useMemo(
     () =>

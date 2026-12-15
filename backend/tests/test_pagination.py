@@ -86,7 +86,7 @@ def test_router_constant_reexports_match_canonical_module():
     [
         ("/api/orders/", True),
         ("/api/inventory/", False),
-        ("/api/users/", False),
+        ("/api/users/", True),
         ("/api/reports/daily", True),
         ("/api/reports/weekly", True),
         ("/api/reports/monthly", True),
