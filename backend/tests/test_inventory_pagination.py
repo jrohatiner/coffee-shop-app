@@ -14,6 +14,7 @@ from app.database import Base
 from app.main import ensure_indexes
 from app.routers.inventory import (
     DEFAULT_PAGE_SIZE,
+    MAX_LEGACY_OFFSET,
     MAX_PAGE_SIZE,
     _encode_product_cursor,
 )
@@ -207,6 +208,20 @@ def test_get_inventory_validation_422_and_auth(client):
         client.get("/inventory/", params={"offset": -1}, headers=headers).status_code
         == 422
     )
+    assert (
+        client.get(
+            "/inventory/",
+            params={"offset": MAX_LEGACY_OFFSET + 1},
+            headers=headers,
+        ).status_code
+        == 422
+    )
+
+    at_max_offset = client.get(
+        "/inventory/", params={"offset": MAX_LEGACY_OFFSET}, headers=headers
+    )
+    assert at_max_offset.status_code == 200
+    assert at_max_offset.headers.get("x-has-more") == "false"
 
     at_max = client.get("/inventory/", params={"limit": MAX_PAGE_SIZE}, headers=headers)
     assert at_max.status_code == 200
@@ -555,15 +570,26 @@ def test_get_inventory_keyset_query_plan_pg_sql_and_benchmark(client, db_session
     finally:
         event.remove(test_engine, "before_cursor_execute", _capture)
 
+    # Deep offset above MAX_LEGACY_OFFSET is rejected with HTTP 422
     offset_resp = client.get(
         "/inventory/",
         params={"limit": 20, "offset": 4000},
         headers=headers,
     )
+    expected_slice = db_session.scalars(
+        select(models.Product)
+        .order_by(models.Product.name.asc(), models.Product.id.asc())
+        .offset(4000)
+        .limit(20)
+    ).all()
+    expected_payload = [
+        {"id": p.id, "name": p.name, "price": p.price, "stock": p.stock}
+        for p in expected_slice
+    ]
 
     assert cursor_resp.status_code == 200
-    assert offset_resp.status_code == 200
-    assert cursor_resp.json() == offset_resp.json()
+    assert offset_resp.status_code == 422
+    assert cursor_resp.json() == expected_payload
     assert cursor_resp.headers.get("x-has-more") == "true"
     assert cursor_resp.headers.get("x-next-cursor")
 
