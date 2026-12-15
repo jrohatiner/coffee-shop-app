@@ -1,11 +1,25 @@
 'use client'
 import { useManagerGuard } from '../hooks/useManagerGuard'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import api from '../lib/api'
 import PaginationControls from '../components/ui/PaginationControls'
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableRowHeader,
+  TableCell,
+} from '../components/ui/Table'
 import { formatReportDate } from '../lib/dateFormat'
+import { formatCurrency } from '../lib/orderState'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/Tabs'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import {
+  useFocusHandoff,
+  type FocusHandoffHandle,
+} from '../hooks/useFocusHandoff'
 import {
   getApiErrorDetail,
   getApiErrorStatus,
@@ -91,6 +105,18 @@ export default function Reports() {
   const requestSeqRef = useRef(0)
   const tabStatesRef = useRef(tabStates)
   tabStatesRef.current = tabStates
+  const { prepareFocusHandoff } = useFocusHandoff()
+  const prevPageButtonRef = useRef<HTMLButtonElement>(null)
+  const nextPageButtonRef = useRef<HTMLButtonElement>(null)
+  const reportsHeadingRef = useRef<HTMLHeadingElement>(null)
+  const paginationHandoffRef = useRef<FocusHandoffHandle | null>(null)
+
+  useEffect(() => {
+    return () => {
+      paginationHandoffRef.current?.cancel()
+      paginationHandoffRef.current = null
+    }
+  }, [])
 
   const activePage = tabStates[tab].page
 
@@ -160,6 +186,10 @@ export default function Reports() {
             isRetrying: false,
           },
         }))
+        if (paginationHandoffRef.current) {
+          paginationHandoffRef.current.commit()
+          paginationHandoffRef.current = null
+        }
       })
       .catch((err: unknown) => {
         settled = true
@@ -171,6 +201,8 @@ export default function Reports() {
           return
         }
         if (getApiErrorStatus(err) === 401) {
+          paginationHandoffRef.current?.cancel()
+          paginationHandoffRef.current = null
           setTabStates((prev) => ({
             ...prev,
             [targetTab]: {
@@ -194,6 +226,10 @@ export default function Reports() {
             isRetrying: false,
           },
         }))
+        if (paginationHandoffRef.current) {
+          paginationHandoffRef.current.commit()
+          paginationHandoffRef.current = null
+        }
       })
 
     return () => {
@@ -217,11 +253,19 @@ export default function Reports() {
 
   const handleTabChange = useCallback((v: string) => {
     if (isReportTab(v)) {
+      paginationHandoffRef.current?.cancel()
+      paginationHandoffRef.current = null
       setTab(v)
     }
   }, [])
 
   const handlePrevPage = useCallback(() => {
+    if (tabStatesRef.current[tab].page <= 1) return
+    paginationHandoffRef.current?.cancel()
+    paginationHandoffRef.current = prepareFocusHandoff(
+      prevPageButtonRef,
+      () => [nextPageButtonRef, reportsHeadingRef, '#reports-heading']
+    )
     setTabStates((prev) => {
       const current = prev[tab]
       const nextPage = Math.max(1, current.page - 1)
@@ -236,9 +280,16 @@ export default function Reports() {
         },
       }
     })
-  }, [tab])
+  }, [prepareFocusHandoff, tab])
 
   const handleNextPage = useCallback(() => {
+    const currentState = tabStatesRef.current[tab]
+    if (!currentState.hasMore || !currentState.nextCursor) return
+    paginationHandoffRef.current?.cancel()
+    paginationHandoffRef.current = prepareFocusHandoff(
+      nextPageButtonRef,
+      () => [prevPageButtonRef, reportsHeadingRef, '#reports-heading']
+    )
     setTabStates((prev) => {
       const current = prev[tab]
       if (!current.hasMore || !current.nextCursor) return prev
@@ -255,13 +306,20 @@ export default function Reports() {
         },
       }
     })
-  }, [tab])
+  }, [prepareFocusHandoff, tab])
 
   if (!user) return null
 
   return (
     <div>
-      <h1 className="text-2xl font-bold mb-4">Sales Reports</h1>
+      <h1
+        id="reports-heading"
+        ref={reportsHeadingRef}
+        tabIndex={-1}
+        className="text-2xl font-bold mb-4"
+      >
+        Sales Reports
+      </h1>
       <Tabs value={tab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="daily">Daily</TabsTrigger>
@@ -308,32 +366,63 @@ export default function Reports() {
                         No {period} sales reports available.
                       </div>
                     )}
-                  <ul
-                    className={
-                      visibleItems.length > 0
-                        ? 'mt-4 flex flex-col gap-2'
-                        : 'hidden'
-                    }
-                  >
-                    {visibleItems.map((r) => {
-                      const formattedPeriodDate = formatReportDate(
-                        r.created_at,
-                        r.report_type
-                      )
-                      return (
-                        <li
-                          key={r.id}
-                          className="border rounded p-3 break-words"
-                        >
-                          <strong>{r.report_type.toUpperCase()}</strong>
-                          {formattedPeriodDate
-                            ? ` — ${formattedPeriodDate}`
-                            : ''}{' '}
-                          — ${r.total_sales?.toFixed?.(2) ?? 0}
-                        </li>
-                      )
-                    })}
-                  </ul>
+                  {visibleItems.length > 0 && (
+                    <div className="mt-4">
+                      <Table
+                        caption={`${period} sales reports`}
+                        hideCaption
+                        stackOnMobile
+                        className="bg-surface-card border-subtle rounded text-left border-collapse"
+                      >
+                        <TableHeader>
+                          <TableRow className="bg-surface-page border-b border-subtle">
+                            <TableHead className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                              Report Type
+                            </TableHead>
+                            <TableHead className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                              Period
+                            </TableHead>
+                            <TableHead className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-ink-muted text-right">
+                              Total Sales
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {visibleItems.map((r) => {
+                            const formattedPeriodDate = formatReportDate(
+                              r.created_at,
+                              r.report_type
+                            )
+                            return (
+                              <TableRow
+                                key={r.id}
+                                className="border-subtle sm:border-b sm:last:border-b-0 hover:bg-surface-hover"
+                              >
+                                <TableRowHeader
+                                  mobileLabel="Report Type"
+                                  className="sm:px-4 sm:py-3 font-medium text-ink-primary"
+                                >
+                                  {r.report_type.toUpperCase()}
+                                </TableRowHeader>
+                                <TableCell
+                                  mobileLabel="Period"
+                                  className="sm:px-4 sm:py-3 text-ink-muted"
+                                >
+                                  {formattedPeriodDate || '-'}
+                                </TableCell>
+                                <TableCell
+                                  mobileLabel="Total Sales"
+                                  className="sm:px-4 sm:py-3 font-medium text-ink-primary sm:text-right tabular-nums"
+                                >
+                                  {formatCurrency(r.total_sales)}
+                                </TableCell>
+                              </TableRow>
+                            )
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
                   <PaginationControls
                     page={periodState.page}
                     itemCount={visibleItems.length}
@@ -344,6 +433,9 @@ export default function Reports() {
                     }
                     onPrevPage={handlePrevPage}
                     onNextPage={handleNextPage}
+                    prevButtonRef={prevPageButtonRef}
+                    nextButtonRef={nextPageButtonRef}
+                    announceStatus
                   />
                 </>
               )}

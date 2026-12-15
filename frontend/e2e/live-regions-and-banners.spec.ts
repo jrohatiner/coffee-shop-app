@@ -229,9 +229,11 @@ test.describe('Unified live-region toasts and async route banners', () => {
 
     // Prior daily row clears immediately and status announces loading while focus stays on Weekly tab
     await expect(page.locator('main')).not.toContainText('$240.75')
-    await expect(page.locator('main [role="status"]')).toContainText(
-      'Loading weekly sales reports...'
-    )
+    await expect(
+      page.locator('main [role="status"]', {
+        hasText: 'Loading weekly sales reports...',
+      })
+    ).toBeVisible()
     await expect(weeklyTab).toBeFocused()
 
     releaseWeekly()
@@ -244,12 +246,19 @@ test.describe('Unified live-region toasts and async route banners', () => {
     ).toBeVisible()
     await expect(weeklyTab).toBeFocused()
 
-    // Switching to Monthly announces empty status
+    // Switching to Monthly announces empty status and pagination count
     const monthlyTab = page.getByRole('tab', { name: 'Monthly' })
     await monthlyTab.click()
-    await expect(page.locator('main [role="status"]')).toContainText(
-      'No monthly sales reports available.'
-    )
+    await expect(
+      page.locator('main [role="status"]', {
+        hasText: 'No monthly sales reports available.',
+      })
+    ).toBeVisible()
+    await expect(
+      page.locator('main [role="status"]', {
+        hasText: 'Page 1 · Showing 0 reports',
+      })
+    ).toBeVisible()
   })
 
   test('Orders and Inventory expose role="status" counts/empty states and render FormErrorBanner when /inventory fails', async ({
