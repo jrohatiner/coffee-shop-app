@@ -819,6 +819,97 @@ describe('Authenticated SocketProvider, useSocketStatus, and LiveSyncBanner', ()
     })
   })
 
+  it('shows LiveSyncBanner on Dashboard when disconnected and auto-refreshes summary on reconnect', async () => {
+    initialConnected = true
+    currentPathname = '/dashboard'
+    storage.setItem('token', makeJwt('manager@coffee.test', 3600, true, 1))
+
+    let summaryGetCount = 0
+    api.defaults.adapter = async (config) => {
+      const cleanPath = (config.url ?? '').replace(/\?.*$/, '')
+      if (cleanPath.endsWith('/dashboard/summary') && config.method === 'get') {
+        summaryGetCount += 1
+        return {
+          data: {
+            totalSales: 100 * summaryGetCount,
+            recentOrders: [
+              {
+                id: 500 + summaryGetCount,
+                status: 'pending',
+                created_at: '2026-12-10T10:00:00Z',
+                total_price: 12.5,
+              },
+            ],
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      return {
+        data: [],
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <AuthProvider>
+          <SocketProvider>
+            <Dashboard />
+          </SocketProvider>
+        </AuthProvider>
+      )
+      await flushPromises()
+    })
+
+    assert.equal(summaryGetCount, 1)
+    assert.equal(
+      renderer.root.findAllByProps({ 'data-testid': 'live-sync-banner' })
+        .length,
+      0
+    )
+
+    // Disconnect -> banner appears
+    const sock = createdSockets[0]
+    await act(async () => {
+      sock.connected = false
+      sock.id = undefined
+      sock.emitServerEvent('disconnect', 'transport close')
+      await flushPromises()
+    })
+
+    const banner = renderer.root.findByProps({
+      'data-testid': 'live-sync-banner',
+    })
+    assert.equal(banner.props.role, 'status')
+    assert.equal(banner.props['aria-live'], 'polite')
+
+    // Reconnect -> banner hides and /dashboard/summary reloads automatically
+    await act(async () => {
+      sock.connected = true
+      sock.id = 'sid-dashboard-restored'
+      sock.emitServerEvent('connect')
+      await flushPromises()
+    })
+
+    assert.equal(
+      renderer.root.findAllByProps({ 'data-testid': 'live-sync-banner' })
+        .length,
+      0
+    )
+    assert.equal(summaryGetCount, 2)
+
+    await act(async () => {
+      renderer.unmount()
+    })
+  })
+
   it('detaches socket and manager listeners on unmount and falls back to disconnected on dynamic socket initialization failure', async () => {
     const token = makeJwt('barista@coffee.test', 3600, true, 7)
     storage.setItem('token', token)
