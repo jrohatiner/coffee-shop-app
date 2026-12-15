@@ -368,7 +368,7 @@ def apply_multi_bucket_sales_deltas(
         return
 
     for report_type, bucket_start, delta in ordered_entries:
-        _upsert_rollup_bucket(
+        _upsert_rollup_bucket_orm(
             db,
             report_type=report_type,
             bucket_start=bucket_start,
