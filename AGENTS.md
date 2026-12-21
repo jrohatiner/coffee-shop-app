@@ -8,7 +8,7 @@ This file defines repository conventions, deterministic dependency management, p
   - REST routers in `backend/app/main.py`: `/api/auth`, `/api/dashboard`, `/api/orders`, `/api/inventory`, `/api/reports`, `/api/users` (with legacy root prefixes `/auth`, `/dashboard`, `/orders`, `/inventory`, `/reports`, `/users` retained for compatibility).
   - Socket.IO ASGI endpoint in `backend/app/websockets.py`: mounted at `/ws` with `socketio_path='/ws/socket.io'`.
 - `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `.stylelintrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
-- `.github/workflows/ci.yml` — Unconditional GitHub Actions jobs (`preflight`, `backend-static-and-tests`, `frontend-checks-and-unit-tests`, and `frontend-e2e`, where `frontend-e2e` depends on `frontend-checks-and-unit-tests` to reuse its verified `frontend/out` artifact) triggered on every push and pull request to `main` (with no `paths:` filters).
+- `.github/workflows/ci.yml` — Unconditional GitHub Actions jobs (`backend-static-and-tests`, `frontend-css-lint`, `frontend-checks-and-unit-tests`, and `frontend-e2e`, where `frontend-e2e` depends on `frontend-checks-and-unit-tests` to reuse its verified `frontend/out` artifact, all feeding into `ci-gate`) triggered on every push, pull request, and merge group targeting `main` (with no `paths:` filters).
 - `.github/workflows/deploy-backend.yml` — Backend container hygiene & Cloud Build schema verification (`verify`, read-only on all PRs and `main` backend pushes) and isolated Workload Identity Federation deployment (`deploy`, SLSA v1.0 provenance attestation and Cloud Run rollout by immutable `@sha256:` digest on `main`).
 - `.github/workflows/deploy-frontend.yml` — Frontend static export verification (`verify`, enforcing TypeScript, ESLint, Prettier, unit tests, Firebase config, and static export bundle audit) and Workload Identity Federation deployment with SHA-256 manifest provenance attestation (`deploy`), triggered on `main` pushes and `workflow_dispatch`.
 - `.pre-commit-config.yaml` — Pre-commit hooks enforcing Ruff, Mypy, locked local Prettier (`frontend/` and Markdown), ESLint, TypeScript typecheck, Stylelint (`frontend/**/*.css`), YAML syntax, and whitespace rules.
@@ -142,8 +142,8 @@ Whenever a branch merges `main` (`git merge main`) and resolves any conflict—e
    - `cd frontend && npm run test:e2e`
 3. **GitHub Branch Protection & Merge Queue (`main`)**:
    - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main` (with no `paths:` filters).
-   - Four parallel CI jobs (`Preflight Workflow & Compile Checks`, `Backend Static Analysis & Tests`, `Frontend Checks & Unit Tests`, and `Frontend Playwright E2E`) feed into the terminal `CI Gate` (`ci-gate`) aggregator job, which runs with `if: always()` and passes only when all four upstream jobs succeed.
-   - Repository branch protection on `main` should require the `CI Gate` status check (covering all four parallel CI jobs without check-name drift) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
+   - Four active CI check jobs (`Backend Static Analysis & Tests` / `backend-static-and-tests`, `Frontend CSS Lint` / `frontend-css-lint`, `Frontend Checks & Unit Tests` / `frontend-checks-and-unit-tests`, and `Frontend Playwright E2E` / `frontend-e2e`) feed into the terminal `CI Gate` (`ci-gate`) aggregator job, which runs with `if: always()` and passes only when all four upstream jobs succeed.
+   - Repository branch protection on `main` should require the `CI Gate` status check (covering all four upstream CI jobs without check-name drift) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
 
 ### 1. Backend Setup, Static Analysis & `.gitignore` Verification
 
@@ -399,118 +399,10 @@ cd ..
   test "$(./node_modules/.bin/firebase --version)" = "15.37.0"
 )
 
-python3 -c '
-import json, re, subprocess, yaml
-from pathlib import Path
-
-pkg = json.loads(Path("frontend/package.json").read_text())
-lock = json.loads(Path("frontend/package-lock.json").read_text())
-assert pkg["devDependencies"]["firebase-tools"] == "15.37.0"
-assert lock["packages"][""]["devDependencies"]["firebase-tools"] == "15.37.0"
-assert lock["packages"]["node_modules/firebase-tools"]["version"] == "15.37.0"
-
-cb_raw = Path("frontend/cloudbuild.yaml").read_text()
-assert "npx --yes firebase-tools" not in cb_raw
-assert "./node_modules/.bin/firebase" in cb_raw
-cb = yaml.safe_load(cb_raw)
-assert cb.get("timeout") == "1200s"
-assert cb["serviceAccount"] == "projects/$PROJECT_ID/serviceAccounts/${_BUILD_SERVICE_ACCOUNT}"
-assert cb["options"]["logging"] == "CLOUD_LOGGING_ONLY"
-assert cb["options"]["requestedVerifyOption"] == "VERIFIED"
-assert cb["artifacts"]["objects"]["location"] == "gs://${_ARTIFACT_BUCKET}/frontend/$BUILD_ID/"
-assert "frontend/out/manifest.sha256" in cb["artifacts"]["objects"]["paths"]
-assert "availableSecrets" not in cb
-assert [s["id"] for s in cb["steps"]] == [
-    "validate-substitutions",
-    "install-frontend-deps",
-    "lint-css",
-    "typecheck-and-lint",
-    "build-static-export",
-    "deploy-firebase-hosting",
-]
-for step in cb["steps"]:
-    assert step["name"] == "node:22@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb"
-    assert "secretEnv" not in step
-assert "node --test" not in cb_raw
-assert "orderState.test.mjs" not in cb_raw
-assert "tsc --noEmit" not in cb_raw
-build_script = next(s for s in cb["steps"] if s["id"] == "build-static-export")["args"][1]
-assert build_script.count("npm run check") == 1
-assert build_script.index("npm run check") < build_script.index("npm run build")
-fe_scripts = pkg.get("scripts", {})
-fe_check_cmds = [cmd.strip() for cmd in fe_scripts.get("check", "").split("&&")]
-for req_script in ("typecheck", "lint", "lint:css", "format:check", "test:unit"):
-    assert f"npm run {req_script}" in fe_check_cmds
-    assert req_script in fe_scripts
-
-def extract_user_substitutions(node):
-    refs = set()
-    if isinstance(node, str):
-        unescaped = re.sub(r"\$\$", "", node)
-        for braced, bare in re.findall(r"\$(?:\{(_[A-Z0-9_]+)\}|(_[A-Z0-9_]+))", unescaped):
-            refs.add(braced or bare)
-    elif isinstance(node, dict):
-        for value in node.values():
-            refs.update(extract_user_substitutions(value))
-    elif isinstance(node, list):
-        for item in node:
-            refs.update(extract_user_substitutions(item))
-    return refs
-
-be_cb = yaml.safe_load(Path("backend/cloudbuild.yaml").read_text())
-for cb_path, cb_cfg in (
-    ("backend/cloudbuild.yaml", be_cb),
-    ("frontend/cloudbuild.yaml", cb),
-):
-    sub_opt = (cb_cfg.get("options") or {}).get("substitutionOption")
-    assert sub_opt in (None, "MUST_MATCH"), f"{cb_path}: unexpected substitutionOption={sub_opt!r}"
-    declared = set((cb_cfg.get("substitutions") or {}).keys())
-    body_without_subs = {k: v for k, v in cb_cfg.items() if k != "substitutions"}
-    referenced = extract_user_substitutions(body_without_subs)
-    unused = declared - referenced
-    undeclared = referenced - declared
-    assert not unused, f"{cb_path}: unused substitutions: {sorted(unused)}"
-    assert not undeclared, f"{cb_path}: undeclared substitutions: {sorted(undeclared)}"
-
-workflow_paths = [
-    ".github/workflows/ci.yml",
-    ".github/workflows/deploy-backend.yml",
-    ".github/workflows/deploy-frontend.yml",
-]
-workflows = {}
-for wf_path in workflow_paths:
-    wf = yaml.safe_load(Path(wf_path).read_text())
-    workflows[wf_path] = wf
-    assert wf.get("permissions") == {"contents": "read"}, wf_path
-    for job_name, job in wf["jobs"].items():
-        for step in job["steps"]:
-            uses = step.get("uses")
-            if uses is not None:
-                assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), f"{wf_path}:{job_name}: {uses}"
-                if uses.startswith("actions/checkout@"):
-                    assert (step.get("with") or {}).get("persist-credentials") is False, wf_path
-
-smoke_steps = [
-    s["run"]
-    for s in workflows[".github/workflows/deploy-backend.yml"]["jobs"]["verify"]["steps"]
-    if s.get("name") == "Audit container contents, run smoke checks, and generate SHA-256 manifest"
-]
-assert len(smoke_steps) == 1
-assert "pyproject.toml" in smoke_steps[0]
-assert "requirements-dev.txt" in smoke_steps[0]
-assert "pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt" in smoke_steps[0]
-pip_lines = [line for line in smoke_steps[0].splitlines() if "pip install" in line]
-assert pip_lines and all("--require-hashes" in line for line in pip_lines)
-
-wf_raw = Path(".github/workflows/deploy-frontend.yml").read_text()
-assert "npx --yes firebase-tools" not in wf_raw
-assert "./node_modules/.bin/firebase" in wf_raw
-wf = workflows[".github/workflows/deploy-frontend.yml"]
-deploy_runs = "\n".join(s.get("run", "") for s in wf["jobs"]["deploy"]["steps"])
-assert "npm run build" not in deploy_runs
-assert "npm ci --ignore-scripts" in deploy_runs
-print("Frontend Cloud Build and GitHub Actions release assertions verified.")
-'
+# Verify Cloud Build and GitHub Actions release configs (including the four-step
+# frontend/cloudbuild.yaml pipeline: validate-substitutions -> install-frontend-deps ->
+# build-static-export -> deploy-firebase-hosting) with the shared verifier:
+python scripts/verify_release_configs.py
 
 # Run check-jsonschema from the hash-locked backend dev environment (backend/requirements-dev.txt)
 check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/ci.yml .github/workflows/deploy-frontend.yml .github/workflows/deploy-backend.yml
