@@ -2,6 +2,7 @@
 import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   memo,
+  RefObject,
   useCallback,
   useEffect,
   useId,
@@ -60,6 +61,7 @@ export const CreateUserForm = memo(function CreateUserForm({
   onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
+  onUnauthorized?: (err?: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -298,7 +300,6 @@ export default function Users() {
   } = useCursorPagination()
   const [pageSize] = useState<number>(DEFAULT_PAGE_SIZE)
   const usersRequest = useLatestRequest()
-  const isAdvancingPageRef = useRef(false)
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
   const existingUsersHeadingRef = useRef<HTMLHeadingElement | null>(null)
@@ -308,6 +309,7 @@ export default function Users() {
   const deleteButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
   const confirmDeleteButtonRef = useRef<HTMLButtonElement>(null)
   const isDeletingRef = useRef(false)
+  const isAdvancingPageRef = useRef(false)
   const { prepareFocusHandoff } = useFocusHandoff()
 
   const registerDeleteButton = useCallback(
