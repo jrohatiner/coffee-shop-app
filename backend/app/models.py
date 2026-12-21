@@ -94,6 +94,14 @@ class Order(Base):
 
 class OrderItem(Base):
     __tablename__ = "order_items"
+    __table_args__ = (
+        Index(
+            "ix_order_items_product_id_order_id_quantity",
+            "product_id",
+            "order_id",
+            "quantity",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     order_id: Mapped[int] = mapped_column(Integer, ForeignKey("orders.id"), index=True)
@@ -125,3 +133,30 @@ class SalesReport(Base):
         Integer, default=0, server_default="0", nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(_UTCDateTime, default=_utc_now)
+
+
+class SalesRollupOutbox(Base):
+    __tablename__ = "sales_rollup_outbox"
+    __table_args__ = (
+        Index("ix_sales_rollup_outbox_event_type_id", "event_type", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    order_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    order_created_at: Mapped[datetime | None] = mapped_column(
+        _UTCDateTime, nullable=True
+    )
+    sales_delta: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=False
+    )
+    order_count_delta: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    product_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    price_delta: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        _UTCDateTime, default=_utc_now, nullable=False
+    )

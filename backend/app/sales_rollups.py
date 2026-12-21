@@ -1,18 +1,28 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from threading import Lock
-from typing import Any
-from weakref import WeakSet
+from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary, WeakSet
 
-from sqlalchemy import bindparam, delete, event, func, inspect, select, text
+from sqlalchemy import bindparam, delete, event, func, inspect, select, text, union_all
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement, TextClause
 
-from app import models, schemas
+from app import database, models, schemas
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+logger = logging.getLogger(__name__)
 
 LIFETIME_REPORT_TYPE = "lifetime"
 PERIOD_REPORT_TYPES: tuple[str, ...] = ("daily", "weekly", "monthly")
@@ -25,6 +35,13 @@ ROLLUP_TYPE_RANK: dict[str, int] = {
 LIFETIME_BUCKET_START = datetime(1970, 1, 1, tzinfo=UTC)
 ROLLUP_UPSERT_BATCH_SIZE = 200
 
+OUTBOX_EVENT_ORDER_DELTA = "order_delta"
+OUTBOX_EVENT_PRICE_CHANGE = "price_change"
+OUTBOX_BATCH_SIZE = 200
+ROLLUP_WORKER_POLL_INTERVAL_SECONDS = 2.0
+ROLLUP_WORKER_COALESCE_DELAY_SECONDS = 0.05
+ROLLUP_ADVISORY_LOCK_KEY = 628318530717958647
+
 _POSTGRES_TRUNC_UNIT: dict[str, str] = {
     "daily": "day",
     "weekly": "week",
@@ -33,6 +50,18 @@ _POSTGRES_TRUNC_UNIT: dict[str, str] = {
 
 _INITIALIZED_ENGINES_LOCK = Lock()
 _INITIALIZED_ENGINES: WeakSet[Engine] = WeakSet()
+_SQLITE_DRAIN_LOCKS_GUARD = Lock()
+_SQLITE_DRAIN_LOCKS: WeakKeyDictionary[Engine, Lock] = WeakKeyDictionary()
+
+
+def _get_sqlite_drain_lock(bind: Engine | Connection) -> Lock:
+    target_engine = _resolve_engine(bind)
+    with _SQLITE_DRAIN_LOCKS_GUARD:
+        lock = _SQLITE_DRAIN_LOCKS.get(target_engine)
+        if lock is None:
+            lock = Lock()
+            _SQLITE_DRAIN_LOCKS[target_engine] = lock
+        return lock
 
 
 def _resolve_engine(bind: Engine | Connection) -> Engine:
@@ -108,6 +137,7 @@ def _build_uniform_batch_upsert_sql(row_count: int) -> TextClause:
     )
 
 
+@lru_cache(maxsize=32)
 def _build_per_row_batch_upsert_sql(row_count: int) -> TextClause:
     if row_count <= 0:
         raise ValueError("row_count must be positive")
@@ -239,7 +269,12 @@ def has_lifetime_rollup(db: Session) -> bool:
     )
 
 
-def has_active_orders(db: Session, *, exclude_order_id: int | None = None) -> bool:
+def has_active_orders(
+    db: Session,
+    *,
+    exclude_order_id: int | None = None,
+    exclude_order_ids: set[int] | None = None,
+) -> bool:
     stmt = (
         select(models.Order.id)
         .join(models.OrderItem, models.OrderItem.order_id == models.Order.id)
@@ -251,6 +286,8 @@ def has_active_orders(db: Session, *, exclude_order_id: int | None = None) -> bo
     )
     if exclude_order_id is not None:
         stmt = stmt.where(models.Order.id != exclude_order_id)
+    if exclude_order_ids:
+        stmt = stmt.where(models.Order.id.notin_(exclude_order_ids))
     return db.scalar(stmt) is not None
 
 
@@ -675,3 +712,543 @@ def ensure_sales_rollups(
             _run_on_conn(conn)
 
     mark_sales_rollups_initialized(bind_engine)
+
+
+def enqueue_order_sales_delta(
+    db: Session,
+    *,
+    order_id: int | None,
+    created_at: datetime,
+    sales_delta: float,
+    order_count_delta: int,
+) -> bool:
+    """Record an immutable order rollup delta in the transactional outbox."""
+    if sales_delta == 0.0 and order_count_delta == 0:
+        return False
+    db.add(
+        models.SalesRollupOutbox(
+            event_type=OUTBOX_EVENT_ORDER_DELTA,
+            order_id=order_id,
+            order_created_at=created_at,
+            sales_delta=float(sales_delta),
+            order_count_delta=int(order_count_delta),
+            product_id=None,
+            price_delta=0.0,
+        )
+    )
+    return True
+
+
+def _compute_order_total_under_write_lock(
+    db: Session,
+    order_id: int | None,
+    fallback_total: float,
+) -> float:
+    """Re-read order total from current product prices on SQLite.
+
+    PostgreSQL enforces row locks on `products` via `SELECT ... FOR UPDATE`
+    before computing `order_total`, so its outbox order matches product price
+    commit order. SQLite ignores `FOR UPDATE` and defers its write lock until
+    the first DML statement; reading prices here (after the order/product DML
+    has acquired SQLite's write lock) guarantees the recorded delta matches
+    the exact product prices committed prior to this outbox event.
+    """
+    if order_id is None or db.get_bind().dialect.name != "sqlite":
+        return float(fallback_total)
+    has_pending_price_change = (
+        db.scalar(
+            select(models.SalesRollupOutbox.id)
+            .where(models.SalesRollupOutbox.event_type == OUTBOX_EVENT_PRICE_CHANGE)
+            .limit(1)
+        )
+        is not None
+    )
+    if not has_pending_price_change:
+        return float(fallback_total)
+    live_total = db.scalar(
+        select(
+            func.coalesce(
+                func.sum(models.OrderItem.quantity * models.Product.price), 0.0
+            )
+        )
+        .select_from(models.OrderItem)
+        .join(models.Product, models.Product.id == models.OrderItem.product_id)
+        .where(models.OrderItem.order_id == order_id)
+    )
+    return float(live_total or 0.0)
+
+
+def enqueue_order_created(
+    db: Session,
+    order: models.Order,
+    order_total: float,
+    *,
+    has_active_items: bool,
+) -> bool:
+    """Append an order-creation delta to the outbox in the active transaction."""
+    if order.status == schemas.OrderStatus.CANCELLED.value or not has_active_items:
+        return False
+    resolved_total = _compute_order_total_under_write_lock(db, order.id, order_total)
+    return enqueue_order_sales_delta(
+        db,
+        order_id=order.id,
+        created_at=order.created_at,
+        sales_delta=resolved_total,
+        order_count_delta=1,
+    )
+
+
+def enqueue_order_status_transition(
+    db: Session,
+    order: models.Order,
+    *,
+    was_active: bool,
+    is_active: bool,
+    order_total: float,
+    has_active_items: bool,
+) -> bool:
+    """Append an order status transition delta to the outbox in the active tx."""
+    if was_active == is_active or not has_active_items:
+        return False
+    resolved_total = _compute_order_total_under_write_lock(db, order.id, order_total)
+    if was_active and not is_active:
+        return enqueue_order_sales_delta(
+            db,
+            order_id=order.id,
+            created_at=order.created_at,
+            sales_delta=-resolved_total,
+            order_count_delta=-1,
+        )
+    return enqueue_order_sales_delta(
+        db,
+        order_id=order.id,
+        created_at=order.created_at,
+        sales_delta=resolved_total,
+        order_count_delta=1,
+    )
+
+
+def enqueue_product_price_change(
+    db: Session,
+    *,
+    product_id: int,
+    old_price: float,
+    new_price: float,
+) -> bool:
+    """Append a product price-change event to the outbox without scanning orders."""
+    price_delta = float(new_price) - float(old_price)
+    if price_delta == 0.0:
+        return False
+    db.add(
+        models.SalesRollupOutbox(
+            event_type=OUTBOX_EVENT_PRICE_CHANGE,
+            order_id=None,
+            order_created_at=None,
+            sales_delta=0.0,
+            order_count_delta=0,
+            product_id=product_id,
+            price_delta=price_delta,
+        )
+    )
+    return True
+
+
+def has_pending_outbox_events(db: Session) -> bool:
+    return db.scalar(select(models.SalesRollupOutbox.id).limit(1)) is not None
+
+
+def _compute_product_daily_quantities(
+    db: Session,
+    *,
+    product_id: int,
+    after_event_id: int,
+) -> list[tuple[Any, int]]:
+    """Compute daily active quantities for a product at a specific outbox position.
+
+    Uses a single snapshot-consistent SQL query combining current non-cancelled
+    orders with the inverse of any subsequent (id > after_event_id) order_delta
+    outbox events, ensuring exact totals even when creates, cancels, and price
+    changes interleave before the worker drains.
+    """
+    dialect_name = db.get_bind().dialect.name
+    active_day_col = bucket_expression(dialect_name, "daily").label("day_bucket")
+    active_q = (
+        select(
+            active_day_col,
+            func.coalesce(func.sum(models.OrderItem.quantity), 0).label("qty"),
+        )
+        .select_from(models.OrderItem)
+        .join(models.Order, models.Order.id == models.OrderItem.order_id)
+        .where(
+            models.OrderItem.product_id == product_id,
+            models.Order.status != schemas.OrderStatus.CANCELLED.value,
+        )
+        .group_by(active_day_col)
+    )
+
+    future_day_col = bucket_expression(dialect_name, "daily").label("day_bucket")
+    future_q = (
+        select(
+            future_day_col,
+            (
+                -func.coalesce(
+                    func.sum(
+                        models.OrderItem.quantity
+                        * models.SalesRollupOutbox.order_count_delta
+                    ),
+                    0,
+                )
+            ).label("qty"),
+        )
+        .select_from(models.SalesRollupOutbox)
+        .join(
+            models.OrderItem,
+            models.OrderItem.order_id == models.SalesRollupOutbox.order_id,
+        )
+        .join(models.Order, models.Order.id == models.SalesRollupOutbox.order_id)
+        .where(
+            models.SalesRollupOutbox.id > after_event_id,
+            models.SalesRollupOutbox.event_type == OUTBOX_EVENT_ORDER_DELTA,
+            models.OrderItem.product_id == product_id,
+        )
+        .group_by(future_day_col)
+    )
+
+    combined = union_all(active_q, future_q).subquery()
+    total_qty = func.coalesce(func.sum(combined.c.qty), 0)
+    rows = db.execute(
+        select(combined.c.day_bucket, total_qty)
+        .group_by(combined.c.day_bucket)
+        .having(total_qty != 0)
+    ).all()
+    return [(row[0], int(row[1] or 0)) for row in rows]
+
+
+def _apply_coalesced_bucket_deltas(
+    db: Session,
+    bucket_deltas: dict[tuple[str, datetime], tuple[float, int]],
+    *,
+    batch_size: int = ROLLUP_UPSERT_BATCH_SIZE,
+) -> None:
+    """Upsert coalesced (sales_delta, count_delta) entries in deterministic order."""
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+
+    ordered_entries = sorted(
+        (
+            (report_type, bucket_start, float(sales_delta), int(count_delta))
+            for (report_type, bucket_start), (
+                sales_delta,
+                count_delta,
+            ) in bucket_deltas.items()
+            if sales_delta != 0.0 or count_delta != 0
+        ),
+        key=lambda entry: (ROLLUP_TYPE_RANK[entry[0]], entry[1]),
+    )
+    if not ordered_entries:
+        return
+
+    dialect_name = db.get_bind().dialect.name
+    if dialect_name in ("sqlite", "postgresql"):
+        for start in range(0, len(ordered_entries), batch_size):
+            chunk = ordered_entries[start : start + batch_size]
+            params: dict[str, Any] = {}
+            for idx, (
+                report_type,
+                bucket_start,
+                sales_delta,
+                count_delta,
+            ) in enumerate(chunk):
+                params[f"report_type_{idx}"] = report_type
+                params[f"created_at_{idx}"] = bucket_start
+                params[f"sales_delta_{idx}"] = sales_delta
+                params[f"count_delta_{idx}"] = count_delta
+            db.execute(_build_per_row_batch_upsert_sql(len(chunk)), params)
+        return
+
+    for report_type, bucket_start, sales_delta, count_delta in ordered_entries:
+        _upsert_rollup_bucket_orm(
+            db,
+            report_type=report_type,
+            bucket_start=bucket_start,
+            sales_delta=sales_delta,
+            order_count_delta=count_delta,
+        )
+
+
+def process_outbox_batch(
+    db: Session,
+    *,
+    batch_size: int = OUTBOX_BATCH_SIZE,
+    non_blocking: bool = False,
+) -> int:
+    """Claim and apply up to `batch_size` outbox events in the active transaction."""
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+
+    dialect_name = db.get_bind().dialect.name
+    if dialect_name == "postgresql":
+        if non_blocking:
+            acquired = bool(
+                db.scalar(
+                    select(func.pg_try_advisory_xact_lock(ROLLUP_ADVISORY_LOCK_KEY))
+                )
+            )
+            if not acquired:
+                return 0
+        else:
+            db.execute(select(func.pg_advisory_xact_lock(ROLLUP_ADVISORY_LOCK_KEY)))
+
+    claim_stmt = (
+        select(models.SalesRollupOutbox)
+        .order_by(models.SalesRollupOutbox.id.asc())
+        .limit(batch_size)
+    )
+    if dialect_name == "postgresql":
+        claim_stmt = claim_stmt.with_for_update(skip_locked=True)
+
+    events = list(db.scalars(claim_stmt).all())
+    if not events:
+        return 0
+
+    event_ids = [ev.id for ev in events]
+
+    # Lazy backfill fallback for pre-seeded DBs that have active orders but no rollups
+    if not is_sales_rollups_initialized(db) and not has_lifetime_rollup(db):
+        pending_order_ids = {
+            ev.order_id
+            for ev in events
+            if ev.event_type == OUTBOX_EVENT_ORDER_DELTA and ev.order_id is not None
+        }
+        if has_active_orders(db, exclude_order_ids=pending_order_ids):
+            backfill_sales_reports(db)
+            db.execute(
+                delete(models.SalesRollupOutbox).where(
+                    models.SalesRollupOutbox.id <= event_ids[-1]
+                )
+            )
+            mark_sales_rollups_initialized(db.get_bind())
+            return len(events)
+
+    bucket_deltas: dict[tuple[str, datetime], tuple[float, int]] = {}
+    for ev in events:
+        if ev.event_type == OUTBOX_EVENT_ORDER_DELTA:
+            if ev.order_created_at is None:
+                continue
+            s_delta = float(ev.sales_delta)
+            c_delta = int(ev.order_count_delta)
+            if s_delta == 0.0 and c_delta == 0:
+                continue
+            for key in compute_bucket_starts(ev.order_created_at):
+                prev_sales, prev_count = bucket_deltas.get(key, (0.0, 0))
+                bucket_deltas[key] = (prev_sales + s_delta, prev_count + c_delta)
+        elif ev.event_type == OUTBOX_EVENT_PRICE_CHANGE:
+            if ev.product_id is None or ev.price_delta == 0.0:
+                continue
+            affected_days = _compute_product_daily_quantities(
+                db,
+                product_id=ev.product_id,
+                after_event_id=ev.id,
+            )
+            for day_bucket, quantity in affected_days:
+                if quantity == 0:
+                    continue
+                day_start = normalize_bucket_start(day_bucket)
+                day_delta = float(quantity) * float(ev.price_delta)
+                for key in compute_bucket_starts(day_start):
+                    prev_sales, prev_count = bucket_deltas.get(key, (0.0, 0))
+                    bucket_deltas[key] = (prev_sales + day_delta, prev_count)
+
+    _apply_coalesced_bucket_deltas(db, bucket_deltas)
+    db.execute(
+        delete(models.SalesRollupOutbox).where(
+            models.SalesRollupOutbox.id.in_(event_ids)
+        )
+    )
+    return len(events)
+
+
+def drain_sales_rollup_outbox(
+    db: Session,
+    *,
+    batch_size: int = OUTBOX_BATCH_SIZE,
+    max_batches: int | None = None,
+    non_blocking: bool = False,
+    commit_each_batch: bool = True,
+) -> int:
+    """Drain pending outbox events until empty or `max_batches` is reached."""
+    if not has_pending_outbox_events(db):
+        return 0
+
+    bind = db.get_bind()
+    dialect_name = bind.dialect.name
+    sqlite_lock = _get_sqlite_drain_lock(bind) if dialect_name == "sqlite" else None
+
+    total_processed = 0
+    batches = 0
+    while max_batches is None or batches < max_batches:
+        if sqlite_lock is not None:
+            if non_blocking:
+                if not sqlite_lock.acquire(blocking=False):
+                    break
+            else:
+                sqlite_lock.acquire()
+        try:
+            processed = process_outbox_batch(
+                db,
+                batch_size=batch_size,
+                non_blocking=non_blocking,
+            )
+            if processed > 0 and commit_each_batch:
+                db.commit()
+        except Exception:
+            if commit_each_batch:
+                db.rollback()
+            raise
+        finally:
+            if sqlite_lock is not None:
+                sqlite_lock.release()
+
+        if processed == 0:
+            break
+        total_processed += processed
+        batches += 1
+        if processed < batch_size:
+            break
+
+    return total_processed
+
+
+def flush_sales_rollup_outbox(
+    session_factory: Callable[[], Session] | None = None,
+    *,
+    app: FastAPI | None = None,
+    batch_size: int = OUTBOX_BATCH_SIZE,
+) -> int:
+    """Synchronously drain all pending outbox events using a short-lived session."""
+    if session_factory is not None:
+        db = session_factory()
+        try:
+            return drain_sales_rollup_outbox(db, batch_size=batch_size)
+        finally:
+            db.close()
+
+    with database.session_scope(app=app) as db:
+        return drain_sales_rollup_outbox(db, batch_size=batch_size)
+
+
+@dataclass
+class _LoopRollupWorkerState:
+    app: FastAPI | None = None
+    wake_event: asyncio.Event = field(default_factory=asyncio.Event)
+    stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    worker_task: asyncio.Task[None] | None = None
+
+
+_loop_worker_states: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, _LoopRollupWorkerState
+] = WeakKeyDictionary()
+
+
+def _drain_outbox_background_step(app: FastAPI | None) -> int:
+    with database.session_scope(app=app) as db:
+        return drain_sales_rollup_outbox(db, non_blocking=True)
+
+
+async def _rollup_worker_loop(state: _LoopRollupWorkerState) -> None:
+    while not state.stop_event.is_set():
+        woke_by_event = True
+        try:
+            await asyncio.wait_for(
+                state.wake_event.wait(),
+                timeout=ROLLUP_WORKER_POLL_INTERVAL_SECONDS,
+            )
+        except TimeoutError:
+            woke_by_event = False
+        state.wake_event.clear()
+        if state.stop_event.is_set():
+            break
+        if woke_by_event and ROLLUP_WORKER_COALESCE_DELAY_SECONDS > 0:
+            try:
+                await asyncio.wait_for(
+                    state.stop_event.wait(),
+                    timeout=ROLLUP_WORKER_COALESCE_DELAY_SECONDS,
+                )
+                break
+            except TimeoutError:
+                pass
+            state.wake_event.clear()
+        try:
+            await asyncio.to_thread(_drain_outbox_background_step, state.app)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Unexpected error draining sales rollup outbox")
+
+
+def notify_rollup_worker() -> None:
+    """Wake the background rollup worker on the active event loop, if running."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    state = _loop_worker_states.get(loop)
+    if state is not None:
+        state.wake_event.set()
+
+
+async def start_rollup_worker(app: FastAPI | None = None) -> None:
+    loop = asyncio.get_running_loop()
+    state = _loop_worker_states.get(loop)
+    if state is None:
+        state = _LoopRollupWorkerState(app=app)
+        _loop_worker_states[loop] = state
+    else:
+        state.app = app
+        state.stop_event.clear()
+
+    if state.worker_task is None or state.worker_task.done():
+        state.worker_task = loop.create_task(
+            _rollup_worker_loop(state),
+            name="sales-rollup-outbox-worker",
+        )
+
+
+async def stop_rollup_worker() -> None:
+    loop = asyncio.get_running_loop()
+    state = _loop_worker_states.pop(loop, None)
+    app_ref = state.app if state is not None else None
+    if state is not None:
+        state.stop_event.set()
+        state.wake_event.set()
+        if state.worker_task is not None and not state.worker_task.done():
+            state.worker_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await state.worker_task
+    try:
+        await asyncio.to_thread(flush_sales_rollup_outbox, app=app_ref)
+    except Exception:
+        logger.exception("Failed final sales rollup outbox flush during shutdown")
+
+
+async def flush_rollup_worker(
+    timeout: float | None = 5.0,
+    *,
+    app: FastAPI | None = None,
+) -> int:
+    """Async helper to deterministically drain all pending outbox events."""
+    resolved_app = app
+    if resolved_app is None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            state = _loop_worker_states.get(loop)
+            if state is not None:
+                resolved_app = state.app
+
+    coro = asyncio.to_thread(flush_sales_rollup_outbox, app=resolved_app)
+    if timeout is None:
+        return await coro
+    return await asyncio.wait_for(coro, timeout=timeout)

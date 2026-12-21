@@ -747,6 +747,37 @@ def test_price_update_aggregates_daily_in_sql_and_batches_rollup_upserts(
     finally:
         event.remove(engine, "before_cursor_execute", _record_sql)
 
+    # Price update commits without scanning order_items or upserting sales_reports
+    put_order_item_selects = [
+        stmt
+        for stmt in executed_statements
+        if "SELECT" in stmt.upper() and "order_items" in stmt.lower()
+    ]
+    assert put_order_item_selects == [], (
+        "PUT /inventory should not scan order_items synchronously: "
+        f"{put_order_item_selects}"
+    )
+    put_upsert_stmts = [
+        stmt for stmt in executed_statements if "INSERT INTO sales_reports" in stmt
+    ]
+    assert put_upsert_stmts == [], (
+        "PUT /inventory should not upsert sales_reports synchronously: "
+        f"{put_upsert_stmts}"
+    )
+    assert any(
+        "INSERT INTO sales_rollup_outbox" in stmt for stmt in executed_statements
+    ), "PUT /inventory must record a price-change event in sales_rollup_outbox"
+
+    # Drain the outbox and verify 1 grouped query and 1 batched upsert
+    executed_statements.clear()
+    fetched_order_item_rows.clear()
+    event.listen(engine, "before_cursor_execute", _record_sql)
+    try:
+        drained = sales_rollups.flush_sales_rollup_outbox(SessionLocal)
+        assert drained == 1
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
     order_item_selects = [
         stmt
         for stmt in executed_statements

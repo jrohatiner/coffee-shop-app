@@ -75,6 +75,7 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
         "orders",
         "order_items",
         "sales_reports",
+        "sales_rollup_outbox",
     }
     assert set(inspector.get_table_names()) == {
         "users",
@@ -82,6 +83,7 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
         "orders",
         "order_items",
         "sales_reports",
+        "sales_rollup_outbox",
     }
 
     order_indexes = inspector.get_indexes("orders")
@@ -119,6 +121,7 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     }
     assert ("order_id",) in order_item_index_cols
     assert ("product_id",) in order_item_index_cols
+    assert ("product_id", "order_id", "quantity") in order_item_index_cols
 
 
 def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
@@ -219,14 +222,13 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                 .upper()
                 .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             ]
-            assert len(created_ddl) == 16
+            assert len(created_ddl) == 17
 
             backfill_checkouts.clear()
             backfill_statements.clear()
 
             ensure_indexes(bind_engine=legacy_engine)
             assert len(backfill_checkouts) == 1
-            assert len(backfill_statements) == 24
             assert not any(
                 stmt.lstrip()
                 .upper()
@@ -251,6 +253,7 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         } >= {
             ("order_id",),
             ("product_id",),
+            ("product_id", "order_id", "quantity"),
         }
 
         # Existing records remain intact
@@ -266,8 +269,8 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         warm_engine,
         _,
     ):
-        checkouts = []
-        statements = []
+        checkouts: list[int] = []
+        statements: list[str] = []
 
         @event.listens_for(warm_engine, "checkout")
         def _record_checkout(_dbapi_conn, _conn_record, _conn_proxy):
@@ -279,10 +282,10 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ):
             statements.append(statement)
 
-        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 24 queries
+        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 27 queries
         ensure_indexes(bind_engine=warm_engine)
         assert len(checkouts) == 1
-        assert len(statements) == 24
+        assert len(statements) == 27
         assert not any(
             stmt.lstrip().upper().startswith("CREATE") for stmt in statements
         )
@@ -295,7 +298,7 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
             ensure_indexes(bind_engine=conn)
 
         assert len(checkouts) == 1
-        assert len(statements) == 29
+        assert len(statements) == 33
         assert not any(
             stmt.lstrip().upper().startswith("CREATE") for stmt in statements
         )

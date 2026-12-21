@@ -27,6 +27,9 @@ from app.pagination import (
 from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
+from app.pagination import (
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+)
 from app.websockets import (
     STOCK_ROOMS,
     enqueue_broadcast,
@@ -105,7 +108,7 @@ def _update_inventory_sync(
         product.stock = product_update.stock
 
         db.flush()
-        sales_rollups.reconcile_product_price_change(
+        sales_rollups.enqueue_product_price_change(
             db,
             product_id=product_id,
             old_price=old_price,
@@ -261,6 +264,7 @@ async def update_inventory(
         product_update,
         request,
     )
+    sales_rollups.notify_rollup_worker()
     enqueue_broadcast(
         "stock_update",
         stock_delta,

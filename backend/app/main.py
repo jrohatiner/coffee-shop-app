@@ -49,9 +49,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(bootstrap_database, engine)
     start_password_executor()
     await start_broadcast_worker()
+    await start_rollup_worker(_app)
     try:
         yield
     finally:
+        await stop_rollup_worker()
         await stop_broadcast_worker()
         await asyncio.to_thread(shutdown_password_executor)
 

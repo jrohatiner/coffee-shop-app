@@ -542,7 +542,7 @@ def test_constant_write_and_select_counts_across_cart_sizes_on_postgresql(
     created = create_resp.json()
     assert len(created["items"]) == item_count
     assert [it["product"]["stock"] for it in created["items"]] == [48] * item_count
-    assert len(tracker.statements) == 7
+    assert len(tracker.statements) == 5
     assert len(tracker.product_selects) == 1
     assert "FOR UPDATE" in tracker.product_selects[0].upper()
     assert len(tracker.product_updates) == 1
@@ -561,7 +561,7 @@ def test_constant_write_and_select_counts_across_cart_sizes_on_postgresql(
     assert cancelled["status"] == "cancelled"
     assert len(cancelled["items"]) == item_count
     assert [it["product"]["stock"] for it in cancelled["items"]] == [50] * item_count
-    assert len(tracker.statements) == 7
+    assert len(tracker.statements) == 6
     assert len(tracker.order_selects) == 1
     assert len(tracker.order_item_selects) == 1
     assert len(tracker.product_selects) == 1
