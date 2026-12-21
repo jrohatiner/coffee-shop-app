@@ -1,6 +1,7 @@
 :root {
   color-scheme: light;
 
+  /* Surface tokens */
   --color-surface-page: #f9fafb;
   --color-surface-card: #fff;
   --color-surface-hover: #f3f4f6;
@@ -46,4 +47,21 @@
   /* Success status tokens */
   --color-success-border: #047857;
   --color-success-ink: #065f46;
+
+  /* Order status badge tokens */
+  --color-status-pending-bg: #dbeafe;
+  --color-status-pending-border: #93c5fd;
+  --color-status-pending-text: #1e40af;
+  --color-status-in-progress-bg: #fef3c7;
+  --color-status-in-progress-border: #fcd34d;
+  --color-status-in-progress-text: #92400e;
+  --color-status-completed-bg: #d1fae5;
+  --color-status-completed-border: #6ee7b7;
+  --color-status-completed-text: #065f46;
+  --color-status-cancelled-bg: #fee2e2;
+  --color-status-cancelled-border: #fca5a5;
+  --color-status-cancelled-text: #991b1b;
+  --color-status-neutral-bg: #f3f4f6;
+  --color-status-neutral-border: #d1d5db;
+  --color-status-neutral-text: #374151;
 }
