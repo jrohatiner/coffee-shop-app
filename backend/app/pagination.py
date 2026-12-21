@@ -12,7 +12,7 @@ DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 MAX_LEGACY_OFFSET = 1000
 HAS_MORE_HEADER = "X-Has-More"
-INVALID_CURSOR_DETAIL = "Invalid cursor"
+NEXT_CURSOR_HEADER = "X-Next-Cursor"
 
 T = TypeVar("T")
 
@@ -40,7 +40,8 @@ def get_pagination_params(
         int,
         Query(
             ge=0,
-            description="Number of items to skip (must be >= 0)",
+            le=MAX_LEGACY_OFFSET,
+            description=f"Number of items to skip (0..{MAX_LEGACY_OFFSET})",
         ),
     ] = 0,
 ) -> PaginationParams:

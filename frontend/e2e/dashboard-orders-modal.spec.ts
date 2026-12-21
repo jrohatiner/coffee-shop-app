@@ -192,7 +192,7 @@ test.describe('Dashboard order totals, inline modal, empty state, and live sync'
 
     // Transition status from modal -> reloads summary
     await dialog.getByRole('button', { name: /Start/ }).click()
-    await expect(dialog.getByText('Status: in_progress')).toBeVisible()
+    await expect(dialog.getByText('Status: In Progress')).toBeVisible()
     await dialog.getByRole('button', { name: 'Close' }).click()
     await expect(dialog).toBeHidden()
 

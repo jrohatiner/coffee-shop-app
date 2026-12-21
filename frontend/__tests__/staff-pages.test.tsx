@@ -282,6 +282,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
       expect(mockApi.post).toHaveBeenLastCalledWith('/inventory/', {
         name: 'Flat White',
@@ -446,10 +447,8 @@ describe('Staff pages state isolation and row memoization', () => {
         price: 5.5,
         stock: 25,
       }
+      resetAllSpies()
       mockApi.post.mockResolvedValueOnce({ data: createdProduct })
-      mockApi.get.mockResolvedValueOnce({
-        data: [...initialProducts, createdProduct],
-      })
       const addButton = findButtonByText(renderer.root, 'Add Product')
       await act(async () => {
         await addButton.props.onClick()
@@ -457,10 +456,20 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(5)
-      expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20 },
-      })
-      mockApi.get.mockClear()
+      expect(mockApi.get).not.toHaveBeenCalled()
+      // Zero sibling ProductRow re-renders: only the 1 newly appended row mounts
+      const saveButtonRendersAfterCreate = buttonRenderSpy.mock.calls.filter(
+        ([props]) => props.children === 'Save'
+      )
+      expect(saveButtonRendersAfterCreate).toHaveLength(1)
+      const siblingRowInputRenders = inputRenderSpy.mock.calls.filter(
+        ([props]) =>
+          !props.placeholder &&
+          props.value !== 'Matcha Latte' &&
+          props.value !== '5.5' &&
+          props.value !== '25'
+      )
+      expect(siblingRowInputRenders).toHaveLength(0)
       expect(mockToast).toHaveBeenCalledTimes(1)
       expect(mockToast).toHaveBeenCalledWith({
         title: 'Product created',
@@ -626,6 +635,269 @@ describe('Staff pages state isolation and row memoization', () => {
 
       renderer.unmount()
     })
+
+    test('malformed POST /inventory/ response triggers exactly one GET /inventory/ fallback without aborting it', async () => {
+      const initialProducts = makeProducts()
+      mockApi.get.mockResolvedValueOnce({ data: initialProducts })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      mockApi.get.mockClear()
+
+      const createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      const [nameInput, priceInput, stockInput] =
+        createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Cortado' } })
+        priceInput.props.onChange({ target: { value: '4.00' } })
+        stockInput.props.onChange({ target: { value: '12' } })
+      })
+
+      const reloadedProducts = [
+        ...initialProducts,
+        { id: 5, name: 'Cortado', price: 4.0, stock: 12 },
+      ]
+      // Malformed response missing name/price/stock -> toProductItem returns null
+      mockApi.post.mockResolvedValueOnce({ data: { id: 5 } })
+      mockApi.get.mockResolvedValueOnce({ data: reloadedProducts })
+
+      const addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      expect(mockApi.get).toHaveBeenCalledWith(
+        '/inventory/',
+        expect.objectContaining({ params: { limit: 20 } })
+      )
+      const fallbackConfig = mockApi.get.mock.calls[0][1] as {
+        signal?: AbortSignal
+      }
+      expect(fallbackConfig.signal?.aborted).toBe(false)
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(5)
+
+      renderer.unmount()
+    })
+
+    test('create with non-matching active searchQuery triggers zero GET /inventory/ calls and leaves list unchanged', async () => {
+      const initialProducts = makeProducts()
+      const filteredProducts = [initialProducts[1]] // Latte
+      mockApi.get
+        .mockResolvedValueOnce({ data: initialProducts })
+        .mockResolvedValueOnce({ data: filteredProducts })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+
+      const searchInput = renderer.root.findByProps({ id: 'inventory-search' })
+      await act(async () => {
+        searchInput.props.onChange({ target: { value: 'latte' } })
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenLastCalledWith(
+        '/inventory/',
+        expect.objectContaining({ params: { limit: 20, q: 'latte' } })
+      )
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(1)
+
+      mockApi.get.mockClear()
+      resetAllSpies()
+
+      // Non-matching product: zero fetches, list unchanged, zero row renders
+      const createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      const [nameInput, priceInput, stockInput] =
+        createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Americano' } })
+        priceInput.props.onChange({ target: { value: '3.25' } })
+        stockInput.props.onChange({ target: { value: '18' } })
+      })
+      resetAllSpies()
+
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 6, name: 'Americano', price: 3.25, stock: 18 },
+      })
+      const addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(1)
+      expect(
+        buttonRenderSpy.mock.calls.filter(
+          ([props]) => props.children === 'Save'
+        )
+      ).toHaveLength(0)
+
+      // Matching product (case-insensitive): reconciles in place with zero GET calls and zero sibling renders
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Iced LATTE' } })
+        priceInput.props.onChange({ target: { value: '5.25' } })
+        stockInput.props.onChange({ target: { value: '14' } })
+      })
+      resetAllSpies()
+
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 7, name: 'Iced LATTE', price: 5.25, stock: 14 },
+      })
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(2)
+      expect(
+        buttonRenderSpy.mock.calls.filter(
+          ([props]) => props.children === 'Save'
+        )
+      ).toHaveLength(1)
+
+      renderer.unmount()
+    })
+
+    test('full-page, hasMore, and page > 1 states fall back to one GET /inventory/ call on create', async () => {
+      // 1. Full page (products.length === 20, hasMore === false)
+      const fullPageProducts = Array.from({ length: 20 }, (_, i) => ({
+        id: i + 1,
+        name: `Coffee ${String(i + 1).padStart(2, '0')}`,
+        price: 4.0,
+        stock: 10,
+      }))
+      mockApi.get.mockResolvedValueOnce({
+        data: fullPageProducts,
+        headers: { 'x-has-more': 'false' },
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+      mockApi.get.mockClear()
+
+      let createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      let [nameInput, priceInput, stockInput] =
+        createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Aardvark Roast' } })
+        priceInput.props.onChange({ target: { value: '4.50' } })
+        stockInput.props.onChange({ target: { value: '5' } })
+      })
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 21, name: 'Aardvark Roast', price: 4.5, stock: 5 },
+      })
+      mockApi.get.mockResolvedValueOnce({
+        data: fullPageProducts,
+        headers: { 'x-has-more': 'true', 'x-next-cursor': 'cursor-page-2' },
+      })
+
+      let addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      renderer.unmount()
+
+      // 2. hasMore === true even with products.length < 20
+      const partialWithMore = makeProducts()
+      mockApi.get.mockResolvedValueOnce({
+        data: partialWithMore,
+        headers: { 'x-has-more': 'true', 'x-next-cursor': 'cursor-page-2' },
+      })
+
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+      mockApi.get.mockClear()
+
+      createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      ;[nameInput, priceInput, stockInput] = createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Breve' } })
+        priceInput.props.onChange({ target: { value: '4.75' } })
+        stockInput.props.onChange({ target: { value: '8' } })
+      })
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 22, name: 'Breve', price: 4.75, stock: 8 },
+      })
+      mockApi.get.mockResolvedValueOnce({
+        data: partialWithMore,
+        headers: { 'x-has-more': 'true', 'x-next-cursor': 'cursor-page-2' },
+      })
+
+      addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+
+      // 3. page > 1 with hasMore === false and products.length < 20
+      mockApi.get.mockClear()
+      mockApi.get.mockResolvedValueOnce({
+        data: [{ id: 30, name: 'Mocha', price: 4.75, stock: 6 }],
+        headers: { 'x-has-more': 'false' },
+      })
+      const nextButton = findButtonByText(renderer.root, 'Next')
+      await act(async () => {
+        nextButton.props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      mockApi.get.mockClear()
+
+      createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      ;[nameInput, priceInput, stockInput] = createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Macchiato' } })
+        priceInput.props.onChange({ target: { value: '3.75' } })
+        stockInput.props.onChange({ target: { value: '9' } })
+      })
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 31, name: 'Macchiato', price: 3.75, stock: 9 },
+      })
+      mockApi.get.mockResolvedValueOnce({
+        data: [
+          { id: 31, name: 'Macchiato', price: 3.75, stock: 9 },
+          { id: 30, name: 'Mocha', price: 4.75, stock: 6 },
+        ],
+        headers: { 'x-has-more': 'false' },
+      })
+
+      addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      expect(mockApi.get).toHaveBeenCalledWith(
+        '/inventory/',
+        expect.objectContaining({
+          params: { limit: 20, cursor: 'cursor-page-2' },
+        })
+      )
+
+      renderer.unmount()
+    })
   })
 
   describe('Users page', () => {
@@ -686,7 +958,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(mockApi.post).toHaveBeenLastCalledWith('/users/', {
@@ -741,7 +1013,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledTimes(1)
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(3)
@@ -860,7 +1132,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
@@ -903,7 +1175,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
-        params: { limit: 20, offset: 20 },
+        params: { limit: 20, cursor: 'cursor-p2' },
         signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
@@ -919,7 +1191,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
@@ -930,6 +1202,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
         params: { limit: 20, cursor: 'cursor-p2' },
+        signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
 
@@ -962,7 +1235,7 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.delete).toHaveBeenCalledWith('/users/21')
       expect(mockApi.get).toHaveBeenCalledTimes(1)
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
@@ -1456,6 +1729,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
 
       renderer.unmount()
@@ -2003,6 +2277,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, CreateProductForm)).toHaveLength(0)
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(0)

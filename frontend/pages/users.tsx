@@ -2,6 +2,7 @@
 import { useManagerGuard } from '../hooks/useManagerGuard'
 import {
   memo,
+  RefObject,
   useCallback,
   useEffect,
   useId,
@@ -59,6 +60,7 @@ export const CreateUserForm = memo(function CreateUserForm({
   onUnauthorized,
 }: {
   onCreated: (created?: unknown) => void
+  onUnauthorized?: (err?: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -230,50 +232,6 @@ export const UserRow = memo(function UserRow({
   )
 })
 
-export const UsersPagination = memo(function UsersPagination({
-  page,
-  usersCount,
-  hasMore,
-  onPrevPage,
-  onNextPage,
-  prevButtonRef,
-  nextButtonRef,
-}: {
-  page: number
-  usersCount: number
-  hasMore: boolean
-  onPrevPage: () => void
-  onNextPage: () => void
-  prevButtonRef?: RefObject<HTMLButtonElement>
-  nextButtonRef?: RefObject<HTMLButtonElement>
-}) {
-  return (
-    <div className="flex items-center justify-between pt-2">
-      <div role="status" aria-live="polite" className="text-sm text-ink-muted">
-        Page {page} · Showing {usersCount} {usersCount === 1 ? 'user' : 'users'}
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          ref={prevButtonRef}
-          disabled={page <= 1}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onPrevPage}
-        >
-          Previous
-        </Button>
-        <Button
-          ref={nextButtonRef}
-          disabled={!hasMore}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onNextPage}
-        >
-          Next
-        </Button>
-      </div>
-    </div>
-  )
-})
-
 export default function Users() {
   const user = useManagerGuard()
   const userKey = user ? (user.sub ?? true) : null
@@ -292,6 +250,7 @@ export default function Users() {
   const currentCursor = pagination.cursorStack[page - 1] ?? null
   const [pageSize] = useState<number>(DEFAULT_PAGE_SIZE)
   const [hasMore, setHasMore] = useState<boolean>(false)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
   const usersRequest = useLatestRequest()
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
@@ -304,6 +263,7 @@ export default function Users() {
   const deleteButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
   const confirmDeleteButtonRef = useRef<HTMLButtonElement>(null)
   const isDeletingRef = useRef(false)
+  const isAdvancingPageRef = useRef(false)
   const { prepareFocusHandoff } = useFocusHandoff()
 
   const registerDeleteButton = useCallback(
@@ -420,7 +380,7 @@ export default function Users() {
           })
         })
     },
-    [page, pageSize, usersRequest]
+    [currentCursor, page, pageSize, usersRequest]
   )
 
   const handleRetryLoad = useCallback(() => {
