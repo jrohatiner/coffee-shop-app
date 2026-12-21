@@ -2,8 +2,7 @@ import base64
 import json
 import logging
 import time
-from contextlib import nullcontext
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from sqlalchemy import create_engine, event, inspect, select, text, tuple_
 from sqlalchemy.dialects import postgresql
@@ -440,28 +439,20 @@ def test_ensure_indexes_creates_composite_and_postgres_trgm_idempotently(
     finally:
         sqlite_eng.dispose()
 
-    # 2. PostgreSQL: executes pg_trgm extension + GIN trigram index DDL
+    # 2. PostgreSQL: executes pg_trgm + concurrent GIN trigram index on AUTOCOMMIT
     executed_sql: list[str] = []
     mock_conn = MagicMock()
     mock_conn.dialect.name = "postgresql"
-    mock_conn.in_transaction.return_value = True
-    mock_conn.begin_nested.side_effect = lambda: nullcontext()
+    mock_conn.in_transaction.return_value = False
     mock_conn.execute.side_effect = lambda stmt: executed_sql.append(str(stmt))
 
-    mock_inspector = MagicMock()
-    mock_inspector.get_table_names.return_value = list(Base.metadata.tables.keys())
-    mock_inspector.get_indexes.side_effect = lambda table_name, schema=None: [
-        {"name": idx.name} for idx in Base.metadata.tables[table_name].indexes
-    ]
+    from app.main import _ensure_postgres_trgm_index
 
-    with patch("app.main.inspect", return_value=mock_inspector):
-        from app.main import _ensure_indexes_on_connection
-
-        _ensure_indexes_on_connection(mock_conn)
+    _ensure_postgres_trgm_index(mock_conn)
 
     assert any("CREATE EXTENSION IF NOT EXISTS pg_trgm" in s for s in executed_sql)
     assert any(
-        "CREATE INDEX IF NOT EXISTS ix_products_name_trgm" in s
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_products_name_trgm" in s
         and "USING gin (name gin_trgm_ops)" in s
         for s in executed_sql
     )
@@ -477,15 +468,11 @@ def test_ensure_indexes_creates_composite_and_postgres_trgm_idempotently(
 
     mock_conn_restricted = MagicMock()
     mock_conn_restricted.dialect.name = "postgresql"
-    mock_conn_restricted.in_transaction.return_value = True
-    mock_conn_restricted.begin_nested.side_effect = lambda: nullcontext()
+    mock_conn_restricted.in_transaction.return_value = False
     mock_conn_restricted.execute.side_effect = _fail_extension
 
-    with (
-        caplog.at_level(logging.WARNING, logger="app.main"),
-        patch("app.main.inspect", return_value=mock_inspector),
-    ):
-        _ensure_indexes_on_connection(mock_conn_restricted)
+    with caplog.at_level(logging.WARNING, logger="app.db_bootstrap"):
+        _ensure_postgres_trgm_index(mock_conn_restricted)
 
     assert any("pg_trgm" in rec.message for rec in caplog.records)
     assert not any("ix_products_name_trgm" in s for s in restricted_sql)
