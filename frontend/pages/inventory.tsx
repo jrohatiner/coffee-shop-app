@@ -639,7 +639,7 @@ export default function Inventory() {
           }
         })
     },
-    [currentCursor, pageSize, searchQuery]
+    [currentCursor, inventoryRequest, pageSize, searchQuery]
   )
 
   useEffect(() => {

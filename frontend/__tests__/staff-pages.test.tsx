@@ -282,6 +282,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
       expect(mockApi.post).toHaveBeenLastCalledWith('/inventory/', {
         name: 'Flat White',
@@ -957,7 +958,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(mockApi.post).toHaveBeenLastCalledWith('/users/', {
@@ -1012,7 +1013,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledTimes(1)
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(3)
@@ -1131,7 +1132,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
@@ -1174,7 +1175,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
-        params: { limit: 20, offset: 20 },
+        params: { limit: 20, cursor: 'cursor-p2' },
         signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
@@ -1190,7 +1191,7 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
@@ -1201,6 +1202,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
         params: { limit: 20, cursor: 'cursor-p2' },
+        signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(1)
 
@@ -1233,7 +1235,7 @@ describe('Staff pages state isolation and row memoization', () => {
       expect(mockApi.delete).toHaveBeenCalledWith('/users/21')
       expect(mockApi.get).toHaveBeenCalledTimes(1)
       expect(mockApi.get).toHaveBeenCalledWith('/users/', {
-        params: { limit: 20, offset: 0 },
+        params: { limit: 20 },
         signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, UserRow)).toHaveLength(20)
@@ -1727,6 +1729,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
 
       renderer.unmount()
@@ -2274,6 +2277,7 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
       expect(findAllMemo(renderer.root, CreateProductForm)).toHaveLength(0)
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(0)
