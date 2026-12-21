@@ -9,7 +9,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Literal, ParamSpec, TypeVar
+from typing import Annotated, Any, ParamSpec, TypeVar
 
 import bcrypt
 from fastapi import Depends, HTTPException, Request, status
@@ -301,26 +301,6 @@ async def get_password_hash_async(
 ) -> str:
     target_fn = hash_fn if hash_fn is not None else get_password_hash
     return await _run_in_password_pool(target_fn, password)
-
-
-def authenticate_user(
-    db: Session, username: str, password: str
-) -> models.User | Literal[False]:
-    try:
-        user = db.scalars(
-            select(models.User).where(models.User.username == username)
-        ).first()
-        if not user:
-            return False
-        hashed_password = user.hashed_password
-        _ = (user.id, user.username, user.is_manager)
-        db.expunge(user)
-    finally:
-        db.close()
-
-    if not verify_password(password, hashed_password):
-        return False
-    return user
 
 
 def create_access_token(

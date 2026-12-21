@@ -81,6 +81,7 @@ def test_router_constant_reexports_match_canonical_module():
 
     assert orders.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
     assert inventory.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
+    assert users.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
     assert reports.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
     assert NEXT_CURSOR_HEADER == "X-Next-Cursor"
 
