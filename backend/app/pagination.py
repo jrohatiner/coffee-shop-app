@@ -13,6 +13,7 @@ MAX_PAGE_SIZE = 100
 MAX_LEGACY_OFFSET = 1000
 HAS_MORE_HEADER = "X-Has-More"
 NEXT_CURSOR_HEADER = "X-Next-Cursor"
+INVALID_CURSOR_DETAIL = "Invalid cursor"
 
 T = TypeVar("T")
 

@@ -17,6 +17,9 @@ from app.pagination import (
     NEXT_CURSOR_HEADER,
     LegacyPagination,
     apply_lookahead_page,
+    decode_cursor,
+    encode_cursor,
+    validate_cursor_id,
 )
 from app.pagination import (
     MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
