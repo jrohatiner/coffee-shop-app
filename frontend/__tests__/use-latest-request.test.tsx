@@ -36,6 +36,18 @@ jest.mock('next/router', () => ({
   }),
 }))
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string
+    children: React.ReactNode
+  }) => React.createElement('a', { href, ...rest }, children),
+}))
+
 const mockUser = {
   exp: 4102444800,
   sub: 'manager',
@@ -88,8 +100,10 @@ import {
   LatestRequestController,
   useLatestRequest,
 } from '../hooks/useLatestRequest'
+import Dashboard from '../pages/dashboard'
 import Inventory from '../pages/inventory'
 import Orders from '../pages/orders'
+import Reports from '../pages/reports'
 import Users from '../pages/users'
 import OrderDetailModal from '../components/OrderDetailModal'
 import { createDeferred, flushPromises, getText } from './test-helpers'
@@ -601,5 +615,262 @@ describe('Interactive view AbortController adoption', () => {
       await flushPromises()
     })
     expect(tracker.requests[2].signal?.aborted).toBe(true)
+  })
+
+  it('Reports: aborts superseded /reports/{tab} request on tab switch, cached tab return, pagination, and unmount with no error banner', async () => {
+    const tracker = createSignalTrackingMock()
+    let prevAbortedBeforeStart = false
+
+    mockApi.get.mockImplementation((url: string, config?: RequestConfig) => {
+      if (tracker.requests.length > 0) {
+        prevAbortedBeforeStart = Boolean(
+          tracker.requests[tracker.requests.length - 1].signal?.aborted
+        )
+      }
+      return tracker.handler(url, config)
+    })
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Reports />)
+      await flushPromises()
+    })
+
+    expect(tracker.requests).toHaveLength(1)
+    expect(tracker.requests[0].url).toBe('/reports/daily')
+    expect(tracker.requests[0].signal).toBeInstanceOf(AbortSignal)
+    expect(tracker.requests[0].signal?.aborted).toBe(false)
+
+    // Rapid tab switch Daily -> Weekly while /reports/daily is still pending aborts #1 before #2 starts
+    await act(async () => {
+      findButtonByText(renderer.root, 'Weekly').props.onClick()
+      await flushPromises()
+    })
+
+    expect(tracker.requests).toHaveLength(2)
+    expect(tracker.requests[0].signal?.aborted).toBe(true)
+    expect(prevAbortedBeforeStart).toBe(true)
+    expect(tracker.requests[1].url).toBe('/reports/weekly')
+    expect(tracker.requests[1].signal?.aborted).toBe(false)
+    expect(getAlertTexts(renderer.root)).toEqual([])
+
+    // Resolve Weekly page 1 with x-has-more and x-next-cursor so Weekly page 1 is cached and Next is enabled
+    const weeklyPage1 = Array.from({ length: 20 }, (_, i) => ({
+      id: i + 1,
+      report_type: 'weekly',
+      total_sales: 100 + i,
+      created_at: '2026-11-18T12:00:00Z',
+    }))
+    await act(async () => {
+      tracker.requests[1].deferred.resolve({
+        data: weeklyPage1,
+        headers: {
+          'x-has-more': 'true',
+          'x-next-cursor': '2026-11-01',
+        },
+      })
+      await flushPromises()
+    })
+    expect(getAlertTexts(renderer.root)).toEqual([])
+
+    // Switch to Monthly (starts request #3), then return to cached Weekly while Monthly is in flight
+    await act(async () => {
+      findButtonByText(renderer.root, 'Monthly').props.onClick()
+      await flushPromises()
+    })
+    expect(tracker.requests).toHaveLength(3)
+    expect(tracker.requests[2].url).toBe('/reports/monthly')
+    expect(tracker.requests[2].signal?.aborted).toBe(false)
+
+    await act(async () => {
+      findButtonByText(renderer.root, 'Weekly').props.onClick()
+      await flushPromises()
+    })
+    // Switching back to cached Weekly aborts in-flight Monthly request and issues no duplicate fetch
+    expect(tracker.requests).toHaveLength(3)
+    expect(tracker.requests[2].signal?.aborted).toBe(true)
+    expect(getAlertTexts(renderer.root)).toEqual([])
+    expect(getText(renderer.root)).toContain('$100.00')
+
+    // Click Next on Weekly (request #4), then immediately click Previous (cached page 1 -> aborts #4 without new fetch)
+    await act(async () => {
+      findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+    expect(tracker.requests).toHaveLength(4)
+    expect(tracker.requests[3].url).toBe('/reports/weekly')
+    expect(tracker.requests[3].signal?.aborted).toBe(false)
+
+    await act(async () => {
+      findButtonByText(renderer.root, 'Previous').props.onClick()
+      await flushPromises()
+    })
+    expect(tracker.requests).toHaveLength(4)
+    expect(tracker.requests[3].signal?.aborted).toBe(true)
+    expect(getAlertTexts(renderer.root)).toEqual([])
+
+    // Switch back to Daily (uncached -> request #5) and unmount while pending -> aborts #5 cleanly
+    await act(async () => {
+      findButtonByText(renderer.root, 'Daily').props.onClick()
+      await flushPromises()
+    })
+    expect(tracker.requests).toHaveLength(5)
+    expect(tracker.requests[4].url).toBe('/reports/daily')
+    expect(tracker.requests[4].signal?.aborted).toBe(false)
+
+    await act(async () => {
+      renderer.unmount()
+      await flushPromises()
+    })
+    expect(tracker.requests[4].signal?.aborted).toBe(true)
+  })
+
+  it('Dashboard: aborts superseded /dashboard/summary request on refresh, retry, order mutation, socket reload, and unmount with no error banner', async () => {
+    jest.useFakeTimers()
+    const summaryTracker = createSignalTrackingMock()
+    let prevAbortedBeforeStart = false
+
+    mockApi.get.mockImplementation((url: string, config?: RequestConfig) => {
+      if (url === '/dashboard/summary') {
+        if (summaryTracker.requests.length > 0) {
+          prevAbortedBeforeStart = Boolean(
+            summaryTracker.requests[summaryTracker.requests.length - 1].signal
+              ?.aborted
+          )
+        }
+        return summaryTracker.handler(url, config)
+      }
+      if (url === '/orders/101') {
+        return Promise.resolve({
+          data: {
+            id: 101,
+            status: 'pending',
+            created_at: '2026-11-18T12:00:00Z',
+            total_price: 12.5,
+            items: [],
+          },
+        })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    mockApi.put.mockResolvedValue({
+      data: {
+        id: 101,
+        status: 'in_progress',
+        created_at: '2026-11-18T12:00:00Z',
+        total_price: 12.5,
+        items: [],
+      },
+    })
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Dashboard />)
+      await flushPromises()
+    })
+
+    expect(summaryTracker.requests).toHaveLength(1)
+    expect(summaryTracker.requests[0].url).toBe('/dashboard/summary')
+    expect(summaryTracker.requests[0].signal).toBeInstanceOf(AbortSignal)
+    expect(summaryTracker.requests[0].signal?.aborted).toBe(false)
+
+    // Clicking Refresh while request #1 is pending aborts #1 before #2 starts without showing an error banner
+    await act(async () => {
+      findButtonByText(renderer.root, 'Refresh').props.onClick()
+      await flushPromises()
+    })
+
+    expect(summaryTracker.requests).toHaveLength(2)
+    expect(summaryTracker.requests[0].signal?.aborted).toBe(true)
+    expect(prevAbortedBeforeStart).toBe(true)
+    expect(summaryTracker.requests[1].signal?.aborted).toBe(false)
+    expect(getAlertTexts(renderer.root)).toEqual([])
+
+    // Reject #2 with a server error so Retry button is rendered, then trigger Retry (#3) and supersede with Refresh (#4)
+    await act(async () => {
+      summaryTracker.requests[1].deferred.reject({
+        response: { status: 500, data: { detail: 'Summary temporarily down' } },
+      })
+      await flushPromises()
+    })
+    expect(getAlertTexts(renderer.root)).toEqual([
+      expect.stringContaining('Summary temporarily down'),
+    ])
+
+    await act(async () => {
+      findButtonByText(renderer.root, 'Retry').props.onClick()
+      await flushPromises()
+    })
+    expect(summaryTracker.requests).toHaveLength(3)
+    expect(summaryTracker.requests[2].signal?.aborted).toBe(false)
+
+    await act(async () => {
+      findButtonByText(renderer.root, 'Refresh').props.onClick()
+      await flushPromises()
+    })
+    expect(summaryTracker.requests).toHaveLength(4)
+    expect(summaryTracker.requests[2].signal?.aborted).toBe(true)
+    expect(prevAbortedBeforeStart).toBe(true)
+    expect(summaryTracker.requests[3].signal?.aborted).toBe(false)
+    expect(getAlertTexts(renderer.root)).toEqual([])
+
+    // Resolve #4 with summary containing order #101
+    await act(async () => {
+      summaryTracker.requests[3].deferred.resolve({
+        data: {
+          totalSales: 12.5,
+          recentOrders: [
+            {
+              id: 101,
+              status: 'pending',
+              created_at: '2026-11-18T12:00:00Z',
+              total_price: 12.5,
+            },
+          ],
+        },
+      })
+      await flushPromises()
+    })
+    expect(getText(renderer.root)).toContain('$12.50')
+
+    // Open OrderDetailModal, update status (triggers summary reload #5), and supersede with Socket.IO reload (#6)
+    await act(async () => {
+      findButtonByText(renderer.root, 'View order #101').props.onClick()
+      await flushPromises()
+    })
+    const modal = renderer.root.findByType(OrderDetailModal)
+    let updatePromise!: Promise<unknown>
+    await act(async () => {
+      updatePromise = modal.props.onUpdateStatus(101, 'in_progress')
+      await flushPromises()
+    })
+    expect(summaryTracker.requests).toHaveLength(5)
+    expect(summaryTracker.requests[4].signal?.aborted).toBe(false)
+
+    // Emit Socket.IO order_updated event and advance past debounce -> aborts #5 before #6 starts
+    await act(async () => {
+      for (const listener of socketListeners.order_updated ?? []) {
+        listener({ id: 101, status: 'in_progress' })
+      }
+      jest.advanceTimersByTime(300)
+      await flushPromises()
+    })
+    await act(async () => {
+      await updatePromise
+    })
+
+    expect(summaryTracker.requests).toHaveLength(6)
+    expect(summaryTracker.requests[4].signal?.aborted).toBe(true)
+    expect(prevAbortedBeforeStart).toBe(true)
+    expect(summaryTracker.requests[5].signal?.aborted).toBe(false)
+    expect(getAlertTexts(renderer.root)).toEqual([])
+
+    // Unmount while #6 is pending -> aborts #6 cleanly without error banners
+    await act(async () => {
+      renderer.unmount()
+      await flushPromises()
+    })
+    expect(summaryTracker.requests[5].signal?.aborted).toBe(true)
   })
 })

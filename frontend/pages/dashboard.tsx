@@ -610,7 +610,10 @@ export default function Dashboard() {
   )
 
   useEffect(() => {
-    if (!username) return
+    if (!username) {
+      summaryRequest.abort()
+      return
+    }
     void loadSummary()
     return () => {
       summaryRequest.abort()

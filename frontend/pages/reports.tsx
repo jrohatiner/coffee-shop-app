@@ -1,6 +1,7 @@
 'use client'
 import { useManagerGuard } from '../hooks/useManagerGuard'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import api from '../lib/api'
 import {
   createInitialCursorStack,
@@ -71,17 +72,6 @@ const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
   monthly: createInitialTabState(),
 })
 
-const isCanceledRequest = (err: unknown): boolean => {
-  if (!err || typeof err !== 'object') return false
-  const record = err as Record<string, unknown>
-  return (
-    record.name === 'CanceledError' ||
-    record.name === 'AbortError' ||
-    record.code === 'ERR_CANCELED' ||
-    record.__CANCEL__ === true
-  )
-}
-
 export default function Reports() {
   const user = useManagerGuard()
   const userKey = user ? (user.sub ?? true) : null
@@ -91,7 +81,7 @@ export default function Reports() {
     createInitialTabStates
   )
 
-  const requestSeqRef = useRef(0)
+  const reportsRequest = useLatestRequest()
   const tabStatesRef = useRef(tabStates)
   tabStatesRef.current = tabStates
   const { prepareFocusHandoff } = useFocusHandoff()
@@ -110,12 +100,12 @@ export default function Reports() {
   const activePage = tabStates[tab].page
 
   useEffect(() => {
-    const seq = ++requestSeqRef.current
-    if (!userKey) return
-    if (tabStatesRef.current[tab].loadedPage === activePage) return
+    if (!userKey || tabStatesRef.current[tab].loadedPage === activePage) {
+      reportsRequest.abort()
+      return
+    }
 
-    let settled = false
-    const controller = new AbortController()
+    const { signal, isCurrent, settle } = reportsRequest.begin()
     const targetTab = tab
     const targetPage = activePage
     const currentCursor = getCurrentCursor({
@@ -144,12 +134,12 @@ export default function Reports() {
     Promise.resolve(
       api.get<SalesReport[]>(`/reports/${targetTab}`, {
         params,
-        signal: controller.signal,
+        signal,
       })
     )
       .then((r) => {
-        settled = true
-        if (controller.signal.aborted || seq !== requestSeqRef.current) return
+        settle()
+        if (!isCurrent()) return
         const data: SalesReport[] = Array.isArray(r?.data) ? r.data : []
         const { hasMore: more, nextCursor: nextCursorValue } =
           parsePaginationHeaders(r?.headers, data.length, DEFAULT_PAGE_SIZE)
@@ -171,12 +161,8 @@ export default function Reports() {
         }
       })
       .catch((err: unknown) => {
-        settled = true
-        if (
-          isCanceledRequest(err) ||
-          controller.signal.aborted ||
-          seq !== requestSeqRef.current
-        ) {
+        settle()
+        if (isCanceledRequest(err) || !isCurrent()) {
           return
         }
         if (getApiErrorStatus(err) === 401) {
@@ -212,11 +198,9 @@ export default function Reports() {
       })
 
     return () => {
-      if (!settled) {
-        controller.abort()
-      }
+      reportsRequest.abort()
     }
-  }, [userKey, tab, activePage, retryCounter])
+  }, [userKey, tab, activePage, retryCounter, reportsRequest])
 
   const handleRetryActiveTab = useCallback(() => {
     setTabStates((prev) => ({
