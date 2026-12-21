@@ -293,8 +293,19 @@ export default function Dashboard() {
 
   return (
     <div className="flex flex-col gap-6">
-      <h1 className="text-2xl font-bold">Dashboard</h1>
-      {isLoading && !error && (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-ink-primary">Dashboard</h1>
+        <Button
+          type="button"
+          onClick={handleRefresh}
+          isLoading={isRefreshing}
+          loadingText="Refreshing..."
+        >
+          Refresh
+        </Button>
+      </div>
+      <LiveSyncBanner onRefresh={handleLiveSyncRefresh} />
+      {isLoading && !error && !summary && (
         <div
           role="status"
           aria-live="polite"

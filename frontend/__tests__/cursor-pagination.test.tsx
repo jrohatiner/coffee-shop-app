@@ -385,6 +385,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     // Page 1 sends only limit (no cursor, no offset)
     expect(mockApi.get).toHaveBeenCalledWith('/users/', {
       params: { limit: 20 },
+      signal: expect.any(AbortSignal),
     })
     expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
       true
@@ -398,6 +399,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
       params: { limit: 20, cursor: 'user-cursor-p2' },
+      signal: expect.any(AbortSignal),
     })
 
     // Next -> Page 3 uses user-cursor-p3 and disables Next
@@ -407,6 +409,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
       params: { limit: 20, cursor: 'user-cursor-p3' },
+      signal: expect.any(AbortSignal),
     })
     expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
@@ -417,6 +420,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
       params: { limit: 20, cursor: 'user-cursor-p2' },
+      signal: expect.any(AbortSignal),
     })
 
     // Previous -> Page 1 pops stack back to root (no cursor)
@@ -426,6 +430,7 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(mockApi.get).toHaveBeenLastCalledWith('/users/', {
       params: { limit: 20 },
+      signal: expect.any(AbortSignal),
     })
     expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
       true

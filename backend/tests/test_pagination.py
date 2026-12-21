@@ -78,6 +78,7 @@ def test_router_constant_reexports_match_canonical_module():
         assert router_module.MAX_PAGE_SIZE == MAX_PAGE_SIZE
 
     assert orders.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
+    assert users.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
     assert reports.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
 
 
@@ -86,7 +87,7 @@ def test_router_constant_reexports_match_canonical_module():
     [
         ("/api/orders/", True),
         ("/api/inventory/", False),
-        ("/api/users/", False),
+        ("/api/users/", True),
         ("/api/reports/daily", True),
         ("/api/reports/weekly", True),
         ("/api/reports/monthly", True),

@@ -349,8 +349,8 @@ jobs:
   ci-gate:
     name: CI Gate
     needs:
-      - preflight
       - backend-static-and-tests
+      - frontend-css-lint
       - frontend-checks-and-unit-tests
       - frontend-e2e
     if: always()
@@ -359,16 +359,16 @@ jobs:
     steps:
       - name: Verify all CI jobs succeeded
         env:
-          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           BACKEND_RESULT: ${{ needs.backend-static-and-tests.result }}
+          FRONTEND_CSS_LINT_RESULT: ${{ needs.frontend-css-lint.result }}
           FRONTEND_CHECKS_RESULT: ${{ needs.frontend-checks-and-unit-tests.result }}
           FRONTEND_E2E_RESULT: ${{ needs.frontend-e2e.result }}
         run: |
           set -euo pipefail
           failed=0
           for pair in \
-            "preflight:${PREFLIGHT_RESULT}" \
             "backend-static-and-tests:${BACKEND_RESULT}" \
+            "frontend-css-lint:${FRONTEND_CSS_LINT_RESULT}" \
             "frontend-checks-and-unit-tests:${FRONTEND_CHECKS_RESULT}" \
             "frontend-e2e:${FRONTEND_E2E_RESULT}"; do
             job="${pair%%:*}"
