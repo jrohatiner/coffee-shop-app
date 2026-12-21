@@ -1,7 +1,10 @@
 import asyncio
 import math
 import os
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -873,5 +876,138 @@ def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(roll
             )
         ).one()
         assert lifetime.total_sales == 25.0
+    finally:
+        db.close()
+
+
+def test_app_main_imports_cleanly(tmp_path):
+    backend_dir = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'import_check.db'}",
+        "JWT_SECRET": "test-secret-key-for-import-check-12345",
+        "PYTHONPATH": str(backend_dir),
+    }
+    res = subprocess.run(
+        [sys.executable, "-c", "import app.main"],
+        cwd=backend_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"Importing app.main failed: {res.stderr}"
+
+
+def test_apply_multi_bucket_sales_deltas_orm_fallback(rollup_env, monkeypatch):
+    engine, SessionLocal, _ = rollup_env
+    db = SessionLocal()
+    try:
+        prod = models.Product(name="Cortado", price=4.00, stock=100)
+        db.add(prod)
+        db.flush()
+
+        base = datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC)
+        day_starts: list[datetime] = []
+        for offset in range(3):
+            dt = base + timedelta(days=offset)
+            day_starts.append(datetime(dt.year, dt.month, dt.day, tzinfo=UTC))
+            order = models.Order(status="completed", created_at=dt)
+            db.add(order)
+            db.flush()
+            db.add(models.OrderItem(order_id=order.id, product_id=prod.id, quantity=1))
+
+        db.commit()
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+
+        missing_day = datetime(2026, 10, 5, tzinfo=UTC)
+        bucket_deltas: dict[tuple[str, datetime], float] = {
+            (sales_rollups.LIFETIME_REPORT_TYPE, sales_rollups.LIFETIME_BUCKET_START): (
+                3.0
+            ),
+            ("monthly", datetime(2026, 9, 1, tzinfo=UTC)): 3.0,
+            ("weekly", datetime(2026, 9, 28, tzinfo=UTC)): 3.0,
+            ("daily", day_starts[2]): 1.5,
+            ("daily", day_starts[0]): 1.5,
+            ("daily", day_starts[1]): 0.0,  # zero delta must be skipped
+            ("daily", missing_day): 2.0,  # missing bucket with order_count_delta=0
+        }
+
+        observed_calls: list[tuple[str, datetime, float, int]] = []
+        real_upsert_orm = sales_rollups._upsert_rollup_bucket_orm
+
+        def _spy_upsert_orm(
+            session: Session,
+            report_type: str,
+            bucket_start: datetime,
+            sales_delta: float,
+            order_count_delta: int,
+        ) -> None:
+            observed_calls.append(
+                (report_type, bucket_start, sales_delta, order_count_delta)
+            )
+            real_upsert_orm(
+                session,
+                report_type=report_type,
+                bucket_start=bucket_start,
+                sales_delta=sales_delta,
+                order_count_delta=order_count_delta,
+            )
+
+        monkeypatch.setattr(engine.dialect, "name", "mysql")
+        monkeypatch.setattr(sales_rollups, "_upsert_rollup_bucket_orm", _spy_upsert_orm)
+
+        sales_rollups.apply_multi_bucket_sales_deltas(db, bucket_deltas)
+        db.commit()
+
+        expected_order = sorted(
+            (key for key, delta in bucket_deltas.items() if delta != 0.0),
+            key=lambda key: (sales_rollups.ROLLUP_TYPE_RANK[key[0]], key[1]),
+        )
+        assert [(rt, bs) for rt, bs, _, _ in observed_calls] == expected_order
+        assert all(count_delta == 0 for _, _, _, count_delta in observed_calls)
+        assert ("daily", day_starts[1]) not in [
+            (rt, bs) for rt, bs, _, _ in observed_calls
+        ]
+
+        # Existing buckets should be incremented by their deltas with count unchanged
+        lifetime = db.scalars(
+            select(models.SalesReport).where(
+                models.SalesReport.report_type == sales_rollups.LIFETIME_REPORT_TYPE,
+                models.SalesReport.created_at == sales_rollups.LIFETIME_BUCKET_START,
+            )
+        ).one()
+        assert lifetime.total_sales == 15.0
+        assert lifetime.active_order_count == 3
+
+        day0 = db.scalars(
+            select(models.SalesReport).where(
+                models.SalesReport.report_type == "daily",
+                models.SalesReport.created_at == day_starts[0],
+            )
+        ).one()
+        assert day0.total_sales == 5.5
+        assert day0.active_order_count == 1
+
+        # Zero-delta bucket should remain unchanged
+        day1 = db.scalars(
+            select(models.SalesReport).where(
+                models.SalesReport.report_type == "daily",
+                models.SalesReport.created_at == day_starts[1],
+            )
+        ).one()
+        assert day1.total_sales == 4.0
+        assert day1.active_order_count == 1
+
+        # Missing bucket with order_count_delta=0 initializes total_sales & count to 0
+        missing = db.scalars(
+            select(models.SalesReport).where(
+                models.SalesReport.report_type == "daily",
+                models.SalesReport.created_at == missing_day,
+            )
+        ).one()
+        assert missing.total_sales == 0.0
+        assert missing.active_order_count == 0
     finally:
         db.close()

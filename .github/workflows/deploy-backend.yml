@@ -332,6 +332,22 @@ jobs:
             echo "::error::Refusing to deploy non-digest image reference '$IMAGE_REF'" >&2
             exit 1
           fi
+          gcloud run jobs deploy coffee-backend-migrate \
+            --project="$GCP_PROJECT_ID" \
+            --image="$IMAGE_REF" \
+            --region="$GCP_REGION" \
+            --service-account="$GCP_RUN_SERVICE_ACCOUNT" \
+            --set-cloudsql-instances="$CLOUD_SQL_INSTANCE" \
+            --command=python \
+            --args=-m,app.db_bootstrap \
+            --tasks=1 \
+            --max-retries=0 \
+            --set-env-vars="^|^INSTANCE_UNIX_SOCKET=${CLOUD_SQL_INSTANCE}|APP_ENV=production|DB_POOL_SIZE=${DB_POOL_SIZE}|DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}|DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT}|DB_POOL_RECYCLE=${DB_POOL_RECYCLE}|DB_POOL_PRE_PING=${DB_POOL_PRE_PING}" \
+            --set-secrets="DATABASE_URL=${DB_URL_SECRET}:latest,JWT_SECRET=${JWT_SECRET_NAME}:latest"
+          gcloud run jobs execute coffee-backend-migrate \
+            --project="$GCP_PROJECT_ID" \
+            --region="$GCP_REGION" \
+            --wait
           gcloud run deploy coffee-backend \
             --project="$GCP_PROJECT_ID" \
             --image="$IMAGE_REF" \

@@ -1,6 +1,3 @@
-import base64
-import binascii
-import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -15,11 +12,20 @@ from app.pagination import (
     DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
 )
 from app.pagination import (
-    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+    HAS_MORE_HEADER,
+    INVALID_CURSOR_DETAIL,
+    NEXT_CURSOR_HEADER,
+    LegacyPagination,
+    apply_lookahead_page,
+    decode_cursor,
+    encode_cursor,
+    validate_cursor_id,
 )
 from app.pagination import (
-    Pagination,
-    apply_lookahead_page,
+    MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
+)
+from app.pagination import (
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
 from app.websockets import (
     STOCK_ROOMS,
@@ -148,37 +154,20 @@ def _escape_like_pattern(value: str) -> str:
 
 
 def _encode_product_cursor(name: str, product_id: int) -> str:
-    payload = json.dumps(
-        {"name": name, "id": product_id},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return encode_cursor({"name": name, "id": product_id})
 
 
 def _decode_product_cursor(cursor: str) -> tuple[str, int]:
-    if not cursor or cursor.strip() != cursor:
-        raise HTTPException(status_code=422, detail="Invalid cursor")
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
-        raise HTTPException(status_code=422, detail="Invalid cursor") from None
-
-    if not isinstance(data, dict) or set(data.keys()) != {"name", "id"}:
-        raise HTTPException(status_code=422, detail="Invalid cursor")
-
+    data = decode_cursor(
+        cursor,
+        expected_keys={"name", "id"},
+        status_code=422,
+    )
     raw_name = data.get("name")
-    raw_id = data.get("id")
-    if (
-        not isinstance(raw_name, str)
-        or isinstance(raw_id, bool)
-        or not isinstance(raw_id, int)
-        or raw_id <= 0
-    ):
-        raise HTTPException(status_code=422, detail="Invalid cursor")
-
-    return raw_name, raw_id
+    if not isinstance(raw_name, str):
+        raise HTTPException(status_code=422, detail=INVALID_CURSOR_DETAIL)
+    product_id = validate_cursor_id(data.get("id"), status_code=422)
+    return raw_name, product_id
 
 
 @router.get("/", response_model=list[schemas.ProductOut])
@@ -187,17 +176,17 @@ def get_inventory(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
-    pagination: Pagination,
-    cursor: Annotated[
-        str | None,
-        Query(
-            description="Opaque keyset cursor returned in X-Next-Cursor",
-        ),
-    ] = None,
+    pagination: LegacyPagination,
     q: Annotated[
         str | None,
         Query(
             description="Optional case-insensitive product name search filter",
+        ),
+    ] = None,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
         ),
     ] = None,
 ) -> list[models.Product]:
@@ -223,9 +212,9 @@ def get_inventory(
         ordered_stmt = ordered_stmt.offset(pagination.offset)
     rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
     page_rows = apply_lookahead_page(rows, pagination.limit, response)
-    if response.headers.get("X-Has-More") == "true" and page_rows:
+    if response.headers.get(HAS_MORE_HEADER) == "true" and page_rows:
         last_row = page_rows[-1]
-        response.headers["X-Next-Cursor"] = _encode_product_cursor(
+        response.headers[NEXT_CURSOR_HEADER] = _encode_product_cursor(
             last_row.name, last_row.id
         )
     return page_rows

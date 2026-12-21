@@ -5,19 +5,26 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import inspect, text
-from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import SQLAlchemyError
 
 from .auth import (
     get_jwt_secret,
     shutdown_password_executor,
     start_password_executor,
 )
-from .database import Base, engine
+from .database import engine
+from .db_bootstrap import (
+    _ensure_postgres_trgm_index_autocommit as _ensure_postgres_trgm_index,
+)
+from .db_bootstrap import (
+    bootstrap_database,
+    ensure_indexes,
+    should_auto_init_db,
+)
+from .db_bootstrap import (
+    ensure_indexes_on_connection as _ensure_indexes_on_connection,
+)
 from .routers import auth as auth_router
 from .routers import dashboard, inventory, orders, reports, users
-from .sales_rollups import ensure_sales_rollups
 from .websockets import (
     init_websockets,
     start_broadcast_worker,
@@ -26,79 +33,20 @@ from .websockets import (
 
 logger = logging.getLogger(__name__)
 
-
-def _ensure_postgres_trgm_index(conn: Connection) -> None:
-    try:
-        with conn.begin_nested():
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
-    except SQLAlchemyError as exc:
-        logger.warning(
-            "Unable to enable PostgreSQL pg_trgm extension; skipping "
-            "ix_products_name_trgm GIN index creation: %s",
-            exc,
-        )
-        return
-
-    with conn.begin_nested():
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_products_name_trgm "
-                "ON products USING gin (name gin_trgm_ops)"
-            )
-        )
-
-
-def _ensure_indexes_on_connection(conn: Connection) -> None:
-    inspector = inspect(conn)
-    tables_by_schema: dict[str | None, set[str]] = {}
-    for table in Base.metadata.tables.values():
-        if table.schema not in tables_by_schema:
-            tables_by_schema[table.schema] = set(
-                inspector.get_table_names(schema=table.schema)
-            )
-        if table.name not in tables_by_schema[table.schema]:
-            continue
-
-        existing_index_names = {
-            idx["name"]
-            for idx in inspector.get_indexes(table.name, schema=table.schema)
-            if idx.get("name") is not None
-        }
-        for index in table.indexes:
-            if index.name is None:
-                index.create(bind=conn, checkfirst=True)
-            elif index.name not in existing_index_names:
-                index.create(bind=conn, checkfirst=False)
-                existing_index_names.add(index.name)
-
-    if conn.dialect.name == "postgresql":
-        products_table = Base.metadata.tables.get("products")
-        products_schema = products_table.schema if products_table is not None else None
-        if "products" in tables_by_schema.get(products_schema, set()):
-            _ensure_postgres_trgm_index(conn)
-
-
-def ensure_indexes(bind_engine: Engine | Connection = engine) -> None:
-    if isinstance(bind_engine, Connection):
-        if bind_engine.in_transaction():
-            _ensure_indexes_on_connection(bind_engine)
-        else:
-            with bind_engine.begin():
-                _ensure_indexes_on_connection(bind_engine)
-    else:
-        with bind_engine.begin() as conn:
-            _ensure_indexes_on_connection(conn)
-
-
-with engine.begin() as conn:
-    Base.metadata.create_all(bind=conn)
-    ensure_indexes(bind_engine=conn)
-    ensure_sales_rollups(bind_engine=conn)
+__all__ = [
+    "_ensure_indexes_on_connection",
+    "_ensure_postgres_trgm_index",
+    "app",
+    "ensure_indexes",
+    "lifespan",
+]
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     get_jwt_secret()
+    if should_auto_init_db():
+        await asyncio.to_thread(bootstrap_database, engine)
     start_password_executor()
     await start_broadcast_worker()
     try:
