@@ -16,14 +16,16 @@ from app.pagination import (
     DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
 )
 from app.pagination import (
+    HAS_MORE_HEADER,
+    NEXT_CURSOR_HEADER,
+    LegacyPagination,
+    apply_lookahead_page,
+)
+from app.pagination import (
     MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
 )
 from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
-)
-from app.pagination import (
-    LegacyPagination,
-    apply_lookahead_page,
 )
 
 router = APIRouter()
@@ -146,9 +148,7 @@ def list_users(
     pagination: LegacyPagination,
     cursor: Annotated[
         str | None,
-        Query(
-            description="Opaque keyset cursor returned in X-Next-Cursor",
-        ),
+        Query(description="Opaque keyset cursor returned in X-Next-Cursor"),
     ] = None,
 ) -> list[models.User]:
     if not current_user.is_manager:
@@ -176,8 +176,8 @@ def list_users(
 
     rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
     page_rows = apply_lookahead_page(rows, pagination.limit, response)
-    if response.headers.get("X-Has-More") == "true" and page_rows:
-        response.headers["X-Next-Cursor"] = _encode_user_cursor(page_rows[-1].id)
+    if response.headers.get(HAS_MORE_HEADER) == "true" and page_rows:
+        response.headers[NEXT_CURSOR_HEADER] = _encode_user_cursor(page_rows[-1].id)
     return page_rows
 
 

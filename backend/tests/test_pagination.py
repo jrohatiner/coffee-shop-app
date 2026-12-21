@@ -9,12 +9,14 @@ from app.pagination import (
     HAS_MORE_HEADER,
     MAX_LEGACY_OFFSET,
     MAX_PAGE_SIZE,
+    NEXT_CURSOR_HEADER,
     PaginationParams,
     apply_lookahead_page,
     get_legacy_pagination_params,
     get_pagination_params,
 )
 from app.routers import inventory, orders, reports, users
+from tests.harness import auth_headers
 
 
 def test_pagination_params_defaults_fetch_limit_and_immutability():
@@ -78,24 +80,24 @@ def test_router_constant_reexports_match_canonical_module():
         assert router_module.MAX_PAGE_SIZE == MAX_PAGE_SIZE
 
     assert orders.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
+    assert inventory.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
     assert users.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
     assert reports.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
+    assert NEXT_CURSOR_HEADER == "X-Next-Cursor"
 
 
 @pytest.mark.parametrize(
-    ("path", "has_legacy_offset_cap"),
+    "path",
     [
-        ("/api/orders/", True),
-        ("/api/inventory/", False),
-        ("/api/users/", True),
-        ("/api/reports/daily", True),
-        ("/api/reports/weekly", True),
-        ("/api/reports/monthly", True),
+        "/api/orders/",
+        "/api/inventory/",
+        "/api/users/",
+        "/api/reports/daily",
+        "/api/reports/weekly",
+        "/api/reports/monthly",
     ],
 )
-def test_openapi_schema_exposes_pagination_query_bounds(
-    path: str, has_legacy_offset_cap: bool
-):
+def test_openapi_schema_exposes_pagination_query_bounds(path: str):
     schema = app.openapi()
     operation = schema["paths"][path]["get"]
     params_by_name = {param["name"]: param for param in operation["parameters"]}
@@ -112,7 +114,24 @@ def test_openapi_schema_exposes_pagination_query_bounds(
     assert offset_param["schema"]["type"] == "integer"
     assert offset_param["schema"]["default"] == 0
     assert offset_param["schema"]["minimum"] == 0
-    if has_legacy_offset_cap:
-        assert offset_param["schema"]["maximum"] == MAX_LEGACY_OFFSET
-    else:
-        assert "maximum" not in offset_param["schema"]
+    assert offset_param["schema"]["maximum"] == MAX_LEGACY_OFFSET
+
+
+@pytest.mark.parametrize("path", ["/inventory/", "/users/"])
+def test_shared_pagination_offset_cap_regression(client, path: str):
+    manager_headers = auth_headers("manager")
+
+    over_cap = client.get(
+        path,
+        params={"offset": MAX_LEGACY_OFFSET + 1},
+        headers=manager_headers,
+    )
+    assert over_cap.status_code == 422
+
+    at_cap = client.get(
+        path,
+        params={"offset": MAX_LEGACY_OFFSET},
+        headers=manager_headers,
+    )
+    assert at_cap.status_code == 200
+    assert at_cap.headers.get("x-has-more") == "false"
