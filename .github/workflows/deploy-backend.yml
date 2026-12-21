@@ -55,102 +55,7 @@ jobs:
             backend/cloudbuild.yaml \
             frontend/cloudbuild.yaml
 
-          python -c '
-          import json, pathlib, re, yaml
-
-          raw = pathlib.Path("backend/cloudbuild.yaml").read_text()
-          assert "replace-me" not in raw
-          assert not re.search(
-              r"coffee-repo/coffee-backend(?![:@])|coffee-repo/coffee-backend:latest\b",
-              raw,
-          )
-          cfg = yaml.safe_load(raw)
-          assert cfg.get("timeout") == "1200s"
-          assert cfg.get("options", {}).get("logging") == "CLOUD_LOGGING_ONLY"
-          assert cfg.get("options", {}).get("requestedVerifyOption") == "VERIFIED"
-          assert (
-              "${_REGION}-docker.pkg.dev/$PROJECT_ID/coffee-repo/coffee-backend:$BUILD_ID"
-              in cfg.get("images", [])
-          )
-          steps = cfg["steps"]
-          assert [s["id"] for s in steps] == [
-              "validate-substitutions",
-              "build-image",
-              "test-image",
-              "push-image",
-              "deploy-cloud-run",
-          ]
-          for step in steps:
-              assert step.get("dir") == "backend"
-              assert re.search(r"@sha256:[0-9a-f]{64}$", step["name"])
-          for step in steps[1:]:
-              assert "${_REGION}" not in step["args"][1]
-              assert "${_REGION}" in step["args"][2:]
-
-          workflow_paths = [
-              ".github/workflows/ci.yml",
-              ".github/workflows/deploy-backend.yml",
-              ".github/workflows/deploy-frontend.yml",
-          ]
-          workflows = {}
-          pip_cmd_re = re.compile(
-              r"^(?:(?:/[^\s]+/)?pip3?|python3?(?:\.\d+)?\s+-m\s+pip)\s+install\b"
-          )
-          pip_self_upgrade_re = re.compile(
-              r"^(?:python3?(?:\.\d+)?\s+-m\s+)?pip3?\s+install\s+--upgrade\s+pip$"
-          )
-          for wf_path in workflow_paths:
-              wf = yaml.safe_load(pathlib.Path(wf_path).read_text())
-              workflows[wf_path] = wf
-              assert wf.get("permissions") == {"contents": "read"}, wf_path
-              for job_name, job in wf["jobs"].items():
-                  for step in job.get("steps", []):
-                      uses = step.get("uses")
-                      if uses is not None:
-                          assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), f"{wf_path}:{job_name}: {uses}"
-                          if uses.startswith("actions/checkout@"):
-                              assert (step.get("with") or {}).get("persist-credentials") is False, f"{wf_path}:{job_name}: checkout must set persist-credentials: false"
-                      run_script = step.get("run") or ""
-                      for raw_line in run_script.splitlines():
-                          for segment in re.split(r"&&|\|\||;", raw_line):
-                              cmd = segment.strip()
-                              if pip_cmd_re.match(cmd) and not pip_self_upgrade_re.match(cmd):
-                                  assert "--require-hashes" in cmd, f"{wf_path}:{job_name}: pip install must enforce --require-hashes: {cmd}"
-
-          smoke_steps = [
-              step["run"]
-              for step in workflows[".github/workflows/deploy-backend.yml"]["jobs"]["verify"]["steps"]
-              if step.get("name") == "Audit container contents, run smoke checks, and generate SHA-256 manifest"
-          ]
-          assert len(smoke_steps) == 1
-          smoke_run = smoke_steps[0]
-          assert "pyproject.toml" in smoke_run
-          assert "requirements-dev.txt" in smoke_run
-          assert "pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt" in smoke_run
-          pip_lines = [line for line in smoke_run.splitlines() if "pip install" in line]
-          assert pip_lines and all("--require-hashes" in line for line in pip_lines)
-
-          fe_cb_raw = pathlib.Path("frontend/cloudbuild.yaml").read_text()
-          assert "node --test" not in fe_cb_raw
-          assert "orderState.test.mjs" not in fe_cb_raw
-          assert "tsc --noEmit" not in fe_cb_raw
-          fe_cb = yaml.safe_load(fe_cb_raw)
-          assert fe_cb.get("timeout") == "1200s"
-          fe_build_step = next(s for s in fe_cb["steps"] if s["id"] == "build-static-export")
-          fe_build_script = fe_build_step["args"][1]
-          assert fe_build_script.count("npm run check") == 1
-          assert fe_build_script.index("npm run check") < fe_build_script.index("npm run build")
-          fe_pkg = json.loads(pathlib.Path("frontend/package.json").read_text())
-          fe_scripts = fe_pkg.get("scripts", {})
-          fe_check_cmds = [cmd.strip() for cmd in fe_scripts.get("check", "").split("&&")]
-          fe_lint_all_cmds = [cmd.strip() for cmd in fe_scripts.get("lint:all", "").split("&&")]
-          for req_script in ("typecheck", "lint:all", "format:check", "test:unit"):
-              assert f"npm run {req_script}" in fe_check_cmds
-              assert req_script in fe_scripts
-          for req_lint in ("lint", "lint:css", "lint:tokens"):
-              assert f"npm run {req_lint}" in fe_lint_all_cmds
-              assert req_lint in fe_scripts
-          '
+          python scripts/verify_release_configs.py
 
       - name: Build backend container image
         uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6
@@ -237,12 +142,12 @@ jobs:
           CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE || secrets.CLOUD_SQL_INSTANCE }}
           DB_URL_SECRET: ${{ vars.DB_URL_SECRET || secrets.DB_URL_SECRET || 'coffee-db-url' }}
           JWT_SECRET_NAME: ${{ vars.JWT_SECRET_NAME || secrets.JWT_SECRET_NAME || 'coffee-jwt-secret' }}
-          RUN_CONCURRENCY: ${{ vars.RUN_CONCURRENCY || '40' }}
-          DB_POOL_SIZE: ${{ vars.DB_POOL_SIZE || '20' }}
-          DB_MAX_OVERFLOW: ${{ vars.DB_MAX_OVERFLOW || '20' }}
-          DB_POOL_TIMEOUT: ${{ vars.DB_POOL_TIMEOUT || '15' }}
-          DB_POOL_RECYCLE: ${{ vars.DB_POOL_RECYCLE || '1800' }}
-          DB_POOL_PRE_PING: ${{ vars.DB_POOL_PRE_PING || 'true' }}
+          RUN_CONCURRENCY: ${{ vars.RUN_CONCURRENCY || secrets.RUN_CONCURRENCY || '40' }}
+          DB_POOL_SIZE: ${{ vars.DB_POOL_SIZE || secrets.DB_POOL_SIZE || '20' }}
+          DB_MAX_OVERFLOW: ${{ vars.DB_MAX_OVERFLOW || secrets.DB_MAX_OVERFLOW || '20' }}
+          DB_POOL_TIMEOUT: ${{ vars.DB_POOL_TIMEOUT || secrets.DB_POOL_TIMEOUT || '15' }}
+          DB_POOL_RECYCLE: ${{ vars.DB_POOL_RECYCLE || secrets.DB_POOL_RECYCLE || '1800' }}
+          DB_POOL_PRE_PING: ${{ vars.DB_POOL_PRE_PING || secrets.DB_POOL_PRE_PING || 'true' }}
         run: |
           set -euo pipefail
 
