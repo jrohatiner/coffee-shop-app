@@ -22,7 +22,6 @@ from sqlalchemy import event, literal  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import auth, models, schemas  # noqa: E402
-from app import websockets as websockets_module  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import inventory as inventory_router  # noqa: E402
 from app.routers import orders as orders_router  # noqa: E402
@@ -64,6 +63,8 @@ def test_context(monkeypatch):
             db.refresh(staff)
             db.refresh(espresso)
             db.refresh(latte)
+
+            from app import websockets as websockets_module
 
             prev_fastapi_app = websockets_module._fastapi_app
             local_app = FastAPI()

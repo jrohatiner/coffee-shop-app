@@ -487,8 +487,8 @@ export default function Inventory() {
   const socketInstanceRef = useRef<Socket | null>(null)
   const productsRef = useRef<Product[]>(products)
   productsRef.current = products
-  const viewStateRef = useRef({ page, hasMore, nextCursor })
-  viewStateRef.current = { page, hasMore, nextCursor }
+  const viewStateRef = useRef({ page, hasMore, nextCursor, searchQuery })
+  viewStateRef.current = { page, hasMore, nextCursor, searchQuery }
   const draftsRef = useRef<Map<number, Partial<ProductDraft>>>(new Map())
   const productsHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const prevPageButtonRef = useRef<HTMLButtonElement>(null)
@@ -757,6 +757,42 @@ export default function Inventory() {
     }
   }, [socketStatus, user, load])
 
+  const reconcileCreatedProduct = useCallback(
+    (created: ProductItem): boolean => {
+      const {
+        page: currentPage,
+        hasMore: currentHasMore,
+        searchQuery: currentSearchQuery,
+      } = viewStateRef.current
+      const activeQuery = currentSearchQuery.trim().toLowerCase()
+      if (
+        activeQuery.length > 0 &&
+        !created.name.toLowerCase().includes(activeQuery)
+      ) {
+        return true
+      }
+      if (
+        currentPage === 1 &&
+        !currentHasMore &&
+        productsRef.current.length < pageSize
+      ) {
+        const next = reconcileProductsDelta(
+          productsRef.current,
+          {
+            updated: [created],
+            deleted_ids: [],
+          },
+          { appendUnseen: true }
+        )
+        productsRef.current = next
+        setProducts(next)
+        return true
+      }
+      return false
+    },
+    [pageSize]
+  )
+
   const createProduct = useCallback(
     async (payload: { name: string; price: number; stock: number }) => {
       const stockEchoToken = shouldTrackLocalEcho(socketInstanceRef.current)
@@ -769,17 +805,19 @@ export default function Inventory() {
         if (created) {
           stockEcho.arm(stockEchoToken)
           setLoadError(null)
+          if (!reconcileCreatedProduct(created)) {
+            await load()
+          }
         } else {
           stockEcho.disarm(stockEchoToken)
-          load()
+          await load()
         }
-        await load()
       } catch (e) {
         stockEcho.disarm(stockEchoToken)
         throw e
       }
     },
-    [load, stockEcho]
+    [load, reconcileCreatedProduct, stockEcho]
   )
 
   const handleCreated = useCallback(
@@ -790,10 +828,14 @@ export default function Inventory() {
           stockEcho.armImmediate()
         }
         setLoadError(null)
+        if (!reconcileCreatedProduct(parsed)) {
+          load()
+        }
+        return
       }
       load()
     },
-    [load, stockEcho]
+    [load, reconcileCreatedProduct, stockEcho]
   )
 
   const save = useCallback(

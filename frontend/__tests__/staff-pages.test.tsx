@@ -447,10 +447,8 @@ describe('Staff pages state isolation and row memoization', () => {
         price: 5.5,
         stock: 25,
       }
+      resetAllSpies()
       mockApi.post.mockResolvedValueOnce({ data: createdProduct })
-      mockApi.get.mockResolvedValueOnce({
-        data: [...initialProducts, createdProduct],
-      })
       const addButton = findButtonByText(renderer.root, 'Add Product')
       await act(async () => {
         await addButton.props.onClick()
@@ -458,11 +456,20 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(5)
-      expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
-        params: { limit: 20 },
-        signal: expect.any(AbortSignal),
-      })
-      mockApi.get.mockClear()
+      expect(mockApi.get).not.toHaveBeenCalled()
+      // Zero sibling ProductRow re-renders: only the 1 newly appended row mounts
+      const saveButtonRendersAfterCreate = buttonRenderSpy.mock.calls.filter(
+        ([props]) => props.children === 'Save'
+      )
+      expect(saveButtonRendersAfterCreate).toHaveLength(1)
+      const siblingRowInputRenders = inputRenderSpy.mock.calls.filter(
+        ([props]) =>
+          !props.placeholder &&
+          props.value !== 'Matcha Latte' &&
+          props.value !== '5.5' &&
+          props.value !== '25'
+      )
+      expect(siblingRowInputRenders).toHaveLength(0)
       expect(mockToast).toHaveBeenCalledTimes(1)
       expect(mockToast).toHaveBeenCalledWith({
         title: 'Product created',
@@ -625,6 +632,269 @@ describe('Staff pages state isolation and row memoization', () => {
         price: 4.25,
         stock: 12,
       })
+
+      renderer.unmount()
+    })
+
+    test('malformed POST /inventory/ response triggers exactly one GET /inventory/ fallback without aborting it', async () => {
+      const initialProducts = makeProducts()
+      mockApi.get.mockResolvedValueOnce({ data: initialProducts })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      mockApi.get.mockClear()
+
+      const createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      const [nameInput, priceInput, stockInput] =
+        createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Cortado' } })
+        priceInput.props.onChange({ target: { value: '4.00' } })
+        stockInput.props.onChange({ target: { value: '12' } })
+      })
+
+      const reloadedProducts = [
+        ...initialProducts,
+        { id: 5, name: 'Cortado', price: 4.0, stock: 12 },
+      ]
+      // Malformed response missing name/price/stock -> toProductItem returns null
+      mockApi.post.mockResolvedValueOnce({ data: { id: 5 } })
+      mockApi.get.mockResolvedValueOnce({ data: reloadedProducts })
+
+      const addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      expect(mockApi.get).toHaveBeenCalledWith(
+        '/inventory/',
+        expect.objectContaining({ params: { limit: 20 } })
+      )
+      const fallbackConfig = mockApi.get.mock.calls[0][1] as {
+        signal?: AbortSignal
+      }
+      expect(fallbackConfig.signal?.aborted).toBe(false)
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(5)
+
+      renderer.unmount()
+    })
+
+    test('create with non-matching active searchQuery triggers zero GET /inventory/ calls and leaves list unchanged', async () => {
+      const initialProducts = makeProducts()
+      const filteredProducts = [initialProducts[1]] // Latte
+      mockApi.get
+        .mockResolvedValueOnce({ data: initialProducts })
+        .mockResolvedValueOnce({ data: filteredProducts })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+
+      const searchInput = renderer.root.findByProps({ id: 'inventory-search' })
+      await act(async () => {
+        searchInput.props.onChange({ target: { value: 'latte' } })
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        await flushPromises()
+      })
+
+      expect(mockApi.get).toHaveBeenLastCalledWith(
+        '/inventory/',
+        expect.objectContaining({ params: { limit: 20, q: 'latte' } })
+      )
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(1)
+
+      mockApi.get.mockClear()
+      resetAllSpies()
+
+      // Non-matching product: zero fetches, list unchanged, zero row renders
+      const createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      const [nameInput, priceInput, stockInput] =
+        createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Americano' } })
+        priceInput.props.onChange({ target: { value: '3.25' } })
+        stockInput.props.onChange({ target: { value: '18' } })
+      })
+      resetAllSpies()
+
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 6, name: 'Americano', price: 3.25, stock: 18 },
+      })
+      const addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(1)
+      expect(
+        buttonRenderSpy.mock.calls.filter(
+          ([props]) => props.children === 'Save'
+        )
+      ).toHaveLength(0)
+
+      // Matching product (case-insensitive): reconciles in place with zero GET calls and zero sibling renders
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Iced LATTE' } })
+        priceInput.props.onChange({ target: { value: '5.25' } })
+        stockInput.props.onChange({ target: { value: '14' } })
+      })
+      resetAllSpies()
+
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 7, name: 'Iced LATTE', price: 5.25, stock: 14 },
+      })
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockApi.get).not.toHaveBeenCalled()
+      expect(findAllMemo(renderer.root, ProductRow)).toHaveLength(2)
+      expect(
+        buttonRenderSpy.mock.calls.filter(
+          ([props]) => props.children === 'Save'
+        )
+      ).toHaveLength(1)
+
+      renderer.unmount()
+    })
+
+    test('full-page, hasMore, and page > 1 states fall back to one GET /inventory/ call on create', async () => {
+      // 1. Full page (products.length === 20, hasMore === false)
+      const fullPageProducts = Array.from({ length: 20 }, (_, i) => ({
+        id: i + 1,
+        name: `Coffee ${String(i + 1).padStart(2, '0')}`,
+        price: 4.0,
+        stock: 10,
+      }))
+      mockApi.get.mockResolvedValueOnce({
+        data: fullPageProducts,
+        headers: { 'x-has-more': 'false' },
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+      mockApi.get.mockClear()
+
+      let createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      let [nameInput, priceInput, stockInput] =
+        createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Aardvark Roast' } })
+        priceInput.props.onChange({ target: { value: '4.50' } })
+        stockInput.props.onChange({ target: { value: '5' } })
+      })
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 21, name: 'Aardvark Roast', price: 4.5, stock: 5 },
+      })
+      mockApi.get.mockResolvedValueOnce({
+        data: fullPageProducts,
+        headers: { 'x-has-more': 'true', 'x-next-cursor': 'cursor-page-2' },
+      })
+
+      let addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      renderer.unmount()
+
+      // 2. hasMore === true even with products.length < 20
+      const partialWithMore = makeProducts()
+      mockApi.get.mockResolvedValueOnce({
+        data: partialWithMore,
+        headers: { 'x-has-more': 'true', 'x-next-cursor': 'cursor-page-2' },
+      })
+
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+      mockApi.get.mockClear()
+
+      createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      ;[nameInput, priceInput, stockInput] = createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Breve' } })
+        priceInput.props.onChange({ target: { value: '4.75' } })
+        stockInput.props.onChange({ target: { value: '8' } })
+      })
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 22, name: 'Breve', price: 4.75, stock: 8 },
+      })
+      mockApi.get.mockResolvedValueOnce({
+        data: partialWithMore,
+        headers: { 'x-has-more': 'true', 'x-next-cursor': 'cursor-page-2' },
+      })
+
+      addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+
+      // 3. page > 1 with hasMore === false and products.length < 20
+      mockApi.get.mockClear()
+      mockApi.get.mockResolvedValueOnce({
+        data: [{ id: 30, name: 'Mocha', price: 4.75, stock: 6 }],
+        headers: { 'x-has-more': 'false' },
+      })
+      const nextButton = findButtonByText(renderer.root, 'Next')
+      await act(async () => {
+        nextButton.props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      mockApi.get.mockClear()
+
+      createForm = findAllMemo(renderer.root, CreateProductForm)[0]
+      ;[nameInput, priceInput, stockInput] = createForm.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Macchiato' } })
+        priceInput.props.onChange({ target: { value: '3.75' } })
+        stockInput.props.onChange({ target: { value: '9' } })
+      })
+      mockApi.post.mockResolvedValueOnce({
+        data: { id: 31, name: 'Macchiato', price: 3.75, stock: 9 },
+      })
+      mockApi.get.mockResolvedValueOnce({
+        data: [
+          { id: 31, name: 'Macchiato', price: 3.75, stock: 9 },
+          { id: 30, name: 'Mocha', price: 4.75, stock: 6 },
+        ],
+        headers: { 'x-has-more': 'false' },
+      })
+
+      addButton = findButtonByText(renderer.root, 'Add Product')
+      await act(async () => {
+        await addButton.props.onClick()
+        await flushPromises()
+      })
+      expect(mockApi.get).toHaveBeenCalledTimes(1)
+      expect(mockApi.get).toHaveBeenCalledWith(
+        '/inventory/',
+        expect.objectContaining({
+          params: { limit: 20, cursor: 'cursor-page-2' },
+        })
+      )
 
       renderer.unmount()
     })
@@ -1700,12 +1970,41 @@ describe('Staff pages state isolation and row memoization', () => {
         })
       )
 
-      // Active panel keeps <ul> and <li> markup and enables Next when x-has-more is true
-      const dailyItems = renderer.root.findByType('ul').findAllByType('li')
-      expect(dailyItems).toHaveLength(20)
-      expect(getTextContent(dailyItems[0])).toBe(
-        `DAILY — ${formatReportDate(dailyPage1[0].created_at, 'daily')} — $150.00`
+      const getReportRows = (root: ReactTestInstance) => {
+        const tables = root.findAllByType('table')
+        if (tables.length === 0) return []
+        return tables[0].findByType('tbody').findAllByType('tr')
+      }
+
+      const getReportRowCells = (row: ReactTestInstance) => {
+        const rowHeader = row.findByType('th')
+        const dataCells = row.findAllByType('td')
+        return {
+          reportType: getTextContent(rowHeader),
+          period: getTextContent(dataCells[0]),
+          totalSales: getTextContent(dataCells[1]),
+        }
+      }
+
+      // Active panel renders semantic Table markup and enables Next when x-has-more is true
+      expect(renderer.root.findAllByType('ul')).toHaveLength(0)
+      const dailyTable = renderer.root.findByType('table')
+      expect(getTextContent(dailyTable.findByType('caption'))).toBe(
+        'daily sales reports'
       )
+      const headerTexts = dailyTable
+        .findByType('thead')
+        .findAllByType('th')
+        .map((th) => getTextContent(th))
+      expect(headerTexts).toEqual(['Report Type', 'Period', 'Total Sales'])
+
+      const dailyRows = getReportRows(renderer.root)
+      expect(dailyRows).toHaveLength(20)
+      expect(getReportRowCells(dailyRows[0])).toEqual({
+        reportType: 'DAILY',
+        period: formatReportDate(dailyPage1[0].created_at, 'daily'),
+        totalSales: '$150.00',
+      })
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         true
       )
@@ -1726,11 +2025,13 @@ describe('Staff pages state isolation and row memoization', () => {
           signal: expect.any(AbortSignal),
         })
       )
-      const weeklyItems = renderer.root.findByType('ul').findAllByType('li')
-      expect(weeklyItems).toHaveLength(3)
-      expect(getTextContent(weeklyItems[0])).toBe(
-        `WEEKLY — ${formatReportDate(weeklyPage1[0].created_at, 'weekly')} — $900.00`
-      )
+      const weeklyRows = getReportRows(renderer.root)
+      expect(weeklyRows).toHaveLength(3)
+      expect(getReportRowCells(weeklyRows[0])).toEqual({
+        reportType: 'WEEKLY',
+        period: formatReportDate(weeklyPage1[0].created_at, 'weekly'),
+        totalSales: '$900.00',
+      })
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
 
       // Switch back to Daily -> skips network request and restores cached Daily slice
@@ -1741,13 +2042,13 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockApi.get).toHaveBeenCalledTimes(2)
-      const restoredDailyItems = renderer.root
-        .findByType('ul')
-        .findAllByType('li')
-      expect(restoredDailyItems).toHaveLength(20)
-      expect(getTextContent(restoredDailyItems[0])).toBe(
-        `DAILY — ${formatReportDate(dailyPage1[0].created_at, 'daily')} — $150.00`
-      )
+      const restoredDailyRows = getReportRows(renderer.root)
+      expect(restoredDailyRows).toHaveLength(20)
+      expect(getReportRowCells(restoredDailyRows[0])).toEqual({
+        reportType: 'DAILY',
+        period: formatReportDate(dailyPage1[0].created_at, 'daily'),
+        totalSales: '$150.00',
+      })
       expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
 
       renderer.unmount()
@@ -1807,11 +2108,17 @@ describe('Staff pages state isolation and row memoization', () => {
           signal: expect.any(AbortSignal),
         })
       )
-      expect(renderer.root.findByType('ul').findAllByType('li')).toHaveLength(5)
-      expect(
-        getTextContent(renderer.root.findByType('ul').findAllByType('li')[0])
-      ).toBe(
-        `DAILY — ${formatReportDate(dailyPage2[0].created_at, 'daily')} — $400.00`
+      const page2Rows = renderer.root
+        .findByType('table')
+        .findByType('tbody')
+        .findAllByType('tr')
+      expect(page2Rows).toHaveLength(5)
+      expect(getTextContent(page2Rows[0].findByType('th'))).toBe('DAILY')
+      expect(getTextContent(page2Rows[0].findAllByType('td')[0])).toBe(
+        formatReportDate(dailyPage2[0].created_at, 'daily')
+      )
+      expect(getTextContent(page2Rows[0].findAllByType('td')[1])).toBe(
+        '$400.00'
       )
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         false
@@ -1831,7 +2138,12 @@ describe('Staff pages state isolation and row memoization', () => {
         await flushPromises()
       })
       expect(mockApi.get).not.toHaveBeenCalled()
-      expect(renderer.root.findByType('ul').findAllByType('li')).toHaveLength(5)
+      expect(
+        renderer.root
+          .findByType('table')
+          .findByType('tbody')
+          .findAllByType('tr')
+      ).toHaveLength(5)
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         false
       )
@@ -1850,9 +2162,12 @@ describe('Staff pages state isolation and row memoization', () => {
           signal: expect.any(AbortSignal),
         })
       )
-      expect(renderer.root.findByType('ul').findAllByType('li')).toHaveLength(
-        20
-      )
+      expect(
+        renderer.root
+          .findByType('table')
+          .findByType('tbody')
+          .findAllByType('tr')
+      ).toHaveLength(20)
       expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
         true
       )
@@ -1939,7 +2254,7 @@ describe('Staff pages state isolation and row memoization', () => {
       })
 
       expect(mockToast).not.toHaveBeenCalled()
-      expect(renderer.root.findByType('ul').findAllByType('li')).toHaveLength(0)
+      expect(renderer.root.findAllByType('table')).toHaveLength(0)
 
       // Final in-flight Monthly request resolves cleanly
       await act(async () => {
@@ -1959,13 +2274,268 @@ describe('Staff pages state isolation and row memoization', () => {
 
       expect(mockToast).not.toHaveBeenCalled()
       expect(pendingCalls[4].signal.aborted).toBe(false)
-      const items = renderer.root.findByType('ul').findAllByType('li')
-      expect(items).toHaveLength(1)
-      expect(getTextContent(items[0])).toBe(
-        `MONTHLY — ${formatReportDate('2026-11-01T00:00:00Z', 'monthly')} — $3600.00`
+      const rows = renderer.root
+        .findByType('table')
+        .findByType('tbody')
+        .findAllByType('tr')
+      expect(rows).toHaveLength(1)
+      expect(getTextContent(rows[0].findByType('th'))).toBe('MONTHLY')
+      expect(getTextContent(rows[0].findAllByType('td')[0])).toBe(
+        formatReportDate('2026-11-01T00:00:00Z', 'monthly')
       )
+      expect(getTextContent(rows[0].findAllByType('td')[1])).toBe('$3600.00')
 
       renderer.unmount()
+    })
+
+    test('announces pagination status politely and formats missing currency and period fallbacks', async () => {
+      mockApi.get.mockResolvedValue({
+        data: [
+          {
+            id: 701,
+            report_type: 'daily',
+            total_sales: null,
+          },
+          {
+            id: 702,
+            report_type: 'daily',
+            total_sales: Number.NaN,
+            created_at: '2026-12-10T00:00:00Z',
+          },
+        ],
+        headers: { 'x-has-more': 'false' },
+      })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Reports />)
+        await flushPromises()
+      })
+
+      const statusRegions = renderer.root.findAll(
+        (node) =>
+          node.type === 'div' &&
+          node.props.role === 'status' &&
+          node.props['aria-live'] === 'polite'
+      )
+      const paginationStatus = statusRegions.find((node) =>
+        getTextContent(node).includes('Page 1 · Showing 2 reports')
+      )
+      expect(paginationStatus).toBeDefined()
+
+      const rows = renderer.root
+        .findByType('table')
+        .findByType('tbody')
+        .findAllByType('tr')
+      expect(rows).toHaveLength(2)
+
+      expect(getTextContent(rows[0].findByType('th'))).toBe('DAILY')
+      expect(rows[0].findByType('th').props['data-label']).toBe('Report Type')
+      expect(getTextContent(rows[0].findAllByType('td')[0])).toBe('-')
+      expect(rows[0].findAllByType('td')[0].props['data-label']).toBe('Period')
+      expect(getTextContent(rows[0].findAllByType('td')[1])).toBe('$0.00')
+      expect(rows[0].findAllByType('td')[1].props['data-label']).toBe(
+        'Total Sales'
+      )
+
+      expect(getTextContent(rows[1].findAllByType('td')[0])).toBe(
+        formatReportDate('2026-12-10T00:00:00Z', 'daily')
+      )
+      expect(getTextContent(rows[1].findAllByType('td')[1])).toBe('$0.00')
+
+      renderer.unmount()
+    })
+
+    test('hands off focus when Next or Previous pagination button becomes disabled', async () => {
+      const page1Reports = makeReports('daily', 2, 1, 100)
+      const page2Reports = makeReports('daily', 1, 3, 250)
+      let page1HasMore = true
+
+      mockApi.get.mockImplementation(
+        (url: string, cfg?: { params?: { before_date?: string } }) => {
+          if (url === '/reports/daily') {
+            if (cfg?.params?.before_date === '2026-04-10') {
+              return Promise.resolve({
+                data: page2Reports,
+                headers: { 'x-has-more': 'false' },
+              })
+            }
+            return Promise.resolve({
+              data: page1Reports,
+              headers: page1HasMore
+                ? { 'x-has-more': 'true', 'x-next-cursor': '2026-04-10' }
+                : { 'x-has-more': 'false' },
+            })
+          }
+          return Promise.resolve({
+            data: [],
+            headers: { 'x-has-more': 'false' },
+          })
+        }
+      )
+
+      type MockDomEl = {
+        tagName: string
+        id?: string
+        isConnected: boolean
+        hidden: boolean
+        disabled: boolean
+        ownerDocument: MockDoc
+        focus: jest.Mock
+        hasAttribute: (name: string) => boolean
+        getAttribute: (name: string) => string | null
+      }
+      type MockDoc = {
+        activeElement: MockDomEl | null
+        body: object
+        documentElement: object
+        querySelector: (selector: string) => MockDomEl | null
+      }
+
+      const mockDoc: MockDoc = {
+        activeElement: null,
+        body: {},
+        documentElement: {},
+        querySelector: () => null,
+      }
+      const mockNodes = new Map<string, MockDomEl>()
+      let renderer!: TestRenderer.ReactTestRenderer
+
+      const makeMockEl = (
+        key: string,
+        tagName: string,
+        opts: { id?: string; hasTabIndex?: boolean; buttonLabel?: string } = {}
+      ): MockDomEl => {
+        const el: MockDomEl = {
+          tagName,
+          id: opts.id,
+          isConnected: true,
+          hidden: false,
+          get disabled() {
+            if (!opts.buttonLabel || !renderer) return false
+            try {
+              return Boolean(
+                findButtonByText(renderer.root, opts.buttonLabel).props.disabled
+              )
+            } catch {
+              return true
+            }
+          },
+          ownerDocument: mockDoc,
+          focus: jest.fn(() => {
+            mockDoc.activeElement = el
+          }),
+          hasAttribute: (name: string) => {
+            if (name === 'tabindex') return Boolean(opts.hasTabIndex)
+            if (name === 'disabled') return el.disabled
+            return false
+          },
+          getAttribute: (name: string) => {
+            if (name === 'tabindex' && opts.hasTabIndex) return '-1'
+            return null
+          },
+        }
+        mockNodes.set(key, el)
+        return el
+      }
+
+      mockDoc.querySelector = (selector: string) =>
+        selector === '#reports-heading'
+          ? (mockNodes.get('heading') ?? null)
+          : null
+
+      const globalWithDoc = globalThis as typeof globalThis & {
+        document?: unknown
+      }
+      const prevDocument = globalWithDoc.document
+      globalWithDoc.document = mockDoc
+
+      try {
+        await act(async () => {
+          renderer = TestRenderer.create(<Reports />, {
+            createNodeMock: (element) => {
+              if (
+                element.type === 'h1' &&
+                element.props.id === 'reports-heading'
+              ) {
+                return makeMockEl('heading', 'H1', {
+                  id: 'reports-heading',
+                  hasTabIndex: element.props.tabIndex !== undefined,
+                })
+              }
+              if (element.type === 'button') {
+                const text = Array.isArray(element.props.children)
+                  ? element.props.children.join('')
+                  : String(element.props.children ?? '')
+                if (text.includes('Previous')) {
+                  return makeMockEl('prev', 'BUTTON', {
+                    buttonLabel: 'Previous',
+                  })
+                }
+                if (text.includes('Next')) {
+                  return makeMockEl('next', 'BUTTON', { buttonLabel: 'Next' })
+                }
+              }
+              return null
+            },
+          })
+          await flushPromises()
+        })
+
+        const headingEl = mockNodes.get('heading')!
+        const prevEl = mockNodes.get('prev')!
+        const nextEl = mockNodes.get('next')!
+
+        // Focused Next becomes disabled on page 2 -> hands off focus to Previous
+        nextEl.focus()
+        expect(mockDoc.activeElement).toBe(nextEl)
+        await act(async () => {
+          findButtonByText(renderer.root, 'Next').props.onClick()
+          await flushPromises()
+        })
+        expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(
+          true
+        )
+        expect(mockDoc.activeElement).toBe(prevEl)
+
+        // Focused Previous becomes disabled on page 1 -> hands off focus to Next when enabled
+        await act(async () => {
+          findButtonByText(renderer.root, 'Previous').props.onClick()
+          await flushPromises()
+        })
+        expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+          true
+        )
+        expect(mockDoc.activeElement).toBe(nextEl)
+
+        // Advance to page 2 again, then return to page 1 when hasMore is now false -> falls back to Sales Reports heading
+        await act(async () => {
+          findButtonByText(renderer.root, 'Next').props.onClick()
+          await flushPromises()
+        })
+        expect(mockDoc.activeElement).toBe(prevEl)
+
+        page1HasMore = false
+        await act(async () => {
+          findButtonByText(renderer.root, 'Previous').props.onClick()
+          await flushPromises()
+        })
+        expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+          true
+        )
+        expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(
+          true
+        )
+        expect(mockDoc.activeElement).toBe(headingEl)
+
+        renderer.unmount()
+      } finally {
+        if (prevDocument === undefined) {
+          delete globalWithDoc.document
+        } else {
+          globalWithDoc.document = prevDocument
+        }
+      }
     })
 
     test('issues zero requests when unauthenticated', async () => {

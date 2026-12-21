@@ -44,6 +44,7 @@ test.describe('Dashboard order totals, inline modal, empty state, and live sync'
 
     let orderStatus = 'pending'
     let failNextSummary = false
+    let summaryRequestCount = 0
 
     await page.routeWebSocket(/\/ws\/socket\.io\//, (wsRoute) => {
       wsRoute.onMessage((message) => {
@@ -73,6 +74,7 @@ test.describe('Dashboard order totals, inline modal, empty state, and live sync'
         }
         const apiPath = getApiPath(new URL(route.request().url()))
         if (apiPath === '/dashboard/summary') {
+          summaryRequestCount += 1
           if (failNextSummary) {
             failNextSummary = false
             await route.fulfill({
@@ -190,9 +192,10 @@ test.describe('Dashboard order totals, inline modal, empty state, and live sync'
     await expect(dialog.getByText(/Oat Milk Latte/)).toBeVisible()
     await expect(dialog.getByText(/Butter Croissant/)).toBeVisible()
 
-    // Transition status from modal -> reloads summary
+    // Transition status from modal -> reconciles in place with zero summary refetches
     await dialog.getByRole('button', { name: /Start/ }).click()
     await expect(dialog.getByText('Status: In Progress')).toBeVisible()
+    expect(summaryRequestCount).toBe(1)
     await dialog.getByRole('button', { name: 'Close' }).click()
     await expect(dialog).toBeHidden()
 
@@ -202,6 +205,7 @@ test.describe('Dashboard order totals, inline modal, empty state, and live sync'
     await expect(
       page.getByRole('alert').filter({ hasText: 'Temporary outage' })
     ).toBeVisible()
+    expect(summaryRequestCount).toBe(2)
     await expect(page.getByRole('rowheader', { name: '#1048' })).toBeVisible()
 
     // Clicking View all orders navigates to /orders
