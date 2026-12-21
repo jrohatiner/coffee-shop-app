@@ -176,7 +176,7 @@ def list_users(
 
     rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
     page_rows = apply_lookahead_page(rows, pagination.limit, response)
-    if len(rows) > pagination.limit and page_rows:
+    if response.headers.get("X-Has-More") == "true" and page_rows:
         response.headers["X-Next-Cursor"] = _encode_user_cursor(page_rows[-1].id)
     return page_rows
 

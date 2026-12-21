@@ -188,6 +188,16 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                 )
             )
 
+        # Base.metadata.create_all alone skips indexes on pre-existing tables
+        Base.metadata.create_all(bind=legacy_engine)
+        before_orders = {
+            tuple(idx["column_names"])
+            for idx in inspect(legacy_engine).get_indexes("orders")
+        }
+        assert ("status", "created_at") not in before_orders
+        assert ("user_id", "created_at", "id") not in before_orders
+        assert ("user_id", "status", "created_at", "id") not in before_orders
+
         backfill_checkouts: list[int] = []
         backfill_statements: list[str] = []
 
@@ -216,7 +226,7 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
 
             ensure_indexes(bind_engine=legacy_engine)
             assert len(backfill_checkouts) == 1
-            assert len(backfill_statements) == 21
+            assert len(backfill_statements) == 24
             assert not any(
                 stmt.lstrip()
                 .upper()
@@ -226,7 +236,6 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         finally:
             event.remove(legacy_engine, "checkout", _on_checkout)
             event.remove(legacy_engine, "before_cursor_execute", _on_execute)
-
         inspector = inspect(legacy_engine)
         assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} >= {
             ("user_id",),

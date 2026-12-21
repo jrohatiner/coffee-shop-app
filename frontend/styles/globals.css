@@ -2,10 +2,6 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  color-scheme: light;
-}
-
 body {
   background-color: var(--color-surface-page);
   color: var(--color-ink-primary);

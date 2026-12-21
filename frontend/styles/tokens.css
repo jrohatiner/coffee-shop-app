@@ -1,4 +1,6 @@
 :root {
+  color-scheme: light;
+
   /* Surface tokens */
   --color-surface-page: #f9fafb;
   --color-surface-card: #fff;
