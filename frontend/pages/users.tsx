@@ -18,6 +18,7 @@ import PaginationControls from '../components/ui/PaginationControls'
 import { toast } from '../components/ui/use-toast'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
+import { useCursorPagination } from '../hooks/useCursorPagination'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import {
   getApiErrorDetail,
@@ -241,15 +242,18 @@ export default function Users() {
   const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [pagination, setPagination] = useState<{
-    page: number
-    cursorStack: (string | null)[]
-  }>({ page: 1, cursorStack: [null] })
-  const page = pagination.page
-  const currentCursor = pagination.cursorStack[page - 1] ?? null
+  const {
+    page,
+    currentCursor,
+    hasMore,
+    stateRef: paginationStateRef,
+    applyHeaders: applyUsersPaginationHeaders,
+    clearPageMeta: clearUsersPaginationMeta,
+    setHasMore,
+    rewindPage: rewindUsersPage,
+    advancePage: advanceUsersPage,
+  } = useCursorPagination()
   const [pageSize] = useState<number>(DEFAULT_PAGE_SIZE)
-  const [hasMore, setHasMore] = useState<boolean>(false)
-  const [nextCursor, setNextCursor] = useState<string | null>(null)
   const usersRequest = useLatestRequest()
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
@@ -295,14 +299,7 @@ export default function Users() {
           if (!Array.isArray(r?.data)) {
             usersRef.current = []
             setUsers([])
-            viewStateRef.current = {
-              page,
-              pageSize,
-              hasMore: false,
-              nextCursor: null,
-            }
-            setHasMore(false)
-            setNextCursor(null)
+            clearUsersPaginationMeta()
             setLoadError('Invalid users response from server')
             setIsLoading(false)
             if (paginationHandoffRef.current) {
@@ -315,28 +312,7 @@ export default function Users() {
           usersRef.current = data
           setUsers(data)
           setLoadError(null)
-          const headerHasMore =
-            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
-          const headerNextCursor =
-            r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
-          const more =
-            headerHasMore !== undefined
-              ? String(headerHasMore).toLowerCase() === 'true'
-              : data.length === pageSize
-          const resolvedNextCursor =
-            more &&
-            typeof headerNextCursor === 'string' &&
-            headerNextCursor.length > 0
-              ? headerNextCursor
-              : null
-          viewStateRef.current = {
-            page,
-            pageSize,
-            hasMore: more,
-            nextCursor: resolvedNextCursor,
-          }
-          setHasMore(more)
-          setNextCursor(resolvedNextCursor)
+          applyUsersPaginationHeaders(r.headers, data.length, pageSize)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
             paginationHandoffRef.current.commit()
@@ -358,14 +334,7 @@ export default function Users() {
           const detail = getApiErrorDetail(err, fallback).trim() || fallback
           usersRef.current = []
           setUsers([])
-          viewStateRef.current = {
-            page,
-            pageSize,
-            hasMore: false,
-            nextCursor: null,
-          }
-          setHasMore(false)
-          setNextCursor(null)
+          clearUsersPaginationMeta()
           setLoadError(detail)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
@@ -379,7 +348,13 @@ export default function Users() {
           })
         })
     },
-    [currentCursor, page, pageSize, usersRequest]
+    [
+      applyUsersPaginationHeaders,
+      clearUsersPaginationMeta,
+      currentCursor,
+      pageSize,
+      usersRequest,
+    ]
   )
 
   const handleRetryLoad = useCallback(() => {
@@ -413,55 +388,53 @@ export default function Users() {
     }
   }, [])
 
-  const handleCreated = useCallback((created?: unknown) => {
-    const parsed = toUserItem(created)
-    if (!parsed) {
-      loadRef.current()
-      return
-    }
-    setLoadError(null)
-    const { pageSize: currentPageSize, hasMore: currentHasMore } =
-      viewStateRef.current
-    const currentUsers = usersRef.current
-    const existingIndex = currentUsers.findIndex((u) => u.id === parsed.id)
-    if (existingIndex !== -1) {
-      setUsers((prev) => {
-        const idx = prev.findIndex((u) => u.id === parsed.id)
-        if (idx === -1) return prev
-        const existing = prev[idx]
-        if (
-          existing.username === parsed.username &&
-          Boolean(existing.is_manager) === Boolean(parsed.is_manager)
-        ) {
-          return prev
-        }
-        const next = [...prev]
-        next[idx] = parsed
-        usersRef.current = next
-        return next
-      })
-      return
-    }
-    if (!currentHasMore && currentUsers.length < currentPageSize) {
-      setUsers((prev) => {
-        if (prev.some((u) => u.id === parsed.id)) return prev
-        if (
-          viewStateRef.current.hasMore ||
-          prev.length >= viewStateRef.current.pageSize
-        ) {
-          return prev
-        }
-        const next = [...prev, parsed]
-        usersRef.current = next
-        return next
-      })
-      return
-    }
-    if (!currentHasMore) {
-      viewStateRef.current = { ...viewStateRef.current, hasMore: true }
-      setHasMore(true)
-    }
-  }, [])
+  const handleCreated = useCallback(
+    (created?: unknown) => {
+      const parsed = toUserItem(created)
+      if (!parsed) {
+        loadRef.current()
+        return
+      }
+      setLoadError(null)
+      const { hasMore: currentHasMore } = paginationStateRef.current
+      const currentUsers = usersRef.current
+      const existingIndex = currentUsers.findIndex((u) => u.id === parsed.id)
+      if (existingIndex !== -1) {
+        setUsers((prev) => {
+          const idx = prev.findIndex((u) => u.id === parsed.id)
+          if (idx === -1) return prev
+          const existing = prev[idx]
+          if (
+            existing.username === parsed.username &&
+            Boolean(existing.is_manager) === Boolean(parsed.is_manager)
+          ) {
+            return prev
+          }
+          const next = [...prev]
+          next[idx] = parsed
+          usersRef.current = next
+          return next
+        })
+        return
+      }
+      if (!currentHasMore && currentUsers.length < pageSize) {
+        setUsers((prev) => {
+          if (prev.some((u) => u.id === parsed.id)) return prev
+          if (paginationStateRef.current.hasMore || prev.length >= pageSize) {
+            return prev
+          }
+          const next = [...prev, parsed]
+          usersRef.current = next
+          return next
+        })
+        return
+      }
+      if (!currentHasMore) {
+        setHasMore(true)
+      }
+    },
+    [pageSize, paginationStateRef, setHasMore]
+  )
 
   const del = useCallback(
     async (id: number) => {
@@ -509,27 +482,15 @@ export default function Users() {
         toast({ title: 'User deleted' })
         setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
-        if (remaining.length === 0 && viewStateRef.current.page > 1) {
+        if (remaining.length === 0 && paginationStateRef.current.page > 1) {
           paginationHandoffRef.current?.cancel()
           paginationHandoffRef.current = handoff
           usersRef.current = []
           setUsers([])
-          setPagination((prev) => {
-            const prevPage = Math.max(1, prev.page - 1)
-            viewStateRef.current = {
-              ...viewStateRef.current,
-              page: prevPage,
-              nextCursor: null,
-            }
-            return {
-              page: prevPage,
-              cursorStack: prev.cursorStack.slice(0, prevPage),
-            }
-          })
-          setNextCursor(null)
+          rewindUsersPage({ clearNextCursor: true })
           return
         }
-        if (remaining.length === 0 && viewStateRef.current.hasMore) {
+        if (remaining.length === 0 && paginationStateRef.current.hasMore) {
           await loadRef.current()
           handoff.commit()
           return
@@ -556,7 +517,7 @@ export default function Users() {
         })
       }
     },
-    [prepareFocusHandoff]
+    [paginationStateRef, prepareFocusHandoff, rewindUsersPage]
   )
 
   const handleConfirmDeleteUser = useCallback(async () => {
@@ -577,7 +538,7 @@ export default function Users() {
   )
 
   const handlePrevPage = useCallback(() => {
-    if (viewStateRef.current.page <= 1) return
+    if (paginationStateRef.current.page <= 1) return
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = prepareFocusHandoff(
       prevPageButtonRef,
@@ -587,28 +548,22 @@ export default function Users() {
         '#existing-users-heading',
       ]
     )
-    setPagination((prev) => {
-      const nextPage = Math.max(1, prev.page - 1)
-      viewStateRef.current = { ...viewStateRef.current, page: nextPage }
-      return {
-        page: nextPage,
-        cursorStack: prev.cursorStack.slice(0, nextPage),
-      }
-    })
-  }, [prepareFocusHandoff])
+    rewindUsersPage()
+  }, [paginationStateRef, prepareFocusHandoff, rewindUsersPage])
 
   const handleNextPage = useCallback(async () => {
-    if (!viewStateRef.current.hasMore || isAdvancingPageRef.current) return
-    let cursorToUse = viewStateRef.current.nextCursor
+    if (!paginationStateRef.current.hasMore || isAdvancingPageRef.current)
+      return
+    let cursorToUse = paginationStateRef.current.nextCursor
     if (!cursorToUse) {
       isAdvancingPageRef.current = true
       try {
         await loadRef.current()
-        cursorToUse = viewStateRef.current.nextCursor
+        cursorToUse = paginationStateRef.current.nextCursor
       } finally {
         isAdvancingPageRef.current = false
       }
-      if (!viewStateRef.current.hasMore || !cursorToUse) return
+      if (!paginationStateRef.current.hasMore || !cursorToUse) return
     }
     const resolvedCursor = cursorToUse
     paginationHandoffRef.current?.cancel()
@@ -620,15 +575,8 @@ export default function Users() {
         '#existing-users-heading',
       ]
     )
-    setPagination((prev) => {
-      const nextPage = prev.page + 1
-      viewStateRef.current = { ...viewStateRef.current, page: nextPage }
-      return {
-        page: nextPage,
-        cursorStack: [...prev.cursorStack.slice(0, prev.page), resolvedCursor],
-      }
-    })
-  }, [prepareFocusHandoff])
+    advanceUsersPage(resolvedCursor)
+  }, [advanceUsersPage, paginationStateRef, prepareFocusHandoff])
 
   if (!user) return null
 
