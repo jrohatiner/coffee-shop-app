@@ -506,6 +506,7 @@ describe('Dashboard page', () => {
       const viewAllLink = links.find((a) => getText(a) === 'View all orders')
       assert.ok(viewAllLink, 'Expected View all orders link')
       assert.equal(viewAllLink.props.href, '/orders')
+
       // Ensure original API objects were not mutated
       assert.deepEqual(Object.keys(recentOrders[0]), [
         'id',
@@ -548,7 +549,7 @@ describe('Dashboard page', () => {
     }
   })
 
-  it('opens OrderDetailModal on View, reloads summary after status update/cancel, preserves data on Refresh error, and debounces Socket.IO bursts', async () => {
+  it('opens OrderDetailModal on View, reconciles status update/cancel in place with zero summary refetches, preserves data on Refresh error, and debounces malformed Socket.IO bursts', async () => {
     jest.useFakeTimers()
     let summaryCalls = 0
     let failNextSummary = false
@@ -646,20 +647,53 @@ describe('Dashboard page', () => {
       const modal = renderer.root.findByType(OrderDetailModal)
       assert.equal(modal.props.order.id, 1048)
 
-      // Update status via modal -> reloads dashboard summary
+      // Update status via modal -> reconciles in place with zero summary refetches
       await act(async () => {
         await modal.props.onUpdateStatus(1048, 'in_progress')
         await flushPromises()
       })
-      assert.equal(summaryCalls, 2)
+      assert.equal(summaryCalls, 1)
       assert.match(getText(renderer.root), /In Progress/)
 
-      // Cancel via modal -> reloads dashboard summary
+      // Local socket echo for update is suppressed with zero summary refetches
+      await act(async () => {
+        for (const fn of socketListeners['order_updated'] || []) {
+          fn({
+            id: 1048,
+            status: 'in_progress',
+            created_at: '2026-12-10T14:14:00Z',
+            total_price: 14.75,
+          })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+
+      // Cancel via modal -> reconciles status and totalSales in place with zero summary refetches
       await act(async () => {
         await modal.props.onCancel(1048)
         await flushPromises()
       })
-      assert.equal(summaryCalls, 3)
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /Cancelled/)
+      assert.match(getText(renderer.root), /\$0\.00/)
+
+      // Local socket echo for cancel is suppressed (no refetch, no double subtract)
+      await act(async () => {
+        for (const fn of socketListeners['order_cancelled'] || []) {
+          fn({
+            id: 1048,
+            status: 'cancelled',
+            created_at: '2026-12-10T14:14:00Z',
+            total_price: 14.75,
+          })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$0\.00/)
 
       // Close modal
       await act(async () => {
@@ -678,25 +712,406 @@ describe('Dashboard page', () => {
         refreshBtn.props.onClick()
         await flushPromises()
       })
-      assert.equal(summaryCalls, 4)
+      assert.equal(summaryCalls, 2)
       assert.match(getText(renderer.root), /Transient backend timeout/)
       assert.match(getText(renderer.root), /#1048/)
 
-      // Rapid Socket.IO event burst coalesces into a single reload
+      // Rapid malformed/partial Socket.IO event burst (missing total_price) coalesces into a single fallback reload
       await act(async () => {
         for (const fn of socketListeners['new_order'] || []) fn({ id: 1049 })
         for (const fn of socketListeners['order_updated'] || [])
-          fn({ id: 1049, status: 'in_progress' })
+          fn({ id: 1049 })
         for (const fn of socketListeners['order_cancelled'] || [])
           fn({ id: 1049, status: 'cancelled' })
       })
-      assert.equal(summaryCalls, 4)
+      assert.equal(summaryCalls, 2)
 
       await act(async () => {
         jest.advanceTimersByTime(300)
         await flushPromises()
       })
-      assert.equal(summaryCalls, 5)
+      assert.equal(summaryCalls, 3)
+    } finally {
+      renderer?.unmount()
+    }
+  })
+
+  it('reconciles valid Socket.IO new_order, order_updated, and order_cancelled payloads in place with zero refetches, 10-row cap, and duplicate deduplication', async () => {
+    jest.useFakeTimers()
+    let summaryCalls = 0
+    const initialRecentOrders = Array.from({ length: 10 }, (_, idx) => ({
+      id: 2000 - idx,
+      status: 'pending',
+      created_at: `2026-12-10T10:${String(59 - idx).padStart(2, '0')}:00Z`,
+      total_price: 5.0,
+    }))
+
+    api.get = (async (url: string) => {
+      assert.equal(url, '/dashboard/summary')
+      summaryCalls += 1
+      return {
+        data: {
+          totalSales: 50.0,
+          recentOrders: initialRecentOrders,
+        } satisfies DashboardSummary,
+      }
+    }) as unknown as typeof api.get
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(<Dashboard />)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$50\.00/)
+
+      // Capture Refresh button onClick identity before summary updates
+      const initialRefreshOnClick = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b).trim() === 'Refresh')?.props.onClick
+      assert.ok(initialRefreshOnClick)
+
+      // 1. Valid new_order inserts at top, caps recentOrders at 10, and increments totalSales
+      const order2001 = {
+        id: 2001,
+        status: 'pending',
+        created_at: '2026-12-10T11:05:00Z',
+        total_price: 12.35,
+      }
+      await act(async () => {
+        for (const fn of socketListeners['new_order'] || []) fn(order2001)
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$62\.35/)
+
+      const rowsAfterCreate = renderer.root.findAllByType('tr')
+      assert.equal(rowsAfterCreate.length, 11) // 1 header + 10 rows
+      assert.equal(getText(rowsAfterCreate[1].findByType('th')), '#2001')
+
+      // Refresh callback remains stable across summary updates
+      const updatedRefreshOnClick = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b).trim() === 'Refresh')?.props.onClick
+      assert.equal(updatedRefreshOnClick, initialRefreshOnClick)
+
+      // 2. Duplicate new_order (both already in recentOrders and already in initial load) never double-counts totalSales
+      await act(async () => {
+        for (const fn of socketListeners['new_order'] || []) {
+          fn(order2001)
+          fn(initialRecentOrders[0])
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$62\.35/)
+
+      // 3. Cancelled new_order does not add total_price to totalSales
+      await act(async () => {
+        for (const fn of socketListeners['new_order'] || []) {
+          fn({
+            id: 2002,
+            status: 'cancelled',
+            created_at: '2026-12-10T11:06:00Z',
+            total_price: 9.99,
+          })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$62\.35/)
+
+      // 4. Valid order_updated updates row status in place and leaves totalSales unchanged
+      await act(async () => {
+        for (const fn of socketListeners['order_updated'] || []) {
+          fn({
+            id: 2001,
+            status: 'completed',
+            created_at: '2026-12-10T11:05:00Z',
+            total_price: 12.35,
+          })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$62\.35/)
+      const updatedRow = renderer.root
+        .findAllByType('tr')
+        .find((r) =>
+          r.findAllByType('th').some((th) => getText(th) === '#2001')
+        )
+      assert.ok(updatedRow)
+      assert.equal(getText(updatedRow.findAllByType('td')[0]), 'Completed')
+
+      // 5. Valid order_cancelled subtracts total_price (rounded to 2 decimals) and deduplicates repeats
+      await act(async () => {
+        for (const fn of socketListeners['order_cancelled'] || []) {
+          fn({
+            id: 2001,
+            status: 'cancelled',
+            created_at: '2026-12-10T11:05:00Z',
+            total_price: 12.35,
+          })
+          fn({
+            id: 2001,
+            status: 'cancelled',
+            created_at: '2026-12-10T11:05:00Z',
+            total_price: 12.35,
+          })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$50\.00/)
+
+      // 6. Push 10 newer orders so #2001 is evicted from recentOrders; duplicate events for #2001 still deduplicate via bounded cache
+      await act(async () => {
+        for (let i = 1; i <= 10; i++) {
+          for (const fn of socketListeners['new_order'] || []) {
+            fn({
+              id: 2010 + i,
+              status: 'pending',
+              created_at: `2026-12-10T12:${String(i).padStart(2, '0')}:00Z`,
+              total_price: 1.0,
+            })
+          }
+        }
+        // Evicted order #2001 duplicate create and cancel must not change totalSales ($60.00)
+        for (const fn of socketListeners['new_order'] || []) fn(order2001)
+        for (const fn of socketListeners['order_cancelled'] || []) {
+          fn({
+            id: 2001,
+            status: 'cancelled',
+            created_at: '2026-12-10T11:05:00Z',
+            total_price: 12.35,
+          })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$60\.00/)
+
+      // 7. Cancelling an order whose total_price exceeds totalSales clamps totalSales to $0.00
+      await act(async () => {
+        for (const fn of socketListeners['order_cancelled'] || []) {
+          fn({
+            id: 2020,
+            status: 'cancelled',
+            created_at: '2026-12-10T12:10:00Z',
+            total_price: 999.99,
+          })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /\$0\.00/)
+    } finally {
+      renderer?.unmount()
+    }
+  })
+
+  it('aborts superseded summary requests on overlapping Refresh and on unmount without showing error banners for canceled requests', async () => {
+    const signals: Array<AbortSignal | undefined> = []
+    const resolvers: Array<{
+      resolve: (value: { data: DashboardSummary }) => void
+      reject: (reason: unknown) => void
+    }> = []
+
+    api.get = ((url: string, config?: { signal?: AbortSignal }) => {
+      assert.equal(url, '/dashboard/summary')
+      signals.push(config?.signal)
+      return new Promise<{ data: DashboardSummary }>((resolve, reject) => {
+        resolvers.push({ resolve, reject })
+      })
+    }) as unknown as typeof api.get
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(<Dashboard />)
+        await flushPromises()
+      })
+
+      assert.equal(signals.length, 1)
+      assert.ok(signals[0], 'Expected AbortSignal on initial summary request')
+      assert.equal(signals[0]?.aborted, false)
+
+      // Trigger overlapping Refresh while initial request is still pending
+      const refreshBtn = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b).trim() === 'Refresh')
+      assert.ok(refreshBtn)
+
+      await act(async () => {
+        refreshBtn.props.onClick()
+        await flushPromises()
+      })
+
+      assert.equal(signals.length, 2)
+      assert.equal(
+        signals[0]?.aborted,
+        true,
+        'Expected superseded request AbortSignal to be aborted'
+      )
+      assert.equal(signals[1]?.aborted, false)
+
+      // Reject first request with Axios CanceledError -> must not render error banner
+      await act(async () => {
+        const canceledErr = new Error('canceled') as Error & { code?: string }
+        canceledErr.name = 'CanceledError'
+        canceledErr.code = 'ERR_CANCELED'
+        resolvers[0].reject(canceledErr)
+        await flushPromises()
+      })
+      assert.equal(
+        renderer.root.findAll(
+          (n) => typeof n.type === 'string' && n.props.role === 'alert'
+        ).length,
+        0
+      )
+
+      // Resolve second request
+      await act(async () => {
+        resolvers[1].resolve({
+          data: { totalSales: 25.5, recentOrders: [] },
+        })
+        await flushPromises()
+      })
+      assert.match(getText(renderer.root), /\$25\.50/)
+
+      // Trigger a third request and unmount while in flight -> AbortSignal must abort
+      await act(async () => {
+        refreshBtn.props.onClick()
+        await flushPromises()
+      })
+      assert.equal(signals.length, 3)
+      assert.equal(signals[2]?.aborted, false)
+
+      await act(async () => {
+        renderer.unmount()
+      })
+      assert.equal(
+        signals[2]?.aborted,
+        true,
+        'Expected in-flight summary request to abort on unmount'
+      )
+    } finally {
+      try {
+        renderer?.unmount()
+      } catch {
+        // Already unmounted
+      }
+    }
+  })
+
+  it('respects shouldTrackLocalEcho when socket is connected with an id and falls back only when required total_price is missing', async () => {
+    jest.useFakeTimers()
+    let summaryCalls = 0
+    mockIo.mockImplementationOnce(() => ({
+      id: 'sock-connected-42',
+      connected: true,
+      on: (event: string, cb: SocketHandler) => {
+        socketListeners[event] = socketListeners[event] || []
+        socketListeners[event].push(cb)
+      },
+      disconnect: () => {},
+    }))
+
+    api.get = (async (url: string) => {
+      if (url === '/dashboard/summary') {
+        summaryCalls += 1
+        return {
+          data: {
+            totalSales: 30.0,
+            recentOrders: [
+              {
+                id: 3001,
+                status: 'pending',
+                created_at: '2026-12-10T15:00:00Z',
+                total_price: 10.0,
+              },
+            ],
+          } satisfies DashboardSummary,
+        }
+      }
+      if (url === '/orders/3001') {
+        return {
+          data: {
+            id: 3001,
+            status: 'pending',
+            created_at: '2026-12-10T15:00:00Z',
+            total_price: 10.0,
+            items: [],
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async () => ({
+      data: {
+        id: 3001,
+        status: 'in_progress',
+        created_at: '2026-12-10T15:00:00Z',
+        total_price: 10.0,
+        items: [],
+      },
+    })) as unknown as typeof api.put
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(<Dashboard />)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+
+      // Open modal and update status while socket is connected with id -> backend skip_sid handles echo,
+      // so client does NOT arm local echo suppression and remote order_updated for #3001 is still applied
+      const viewBtn = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b) === 'View order #3001')
+      assert.ok(viewBtn)
+      await act(async () => {
+        viewBtn.props.onClick()
+        await flushPromises()
+      })
+      const modal = renderer.root.findByType(OrderDetailModal)
+      await act(async () => {
+        await modal.props.onUpdateStatus(3001, 'in_progress')
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+
+      // Subsequent remote order_updated (without total_price) still reconciles in place with zero refetches
+      await act(async () => {
+        for (const fn of socketListeners['order_updated'] || []) {
+          fn({ id: 3001, status: 'completed' })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /Completed/)
+      assert.match(getText(renderer.root), /\$30\.00/)
+
+      // Partial order_cancelled omitting required total_price triggers a single debounced fallback reload
+      await act(async () => {
+        for (const fn of socketListeners['order_cancelled'] || []) {
+          fn({ id: 3001, status: 'cancelled' })
+        }
+        jest.advanceTimersByTime(300)
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 2)
     } finally {
       renderer?.unmount()
     }

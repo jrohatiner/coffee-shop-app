@@ -1,6 +1,3 @@
-import base64
-import binascii
-import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -16,14 +13,19 @@ from app.pagination import (
     DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
 )
 from app.pagination import (
+    HAS_MORE_HEADER,
+    NEXT_CURSOR_HEADER,
+    LegacyPagination,
+    apply_lookahead_page,
+    decode_cursor,
+    encode_cursor,
+    validate_cursor_id,
+)
+from app.pagination import (
     MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
 )
 from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
-)
-from app.pagination import (
-    LegacyPagination,
-    apply_lookahead_page,
 )
 
 router = APIRouter()
@@ -32,31 +34,12 @@ _DEFAULT_GET_PASSWORD_HASH = get_password_hash
 
 
 def _encode_user_cursor(user_id: int) -> str:
-    payload = json.dumps(
-        {"id": user_id},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return encode_cursor({"id": user_id})
 
 
 def _decode_user_cursor(cursor: str) -> int:
-    if not cursor or cursor.strip() != cursor:
-        raise HTTPException(status_code=400, detail="Invalid cursor")
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
-        raise HTTPException(status_code=400, detail="Invalid cursor") from None
-
-    if not isinstance(data, dict) or set(data.keys()) != {"id"}:
-        raise HTTPException(status_code=400, detail="Invalid cursor")
-
-    raw_id = data.get("id")
-    if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id <= 0:
-        raise HTTPException(status_code=400, detail="Invalid cursor")
-
-    return raw_id
+    data = decode_cursor(cursor, expected_keys={"id"}, status_code=400)
+    return validate_cursor_id(data.get("id"), status_code=400)
 
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -146,9 +129,7 @@ def list_users(
     pagination: LegacyPagination,
     cursor: Annotated[
         str | None,
-        Query(
-            description="Opaque keyset cursor returned in X-Next-Cursor",
-        ),
+        Query(description="Opaque keyset cursor returned in X-Next-Cursor"),
     ] = None,
 ) -> list[models.User]:
     if not current_user.is_manager:
@@ -176,8 +157,8 @@ def list_users(
 
     rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
     page_rows = apply_lookahead_page(rows, pagination.limit, response)
-    if response.headers.get("X-Has-More") == "true" and page_rows:
-        response.headers["X-Next-Cursor"] = _encode_user_cursor(page_rows[-1].id)
+    if response.headers.get(HAS_MORE_HEADER) == "true" and page_rows:
+        response.headers[NEXT_CURSOR_HEADER] = _encode_user_cursor(page_rows[-1].id)
     return page_rows
 
 
