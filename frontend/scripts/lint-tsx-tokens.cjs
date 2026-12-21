@@ -5,7 +5,7 @@ const ts = require('typescript')
 
 /**
  * Known raw Tailwind color utilities mapped to their semantic token replacements
- * defined in frontend/styles/globals.css and mapped in frontend/tailwind.config.js.
+ * defined in frontend/styles/tokens.css and mapped in frontend/tailwind.config.js.
  */
 const BANNED_TOKEN_REPLACEMENTS = Object.freeze({
   'bg-gray-50': 'bg-surface-page',
@@ -234,8 +234,8 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
       const message = match.replacement
         ? `Raw Tailwind color utility "${match.found}" is disallowed; use "${match.replacement}" instead.`
         : match.reason === 'arbitrary-color'
-          ? `Arbitrary color utility "${match.found}" is disallowed; define and use a semantic color token in frontend/styles/globals.css and frontend/tailwind.config.js instead.`
-          : `Raw Tailwind palette color utility "${match.found}" is disallowed; use a semantic color token defined in frontend/styles/globals.css and frontend/tailwind.config.js instead.`
+          ? `Arbitrary color utility "${match.found}" is disallowed; define and use a semantic color token in frontend/styles/tokens.css and frontend/tailwind.config.js instead.`
+          : `Raw Tailwind palette color utility "${match.found}" is disallowed; use a semantic color token defined in frontend/styles/tokens.css and frontend/tailwind.config.js instead.`
 
       violations.push({
         filePath,
