@@ -78,6 +78,7 @@ def test_router_constant_reexports_match_canonical_module():
         assert router_module.MAX_PAGE_SIZE == MAX_PAGE_SIZE
 
     assert orders.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
+    assert users.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
     assert reports.MAX_LEGACY_OFFSET == MAX_LEGACY_OFFSET
 
 
