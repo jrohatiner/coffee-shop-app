@@ -1,11 +1,10 @@
 import re
 from datetime import UTC, date, datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from sqlalchemy.sql.elements import ColumnElement
 
 from app import auth, models, sales_rollups, schemas
 from app.database import get_db
@@ -56,10 +55,6 @@ def _parse_before_date(before_date: str) -> datetime:
             detail="Invalid before_date; expected YYYY-MM-DD",
         ) from None
     return datetime(parsed.year, parsed.month, parsed.day, tzinfo=UTC)
-
-
-def _bucket_expression(dialect_name: str, report_type: str) -> ColumnElement[Any]:
-    return sales_rollups.bucket_expression(dialect_name, report_type)
 
 
 def _list_reports_by_type(

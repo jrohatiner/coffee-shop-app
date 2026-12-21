@@ -191,6 +191,16 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                 )
             )
 
+        # Base.metadata.create_all alone skips indexes on pre-existing tables
+        Base.metadata.create_all(bind=legacy_engine)
+        before_orders = {
+            tuple(idx["column_names"])
+            for idx in inspect(legacy_engine).get_indexes("orders")
+        }
+        assert ("status", "created_at") not in before_orders
+        assert ("user_id", "created_at", "id") not in before_orders
+        assert ("user_id", "status", "created_at", "id") not in before_orders
+
         backfill_checkouts: list[int] = []
         backfill_statements: list[str] = []
 
@@ -228,7 +238,6 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         finally:
             event.remove(legacy_engine, "checkout", _on_checkout)
             event.remove(legacy_engine, "before_cursor_execute", _on_execute)
-
         inspector = inspect(legacy_engine)
         assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} >= {
             ("user_id",),
@@ -273,10 +282,10 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ):
             statements.append(statement)
 
-        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, no CREATE
+        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 27 queries
         ensure_indexes(bind_engine=warm_engine)
         assert len(checkouts) == 1
-        assert len(statements) > 0
+        assert len(statements) == 27
         assert not any(
             stmt.lstrip().upper().startswith("CREATE") for stmt in statements
         )
@@ -289,7 +298,7 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
             ensure_indexes(bind_engine=conn)
 
         assert len(checkouts) == 1
-        assert len(statements) > 0
+        assert len(statements) == 33
         assert not any(
             stmt.lstrip().upper().startswith("CREATE") for stmt in statements
         )

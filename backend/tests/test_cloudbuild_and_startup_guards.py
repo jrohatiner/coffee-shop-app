@@ -1,4 +1,6 @@
+import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +25,7 @@ DEPLOY_FRONTEND_WORKFLOW_PATH = (
 )
 FRONTEND_CLOUDBUILD_PATH = REPO_ROOT / "frontend" / "cloudbuild.yaml"
 FRONTEND_PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
+VERIFY_RELEASE_CONFIGS_PATH = REPO_ROOT / "scripts" / "verify_release_configs.py"
 REQUIREMENTS_PATH = BACKEND_DIR / "requirements.txt"
 REQUIREMENTS_IN_PATH = BACKEND_DIR / "requirements.in"
 
@@ -659,10 +662,10 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
     }
     for env_name, (sub_name, output_name) in pool_var_map.items():
         expected_default = cb_subs[sub_name]
-        assert (
-            validate_step["env"][env_name]
-            == f"${{{{ vars.{env_name} || '{expected_default}' }}}}"
+        expected_expr = (
+            f"${{{{ vars.{env_name} || secrets.{env_name} || '{expected_default}' }}}}"
         )
+        assert validate_step["env"][env_name] == expected_expr
         assert f"{output_name}=%s" in validate_step["run"]
         assert (
             deploy_step["env"][env_name]
@@ -784,8 +787,10 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert "preflight" not in jobs
     assert list(jobs.keys()) == [
         "backend-static-and-tests",
+        "frontend-css-lint",
         "frontend-checks-and-unit-tests",
         "frontend-e2e",
+        "ci-gate",
     ]
 
     pip_commands = _extract_non_self_upgrade_pip_installs(cfg)
@@ -807,6 +812,132 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert schema_idx > install_idx
     schema_run = str(backend_steps[schema_idx].get("run", ""))
     assert "python -m compileall -q backend" in schema_run
+
+
+def _normalize_job_needs(raw_needs: object) -> list[str]:
+    if raw_needs is None:
+        return []
+    if isinstance(raw_needs, str):
+        return [raw_needs]
+    assert isinstance(raw_needs, list) and all(
+        isinstance(item, str) for item in raw_needs
+    ), f"Unexpected needs declaration: {raw_needs!r}"
+    return list(raw_needs)
+
+
+def test_ci_workflow_job_graph_and_ci_gate_coverage():
+    if not CI_WORKFLOW_PATH.exists():
+        pytest.skip("ci.yml excluded from standalone container context")
+    cfg = yaml.safe_load(CI_WORKFLOW_PATH.read_text())
+    assert isinstance(cfg, dict)
+
+    jobs = cfg.get("jobs", {})
+    assert isinstance(jobs, dict) and jobs
+    defined_job_ids = set(jobs.keys())
+
+    # Every `needs` reference must resolve to a defined job ID and form a DAG.
+    graph: dict[str, list[str]] = {}
+    for job_id, job_cfg in jobs.items():
+        assert isinstance(job_cfg, dict)
+        needs_list = _normalize_job_needs(job_cfg.get("needs"))
+        assert len(needs_list) == len(set(needs_list)), (
+            f"Duplicate needs entries in job {job_id!r}: {needs_list}"
+        )
+        for dep in needs_list:
+            assert dep in defined_job_ids, (
+                f"Job {job_id!r} references undefined needs target {dep!r}"
+            )
+            assert dep != job_id, f"Job {job_id!r} cannot depend on itself"
+        graph[job_id] = needs_list
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def _check_acyclic(node: str) -> None:
+        if node in visited:
+            return
+        assert node not in visiting, f"Cycle detected in CI workflow DAG at {node!r}"
+        visiting.add(node)
+        for dep in graph[node]:
+            _check_acyclic(dep)
+        visiting.remove(node)
+        visited.add(node)
+
+    for job_id in graph:
+        _check_acyclic(job_id)
+
+    # `ci-gate` must run with `if: always()`, depend on every non-gate job,
+    # and check every upstream `needs.<job>.result`.
+    assert "ci-gate" in jobs
+    ci_gate = jobs["ci-gate"]
+    assert ci_gate.get("if") == "always()"
+
+    non_gate_jobs = [job_id for job_id in jobs if job_id != "ci-gate"]
+    gate_needs = _normalize_job_needs(ci_gate.get("needs"))
+    assert set(gate_needs) == set(non_gate_jobs), (
+        f"ci-gate needs {gate_needs!r} must match non-gate jobs {non_gate_jobs!r}"
+    )
+
+    gate_steps = ci_gate.get("steps", [])
+    assert isinstance(gate_steps, list) and len(gate_steps) >= 1
+    verify_step = gate_steps[0]
+    step_env = verify_step.get("env", {})
+    assert isinstance(step_env, dict)
+    step_run = str(verify_step.get("run", ""))
+
+    needs_result_pattern = re.compile(
+        r"\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}"
+    )
+    env_job_to_var: dict[str, str] = {}
+    for env_key, env_val in step_env.items():
+        match = needs_result_pattern.fullmatch(str(env_val).strip())
+        assert match is not None, (
+            f"Unexpected ci-gate env mapping {env_key}={env_val!r}"
+        )
+        referenced_job = match.group(1)
+        assert referenced_job in set(non_gate_jobs), (
+            f"ci-gate env {env_key} references non-upstream job {referenced_job!r}"
+        )
+        env_job_to_var[referenced_job] = str(env_key)
+
+    assert set(env_job_to_var.keys()) == set(non_gate_jobs), (
+        f"ci-gate env must map needs.<job>.result for all non-gate jobs: "
+        f"expected {sorted(non_gate_jobs)}, got {sorted(env_job_to_var)}"
+    )
+
+    for job_id in non_gate_jobs:
+        env_var = env_job_to_var[job_id]
+        assert f'"{job_id}:${{{env_var}}}"' in step_run, (
+            f"ci-gate verification loop must check {job_id}:${{{env_var}}}"
+        )
+
+    # Behavioral check: gate script succeeds only when every upstream job succeeds.
+    all_success_env = {
+        "PATH": "/usr/bin:/bin",
+        **{env_var: "success" for env_var in env_job_to_var.values()},
+    }
+    ok_res = subprocess.run(
+        ["bash", "-c", step_run],
+        env=all_success_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok_res.returncode == 0, ok_res.stderr
+
+    for failing_job, failing_var in env_job_to_var.items():
+        fail_env = {**all_success_env, failing_var: "failure"}
+        fail_res = subprocess.run(
+            ["bash", "-c", step_run],
+            env=fail_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert fail_res.returncode != 0, (
+            f"ci-gate script should fail when {failing_job} ({failing_var}) fails"
+        )
+        assert failing_job in fail_res.stderr
 
 
 def test_deploy_frontend_workflow_retry_safe_artifact_promotion():
@@ -977,3 +1108,170 @@ def test_gitignore_tracks_env_example_and_docs_exist():
     assert "backend/.env.example" in agents_text
     assert "git check-ignore" in agents_text
     assert "cloudbuild.yaml" in agents_text
+
+
+def _copy_release_config_tree(dest_root: Path) -> None:
+    rel_paths = (
+        Path("backend/cloudbuild.yaml"),
+        Path("frontend/cloudbuild.yaml"),
+        Path("frontend/package.json"),
+        Path("frontend/package-lock.json"),
+        Path(".github/workflows/ci.yml"),
+        Path(".github/workflows/deploy-backend.yml"),
+        Path(".github/workflows/deploy-frontend.yml"),
+    )
+    for rel_path in rel_paths:
+        src = REPO_ROOT / rel_path
+        dst = dest_root / rel_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def test_frontend_cloudbuild_four_step_graph_and_env_bindings():
+    if not FRONTEND_CLOUDBUILD_PATH.exists():
+        pytest.skip("frontend/cloudbuild.yaml excluded from container context")
+
+    cfg = yaml.safe_load(FRONTEND_CLOUDBUILD_PATH.read_text())
+    assert isinstance(cfg, dict)
+
+    steps = cfg["steps"]
+    step_ids = [step["id"] for step in steps]
+    assert step_ids == [
+        "validate-substitutions",
+        "install-frontend-deps",
+        "build-static-export",
+        "deploy-firebase-hosting",
+    ]
+
+    seen_ids: set[str] = set()
+    steps_by_id: dict[str, dict[str, object]] = {}
+    for step in steps:
+        wait_for = step.get("waitFor")
+        if wait_for is not None:
+            assert isinstance(wait_for, list) and wait_for
+            for dep_id in wait_for:
+                assert dep_id in seen_ids, (
+                    f"Step {step['id']!r} waits for unknown/later step {dep_id!r}"
+                )
+        seen_ids.add(step["id"])
+        steps_by_id[step["id"]] = step
+
+    assert steps_by_id["install-frontend-deps"].get("waitFor") == [
+        "validate-substitutions"
+    ]
+    assert steps_by_id["build-static-export"].get("waitFor") == [
+        "install-frontend-deps"
+    ]
+    assert steps_by_id["deploy-firebase-hosting"].get("waitFor") == [
+        "build-static-export"
+    ]
+
+    build_env = steps_by_id["build-static-export"].get("env")
+    assert isinstance(build_env, list)
+    assert "NEXT_PUBLIC_API_URL=${_NEXT_PUBLIC_API_URL}" in build_env
+    assert "NEXT_PUBLIC_SOCKET_URL=${_NEXT_PUBLIC_SOCKET_URL}" in build_env
+
+
+def test_verify_release_configs_script_passes_on_repo():
+    if not VERIFY_RELEASE_CONFIGS_PATH.exists():
+        pytest.skip("scripts/verify_release_configs.py excluded from container context")
+
+    res = subprocess.run(
+        [sys.executable, str(VERIFY_RELEASE_CONFIGS_PATH)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_error_fragment"),
+    [
+        ("remove_waitfor_id", "waitFor"),
+        ("remove_api_url_env", "NEXT_PUBLIC_API_URL"),
+        ("remove_socket_url_env", "NEXT_PUBLIC_SOCKET_URL"),
+        ("remove_lint_tokens_leaf", "lint:tokens"),
+        ("remove_test_unit_leaf", "test:unit"),
+    ],
+)
+def test_verify_release_configs_script_rejects_broken_configs(
+    tmp_path: Path, mutation: str, expected_error_fragment: str
+):
+    if not VERIFY_RELEASE_CONFIGS_PATH.exists():
+        pytest.skip("scripts/verify_release_configs.py excluded from container context")
+
+    _copy_release_config_tree(tmp_path)
+
+    if mutation == "remove_waitfor_id":
+        fe_cb = tmp_path / "frontend" / "cloudbuild.yaml"
+        fe_cb.write_text(
+            fe_cb.read_text().replace(
+                "waitFor: ['build-static-export']",
+                "waitFor: ['nonexistent-step']",
+            )
+        )
+    elif mutation == "remove_api_url_env":
+        fe_cb = tmp_path / "frontend" / "cloudbuild.yaml"
+        fe_cb.write_text(
+            fe_cb.read_text().replace(
+                "      - 'NEXT_PUBLIC_API_URL=${_NEXT_PUBLIC_API_URL}'\n",
+                "",
+            )
+        )
+    elif mutation == "remove_socket_url_env":
+        fe_cb = tmp_path / "frontend" / "cloudbuild.yaml"
+        fe_cb.write_text(
+            fe_cb.read_text().replace(
+                "      - 'NEXT_PUBLIC_SOCKET_URL=${_NEXT_PUBLIC_SOCKET_URL}'\n",
+                "",
+            )
+        )
+    elif mutation == "remove_lint_tokens_leaf":
+        pkg_path = tmp_path / "frontend" / "package.json"
+        pkg = json.loads(pkg_path.read_text())
+        pkg["scripts"]["lint:all"] = "npm run lint && npm run lint:css"
+        pkg_path.write_text(json.dumps(pkg, indent=2))
+    elif mutation == "remove_test_unit_leaf":
+        pkg_path = tmp_path / "frontend" / "package.json"
+        pkg = json.loads(pkg_path.read_text())
+        pkg["scripts"]["check"] = (
+            "npm run typecheck && npm run lint:all && npm run format:check"
+        )
+        pkg_path.write_text(json.dumps(pkg, indent=2))
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(VERIFY_RELEASE_CONFIGS_PATH),
+            "--repo-root",
+            str(tmp_path),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert expected_error_fragment in res.stderr
+
+
+def test_deploy_backend_workflow_invokes_shared_release_verifier():
+    if not DEPLOY_BACKEND_WORKFLOW_PATH.exists():
+        pytest.skip("deploy-backend.yml excluded from standalone container context")
+
+    cfg = yaml.safe_load(DEPLOY_BACKEND_WORKFLOW_PATH.read_text())
+    verify_steps = cfg["jobs"]["verify"]["steps"]
+    guardrail_step = next(
+        s
+        for s in verify_steps
+        if s.get("name")
+        == "Validate Cloud Build and GitHub workflow schemas and guardrails"
+    )
+    run_script = str(guardrail_step["run"])
+    assert "check-jsonschema" in run_script
+    assert "python scripts/verify_release_configs.py" in run_script
+    assert run_script.index("check-jsonschema") < run_script.index(
+        "python scripts/verify_release_configs.py"
+    )
