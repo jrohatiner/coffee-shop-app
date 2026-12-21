@@ -34,7 +34,6 @@ import {
   useSocketStatus,
 } from '../hooks/useSocket'
 import LiveSyncBanner from '../components/LiveSyncBanner'
-import Dashboard from '../pages/dashboard'
 import Inventory from '../pages/inventory'
 import Orders from '../pages/orders'
 import { clearToasts } from '../components/ui/use-toast'

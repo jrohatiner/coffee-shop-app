@@ -198,8 +198,8 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         assert ("user_id", "created_at", "id") not in before_orders
         assert ("user_id", "status", "created_at", "id") not in before_orders
 
-        backfill_checkouts = []
-        backfill_statements = []
+        backfill_checkouts: list[int] = []
+        backfill_statements: list[str] = []
 
         def _on_checkout(_dbapi_conn, _conn_record, _conn_proxy):
             backfill_checkouts.append(1)
@@ -294,6 +294,7 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         with warm_engine.begin() as conn:
             Base.metadata.create_all(bind=conn)
             ensure_indexes(bind_engine=conn)
+
         assert len(checkouts) == 1
         assert len(statements) == 29
         assert not any(
