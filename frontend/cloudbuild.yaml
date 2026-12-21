@@ -41,9 +41,6 @@ steps:
     dir: 'frontend'
     waitFor: ['validate-substitutions']
     entrypoint: 'bash'
-    env:
-      - 'NEXT_PUBLIC_API_URL=${_NEXT_PUBLIC_API_URL}'
-      - 'NEXT_PUBLIC_SOCKET_URL=${_NEXT_PUBLIC_SOCKET_URL}'
     args:
       - '-c'
       - |
