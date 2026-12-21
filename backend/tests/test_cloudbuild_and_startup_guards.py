@@ -1110,6 +1110,105 @@ def test_gitignore_tracks_env_example_and_docs_exist():
     assert "cloudbuild.yaml" in agents_text
 
 
+def test_deploy_pipelines_run_migration_job_before_service_deploy_and_abort_on_failure(
+    tmp_path,
+):
+    if not CLOUDBUILD_PATH.exists() or not DEPLOY_BACKEND_WORKFLOW_PATH.exists():
+        pytest.skip("deploy configs excluded from standalone container context")
+
+    wf = yaml.safe_load(DEPLOY_BACKEND_WORKFLOW_PATH.read_text())
+    wf_deploy_step = next(
+        s
+        for s in wf["jobs"]["deploy"]["steps"]
+        if s.get("name") == "Deploy attested digest to Cloud Run"
+    )
+    wf_run = wf_deploy_step["run"]
+    assert "gcloud run jobs deploy coffee-backend-migrate" in wf_run
+    assert "--command=python" in wf_run
+    assert "--args=-m,app.db_bootstrap" in wf_run
+    assert '--set-cloudsql-instances="$CLOUD_SQL_INSTANCE"' in wf_run
+    assert "gcloud run jobs execute coffee-backend-migrate" in wf_run
+    assert "--wait" in wf_run
+    assert wf_run.index("gcloud run jobs deploy coffee-backend-migrate") < wf_run.index(
+        "gcloud run jobs execute coffee-backend-migrate"
+    )
+    assert wf_run.index(
+        "gcloud run jobs execute coffee-backend-migrate"
+    ) < wf_run.index("gcloud run deploy coffee-backend")
+
+    # Execute the rendered cloudbuild deploy-cloud-run script against a stub gcloud
+    cfg = yaml.safe_load(CLOUDBUILD_PATH.read_text())
+    valid_subs = {
+        **cfg["substitutions"],
+        "_CLOUD_SQL_INSTANCE": "prod-coffee-123:us-central1:coffee-db",
+        "_BUILD_SERVICE_ACCOUNT": VALID_BUILD_SA,
+        "_RUN_SERVICE_ACCOUNT": VALID_RUN_SA,
+        "_DB_URL_SECRET": "coffee-db-url",
+        "_JWT_SECRET_NAME": "coffee-jwt-secret",
+    }
+    deploy_step = cfg["steps"][-1]
+    rendered_args = [_render_cloudbuild_arg(a, valid_subs) for a in deploy_step["args"]]
+    digest_file = tmp_path / "image-digest.txt"
+    digest_ref = (
+        "us-central1-docker.pkg.dev/prod-coffee-123/coffee-repo/coffee-backend"
+        "@sha256:" + "a" * 64
+    )
+    digest_file.write_text(digest_ref + "\n")
+    rendered_args[1] = rendered_args[1].replace(
+        "/workspace/image-digest.txt", str(digest_file)
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "gcloud.log"
+    stub_gcloud = bin_dir / "gcloud"
+    stub_gcloud.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{log_file}"\n'
+        'if [ "${FAIL_MIGRATE_EXECUTE:-0}" = "1" ] && '
+        '[[ "$*" == *"jobs execute coffee-backend-migrate"* ]]; then\n'
+        "  exit 42\n"
+        "fi\n"
+    )
+    stub_gcloud.chmod(0o755)
+
+    base_env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+
+    # 1. Success path: deploy job -> execute job --wait -> deploy service
+    ok = subprocess.run(
+        ["bash", *rendered_args],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stderr
+    calls = log_file.read_text().splitlines()
+    assert len(calls) == 3
+    assert calls[0].startswith("run jobs deploy coffee-backend-migrate ")
+    assert f"--image={digest_ref}" in calls[0]
+    assert "--set-cloudsql-instances=prod-coffee-123:us-central1:coffee-db" in calls[0]
+    assert "--command=python" in calls[0]
+    assert "--args=-m,app.db_bootstrap" in calls[0]
+    assert calls[1].startswith("run jobs execute coffee-backend-migrate ")
+    assert "--wait" in calls[1]
+    assert calls[2].startswith(f"run deploy coffee-backend --image={digest_ref} ")
+
+    # 2. Failure path: if migration job fails, coffee-backend service deploy is aborted
+    log_file.write_text("")
+    failed = subprocess.run(
+        ["bash", *rendered_args],
+        env={**base_env, "FAIL_MIGRATE_EXECUTE": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert failed.returncode == 42
+    failed_calls = log_file.read_text().splitlines()
+    assert len(failed_calls) == 2
+    assert not any("run deploy coffee-backend" in c for c in failed_calls)
+
+
 def _copy_release_config_tree(dest_root: Path) -> None:
     rel_paths = (
         Path("backend/cloudbuild.yaml"),

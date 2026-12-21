@@ -88,7 +88,6 @@ def reset_test_database(
                 if not product_id_nullable or not product_fk_set_null:
                     Base.metadata.drop_all(bind=conn)
             Base.metadata.create_all(bind=conn)
-            ensure_indexes(bind_engine=conn)
             conn.execute(
                 text(
                     "TRUNCATE TABLE order_items, orders, products, "
@@ -96,6 +95,7 @@ def reset_test_database(
                     "RESTART IDENTITY CASCADE"
                 )
             )
+        ensure_indexes(bind_engine=target_engine)
     else:
         with target_engine.begin() as conn:
             if drop_on_sqlite:

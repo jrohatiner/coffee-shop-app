@@ -1,6 +1,3 @@
-import base64
-import binascii
-import json
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, cast
@@ -20,8 +17,12 @@ from app.pagination import (
 )
 from app.pagination import (
     HAS_MORE_HEADER,
+    INVALID_CURSOR_DETAIL,
     LegacyPagination,
     apply_lookahead_page,
+    decode_cursor,
+    encode_cursor,
+    validate_cursor_id,
 )
 from app.pagination import (
     MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
@@ -53,44 +54,28 @@ def _encode_order_cursor(created_at: datetime, order_id: int) -> str:
         if created_at.tzinfo is None
         else created_at.astimezone(UTC)
     )
-    payload = json.dumps(
-        {"created_at": utc_dt.isoformat(), "id": order_id},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return encode_cursor({"created_at": utc_dt.isoformat(), "id": order_id})
 
 
 def _decode_order_cursor(cursor: str) -> tuple[datetime, int]:
-    if not cursor or cursor.strip() != cursor:
-        raise HTTPException(status_code=400, detail="Invalid cursor")
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
-        raise HTTPException(status_code=400, detail="Invalid cursor") from None
-
-    if not isinstance(data, dict) or set(data.keys()) != {"created_at", "id"}:
-        raise HTTPException(status_code=400, detail="Invalid cursor")
-
+    data = decode_cursor(
+        cursor,
+        expected_keys={"created_at", "id"},
+        status_code=400,
+    )
     raw_created_at = data.get("created_at")
-    raw_id = data.get("id")
-    if (
-        not isinstance(raw_created_at, str)
-        or isinstance(raw_id, bool)
-        or not isinstance(raw_id, int)
-        or raw_id <= 0
-    ):
-        raise HTTPException(status_code=400, detail="Invalid cursor")
+    if not isinstance(raw_created_at, str):
+        raise HTTPException(status_code=400, detail=INVALID_CURSOR_DETAIL)
+    order_id = validate_cursor_id(data.get("id"), status_code=400)
 
     try:
         parsed_dt = datetime.fromisoformat(raw_created_at)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid cursor") from None
+        raise HTTPException(status_code=400, detail=INVALID_CURSOR_DETAIL) from None
 
     if parsed_dt.tzinfo is not None:
         parsed_dt = parsed_dt.astimezone(UTC).replace(tzinfo=None)
-    return parsed_dt, raw_id
+    return parsed_dt, order_id
 
 
 DbSession = Annotated[Session, Depends(get_db)]

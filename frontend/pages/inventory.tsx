@@ -21,6 +21,7 @@ import {
 } from '../hooks/useLocalEchoSuppression'
 import { useSubmitGuard } from '../hooks/useSubmitGuard'
 import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
+import { useCursorPagination } from '../hooks/useCursorPagination'
 import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
 import type { Socket } from 'socket.io-client'
 import {
@@ -468,14 +469,17 @@ export default function Inventory() {
   const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [pagination, setPagination] = useState<{
-    page: number
-    cursorStack: (string | null)[]
-  }>({ page: 1, cursorStack: [null] })
-  const page = pagination.page
-  const currentCursor = pagination.cursorStack[page - 1] ?? null
-  const [hasMore, setHasMore] = useState<boolean>(false)
-  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const {
+    page,
+    currentCursor,
+    hasMore,
+    nextCursor,
+    applyHeaders: applyInventoryPaginationHeaders,
+    clearPageMeta: clearInventoryPaginationMeta,
+    reset: resetInventoryPagination,
+    rewindPage: rewindInventoryPage,
+    advancePage: advanceInventoryPage,
+  } = useCursorPagination()
   const [searchInput, setSearchInput] = useState<string>('')
   const [searchQuery, setSearchQuery] = useState<string>('')
   const pageSize = DEFAULT_INVENTORY_PAGE_SIZE
@@ -483,8 +487,8 @@ export default function Inventory() {
   const socketInstanceRef = useRef<Socket | null>(null)
   const productsRef = useRef<Product[]>(products)
   productsRef.current = products
-  const viewStateRef = useRef({ page, hasMore, nextCursor })
-  viewStateRef.current = { page, hasMore, nextCursor }
+  const viewStateRef = useRef({ page, hasMore, nextCursor, searchQuery })
+  viewStateRef.current = { page, hasMore, nextCursor, searchQuery }
   const draftsRef = useRef<Map<number, Partial<ProductDraft>>>(new Map())
   const productsHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const prevPageButtonRef = useRef<HTMLButtonElement>(null)
@@ -582,8 +586,7 @@ export default function Inventory() {
           if (!Array.isArray(r?.data)) {
             productsRef.current = []
             setProducts([])
-            setHasMore(false)
-            setNextCursor(null)
+            clearInventoryPaginationMeta()
             setLoadError('Invalid inventory response from server')
             setIsLoading(false)
             if (paginationHandoffRef.current) {
@@ -593,23 +596,12 @@ export default function Inventory() {
             return
           }
           const loadedProducts: Product[] = r.data
-          const headerHasMore =
-            r.headers?.['x-has-more'] ?? r.headers?.['X-Has-More']
-          const headerNextCursor =
-            r.headers?.['x-next-cursor'] ?? r.headers?.['X-Next-Cursor']
-          const more =
-            headerHasMore !== undefined
-              ? String(headerHasMore).toLowerCase() === 'true'
-              : loadedProducts.length === pageSize
           productsRef.current = loadedProducts
           setProducts(loadedProducts)
-          setHasMore(more)
-          setNextCursor(
-            more &&
-              typeof headerNextCursor === 'string' &&
-              headerNextCursor.length > 0
-              ? headerNextCursor
-              : null
+          applyInventoryPaginationHeaders(
+            r.headers,
+            loadedProducts.length,
+            pageSize
           )
           setLoadError(null)
           setIsLoading(false)
@@ -629,8 +621,7 @@ export default function Inventory() {
           const detail = getApiErrorDetail(err, fallback)
           productsRef.current = []
           setProducts([])
-          setHasMore(false)
-          setNextCursor(null)
+          clearInventoryPaginationMeta()
           setLoadError(detail.trim() || fallback)
           setIsLoading(false)
           if (paginationHandoffRef.current) {
@@ -639,7 +630,14 @@ export default function Inventory() {
           }
         })
     },
-    [currentCursor, inventoryRequest, pageSize, searchQuery]
+    [
+      applyInventoryPaginationHeaders,
+      clearInventoryPaginationMeta,
+      currentCursor,
+      inventoryRequest,
+      pageSize,
+      searchQuery,
+    ]
   )
 
   useEffect(() => {
@@ -649,12 +647,11 @@ export default function Inventory() {
       paginationHandoffRef.current?.cancel()
       paginationHandoffRef.current = null
       setSearchQuery(trimmed)
-      setNextCursor(null)
-      setPagination({ page: 1, cursorStack: [null] })
+      resetInventoryPagination()
     }, SEARCH_DEBOUNCE_MS)
     unrefTimer(timer)
     return () => clearTimeout(timer)
-  }, [searchInput, searchQuery])
+  }, [resetInventoryPagination, searchInput, searchQuery])
 
   const handleRetryLoad = useCallback(() => {
     load(true)
@@ -699,17 +696,11 @@ export default function Inventory() {
       productsRef.current = next
       setProducts(next)
       if (next.length === 0 && viewStateRef.current.page > 1) {
-        setPagination((prev) => {
-          const nextPage = Math.max(1, prev.page - 1)
-          return {
-            page: nextPage,
-            cursorStack: prev.cursorStack.slice(0, nextPage),
-          }
-        })
+        rewindInventoryPage()
       }
       remoteHandoff?.commit()
     },
-    [buildDeleteFocusTargets, prepareFocusHandoff]
+    [buildDeleteFocusTargets, prepareFocusHandoff, rewindInventoryPage]
   )
 
   const loadRef = useRef(load)
@@ -766,6 +757,42 @@ export default function Inventory() {
     }
   }, [socketStatus, user, load])
 
+  const reconcileCreatedProduct = useCallback(
+    (created: ProductItem): boolean => {
+      const {
+        page: currentPage,
+        hasMore: currentHasMore,
+        searchQuery: currentSearchQuery,
+      } = viewStateRef.current
+      const activeQuery = currentSearchQuery.trim().toLowerCase()
+      if (
+        activeQuery.length > 0 &&
+        !created.name.toLowerCase().includes(activeQuery)
+      ) {
+        return true
+      }
+      if (
+        currentPage === 1 &&
+        !currentHasMore &&
+        productsRef.current.length < pageSize
+      ) {
+        const next = reconcileProductsDelta(
+          productsRef.current,
+          {
+            updated: [created],
+            deleted_ids: [],
+          },
+          { appendUnseen: true }
+        )
+        productsRef.current = next
+        setProducts(next)
+        return true
+      }
+      return false
+    },
+    [pageSize]
+  )
+
   const createProduct = useCallback(
     async (payload: { name: string; price: number; stock: number }) => {
       const stockEchoToken = shouldTrackLocalEcho(socketInstanceRef.current)
@@ -778,17 +805,19 @@ export default function Inventory() {
         if (created) {
           stockEcho.arm(stockEchoToken)
           setLoadError(null)
+          if (!reconcileCreatedProduct(created)) {
+            await load()
+          }
         } else {
           stockEcho.disarm(stockEchoToken)
-          load()
+          await load()
         }
-        await load()
       } catch (e) {
         stockEcho.disarm(stockEchoToken)
         throw e
       }
     },
-    [load, stockEcho]
+    [load, reconcileCreatedProduct, stockEcho]
   )
 
   const handleCreated = useCallback(
@@ -799,10 +828,14 @@ export default function Inventory() {
           stockEcho.armImmediate()
         }
         setLoadError(null)
+        if (!reconcileCreatedProduct(parsed)) {
+          load()
+        }
+        return
       }
       load()
     },
-    [load, stockEcho]
+    [load, reconcileCreatedProduct, stockEcho]
   )
 
   const save = useCallback(
@@ -891,13 +924,7 @@ export default function Inventory() {
           activeDeleteHandoffIdsRef.current.delete(id)
           setPendingDeleteProduct(null)
           if (next.length === 0 && viewStateRef.current.page > 1) {
-            setPagination((prev) => {
-              const nextPage = Math.max(1, prev.page - 1)
-              return {
-                page: nextPage,
-                cursorStack: prev.cursorStack.slice(0, nextPage),
-              }
-            })
+            rewindInventoryPage()
           }
           handoff.commit()
           toast({ title: 'Product deleted' })
@@ -921,7 +948,13 @@ export default function Inventory() {
         })
       }
     },
-    [buildDeleteFocusTargets, load, prepareFocusHandoff, stockEcho]
+    [
+      buildDeleteFocusTargets,
+      load,
+      prepareFocusHandoff,
+      rewindInventoryPage,
+      stockEcho,
+    ]
   )
 
   const handleConfirmDeleteProduct = useCallback(async () => {
@@ -941,9 +974,8 @@ export default function Inventory() {
     handoffFocus(clearSearchButtonRef, '#inventory-search')
     setSearchInput('')
     setSearchQuery('')
-    setNextCursor(null)
-    setPagination({ page: 1, cursorStack: [null] })
-  }, [handoffFocus])
+    resetInventoryPagination()
+  }, [handoffFocus, resetInventoryPagination])
 
   const handlePrevPage = useCallback(() => {
     if (viewStateRef.current.page <= 1) return
@@ -952,14 +984,8 @@ export default function Inventory() {
       prevPageButtonRef,
       () => [nextPageButtonRef, productsHeadingRef, '#products-heading']
     )
-    setPagination((prev) => {
-      const nextPage = Math.max(1, prev.page - 1)
-      return {
-        page: nextPage,
-        cursorStack: prev.cursorStack.slice(0, nextPage),
-      }
-    })
-  }, [prepareFocusHandoff])
+    rewindInventoryPage()
+  }, [prepareFocusHandoff, rewindInventoryPage])
 
   const handleNextPage = useCallback(() => {
     const cursorToUse = viewStateRef.current.nextCursor
@@ -969,11 +995,8 @@ export default function Inventory() {
       nextPageButtonRef,
       () => [prevPageButtonRef, productsHeadingRef, '#products-heading']
     )
-    setPagination((prev) => ({
-      page: prev.page + 1,
-      cursorStack: [...prev.cursorStack.slice(0, prev.page), cursorToUse],
-    }))
-  }, [prepareFocusHandoff])
+    advanceInventoryPage(cursorToUse)
+  }, [advanceInventoryPage, prepareFocusHandoff])
 
   if (!user) return null
 
