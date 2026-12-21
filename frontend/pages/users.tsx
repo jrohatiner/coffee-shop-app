@@ -255,6 +255,7 @@ export default function Users() {
   usersRef.current = users
   const viewStateRef = useRef({ page, pageSize, hasMore, nextCursor })
   viewStateRef.current = { page, pageSize, hasMore, nextCursor }
+  const isAdvancingPageRef = useRef(false)
   const existingUsersHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const prevPageButtonRef = useRef<HTMLButtonElement>(null)
   const nextPageButtonRef = useRef<HTMLButtonElement>(null)
@@ -262,7 +263,6 @@ export default function Users() {
   const deleteButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
   const confirmDeleteButtonRef = useRef<HTMLButtonElement>(null)
   const isDeletingRef = useRef(false)
-  const isAdvancingPageRef = useRef(false)
   const { prepareFocusHandoff } = useFocusHandoff()
 
   const registerDeleteButton = useCallback(

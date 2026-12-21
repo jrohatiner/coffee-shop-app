@@ -625,6 +625,7 @@ export default function Dashboard() {
         <h1 className="text-2xl font-bold text-ink-primary">Dashboard</h1>
         <Button
           type="button"
+          variant="primary"
           onClick={handleRefresh}
           isLoading={isRefreshing}
           loadingText="Refreshing..."

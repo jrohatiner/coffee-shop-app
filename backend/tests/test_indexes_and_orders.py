@@ -236,7 +236,6 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         finally:
             event.remove(legacy_engine, "checkout", _on_checkout)
             event.remove(legacy_engine, "before_cursor_execute", _on_execute)
-
         inspector = inspect(legacy_engine)
         assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} >= {
             ("user_id",),
