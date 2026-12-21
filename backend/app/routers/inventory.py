@@ -15,11 +15,16 @@ from app.pagination import (
     DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
 )
 from app.pagination import (
-    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+    HAS_MORE_HEADER,
+    NEXT_CURSOR_HEADER,
+    LegacyPagination,
+    apply_lookahead_page,
 )
 from app.pagination import (
-    Pagination,
-    apply_lookahead_page,
+    MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
+)
+from app.pagination import (
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
 from app.websockets import (
     STOCK_ROOMS,
@@ -187,17 +192,17 @@ def get_inventory(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
-    pagination: Pagination,
-    cursor: Annotated[
-        str | None,
-        Query(
-            description="Opaque keyset cursor returned in X-Next-Cursor",
-        ),
-    ] = None,
+    pagination: LegacyPagination,
     q: Annotated[
         str | None,
         Query(
             description="Optional case-insensitive product name search filter",
+        ),
+    ] = None,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Opaque keyset cursor returned in X-Next-Cursor",
         ),
     ] = None,
 ) -> list[models.Product]:
@@ -223,9 +228,9 @@ def get_inventory(
         ordered_stmt = ordered_stmt.offset(pagination.offset)
     rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
     page_rows = apply_lookahead_page(rows, pagination.limit, response)
-    if response.headers.get("X-Has-More") == "true" and page_rows:
+    if response.headers.get(HAS_MORE_HEADER) == "true" and page_rows:
         last_row = page_rows[-1]
-        response.headers["X-Next-Cursor"] = _encode_product_cursor(
+        response.headers[NEXT_CURSOR_HEADER] = _encode_product_cursor(
             last_row.name, last_row.id
         )
     return page_rows
