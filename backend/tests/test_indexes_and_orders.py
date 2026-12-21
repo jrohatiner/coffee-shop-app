@@ -198,8 +198,8 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         assert ("user_id", "created_at", "id") not in before_orders
         assert ("user_id", "status", "created_at", "id") not in before_orders
 
-        backfill_checkouts = []
-        backfill_statements = []
+        backfill_checkouts: list[int] = []
+        backfill_statements: list[str] = []
 
         def _on_checkout(_dbapi_conn, _conn_record, _conn_proxy):
             backfill_checkouts.append(1)
