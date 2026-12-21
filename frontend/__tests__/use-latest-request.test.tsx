@@ -334,7 +334,7 @@ describe('Interactive view AbortController adoption', () => {
     await act(async () => {
       tracker.requests[1].deferred.resolve({
         data: page1Products,
-        headers: { 'x-has-more': 'true' },
+        headers: { 'x-has-more': 'true', 'x-next-cursor': 'cursor-page-2' },
       })
       await flushPromises()
     })
@@ -491,7 +491,10 @@ describe('Interactive view AbortController adoption', () => {
     await act(async () => {
       tracker.requests[0].deferred.resolve({
         data: page1Users,
-        headers: { 'x-has-more': 'true' },
+        headers: {
+          'x-has-more': 'true',
+          'x-next-cursor': 'cursor-users-page-2',
+        },
       })
       await flushPromises()
     })

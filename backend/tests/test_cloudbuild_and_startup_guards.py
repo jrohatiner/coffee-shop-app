@@ -814,6 +814,132 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert "python -m compileall -q backend" in schema_run
 
 
+def _normalize_job_needs(raw_needs: object) -> list[str]:
+    if raw_needs is None:
+        return []
+    if isinstance(raw_needs, str):
+        return [raw_needs]
+    assert isinstance(raw_needs, list) and all(
+        isinstance(item, str) for item in raw_needs
+    ), f"Unexpected needs declaration: {raw_needs!r}"
+    return list(raw_needs)
+
+
+def test_ci_workflow_job_graph_and_ci_gate_coverage():
+    if not CI_WORKFLOW_PATH.exists():
+        pytest.skip("ci.yml excluded from standalone container context")
+    cfg = yaml.safe_load(CI_WORKFLOW_PATH.read_text())
+    assert isinstance(cfg, dict)
+
+    jobs = cfg.get("jobs", {})
+    assert isinstance(jobs, dict) and jobs
+    defined_job_ids = set(jobs.keys())
+
+    # Every `needs` reference must resolve to a defined job ID and form a DAG.
+    graph: dict[str, list[str]] = {}
+    for job_id, job_cfg in jobs.items():
+        assert isinstance(job_cfg, dict)
+        needs_list = _normalize_job_needs(job_cfg.get("needs"))
+        assert len(needs_list) == len(set(needs_list)), (
+            f"Duplicate needs entries in job {job_id!r}: {needs_list}"
+        )
+        for dep in needs_list:
+            assert dep in defined_job_ids, (
+                f"Job {job_id!r} references undefined needs target {dep!r}"
+            )
+            assert dep != job_id, f"Job {job_id!r} cannot depend on itself"
+        graph[job_id] = needs_list
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def _check_acyclic(node: str) -> None:
+        if node in visited:
+            return
+        assert node not in visiting, f"Cycle detected in CI workflow DAG at {node!r}"
+        visiting.add(node)
+        for dep in graph[node]:
+            _check_acyclic(dep)
+        visiting.remove(node)
+        visited.add(node)
+
+    for job_id in graph:
+        _check_acyclic(job_id)
+
+    # `ci-gate` must run with `if: always()`, depend on every non-gate job,
+    # and check every upstream `needs.<job>.result`.
+    assert "ci-gate" in jobs
+    ci_gate = jobs["ci-gate"]
+    assert ci_gate.get("if") == "always()"
+
+    non_gate_jobs = [job_id for job_id in jobs if job_id != "ci-gate"]
+    gate_needs = _normalize_job_needs(ci_gate.get("needs"))
+    assert set(gate_needs) == set(non_gate_jobs), (
+        f"ci-gate needs {gate_needs!r} must match non-gate jobs {non_gate_jobs!r}"
+    )
+
+    gate_steps = ci_gate.get("steps", [])
+    assert isinstance(gate_steps, list) and len(gate_steps) >= 1
+    verify_step = gate_steps[0]
+    step_env = verify_step.get("env", {})
+    assert isinstance(step_env, dict)
+    step_run = str(verify_step.get("run", ""))
+
+    needs_result_pattern = re.compile(
+        r"\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}"
+    )
+    env_job_to_var: dict[str, str] = {}
+    for env_key, env_val in step_env.items():
+        match = needs_result_pattern.fullmatch(str(env_val).strip())
+        assert match is not None, (
+            f"Unexpected ci-gate env mapping {env_key}={env_val!r}"
+        )
+        referenced_job = match.group(1)
+        assert referenced_job in set(non_gate_jobs), (
+            f"ci-gate env {env_key} references non-upstream job {referenced_job!r}"
+        )
+        env_job_to_var[referenced_job] = str(env_key)
+
+    assert set(env_job_to_var.keys()) == set(non_gate_jobs), (
+        f"ci-gate env must map needs.<job>.result for all non-gate jobs: "
+        f"expected {sorted(non_gate_jobs)}, got {sorted(env_job_to_var)}"
+    )
+
+    for job_id in non_gate_jobs:
+        env_var = env_job_to_var[job_id]
+        assert f'"{job_id}:${{{env_var}}}"' in step_run, (
+            f"ci-gate verification loop must check {job_id}:${{{env_var}}}"
+        )
+
+    # Behavioral check: gate script succeeds only when every upstream job succeeds.
+    all_success_env = {
+        "PATH": "/usr/bin:/bin",
+        **{env_var: "success" for env_var in env_job_to_var.values()},
+    }
+    ok_res = subprocess.run(
+        ["bash", "-c", step_run],
+        env=all_success_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok_res.returncode == 0, ok_res.stderr
+
+    for failing_job, failing_var in env_job_to_var.items():
+        fail_env = {**all_success_env, failing_var: "failure"}
+        fail_res = subprocess.run(
+            ["bash", "-c", step_run],
+            env=fail_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert fail_res.returncode != 0, (
+            f"ci-gate script should fail when {failing_job} ({failing_var}) fails"
+        )
+        assert failing_job in fail_res.stderr
+
+
 def test_deploy_frontend_workflow_retry_safe_artifact_promotion():
     if not DEPLOY_FRONTEND_WORKFLOW_PATH.exists():
         pytest.skip("deploy-frontend.yml excluded from standalone container context")
