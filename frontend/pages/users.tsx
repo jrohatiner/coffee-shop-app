@@ -232,50 +232,6 @@ export const UserRow = memo(function UserRow({
   )
 })
 
-export const UsersPagination = memo(function UsersPagination({
-  page,
-  usersCount,
-  hasMore,
-  onPrevPage,
-  onNextPage,
-  prevButtonRef,
-  nextButtonRef,
-}: {
-  page: number
-  usersCount: number
-  hasMore: boolean
-  onPrevPage: () => void
-  onNextPage: () => void
-  prevButtonRef?: RefObject<HTMLButtonElement>
-  nextButtonRef?: RefObject<HTMLButtonElement>
-}) {
-  return (
-    <div className="flex items-center justify-between pt-2">
-      <div role="status" aria-live="polite" className="text-sm text-ink-muted">
-        Page {page} · Showing {usersCount} {usersCount === 1 ? 'user' : 'users'}
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          ref={prevButtonRef}
-          disabled={page <= 1}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onPrevPage}
-        >
-          Previous
-        </Button>
-        <Button
-          ref={nextButtonRef}
-          disabled={!hasMore}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onNextPage}
-        >
-          Next
-        </Button>
-      </div>
-    </div>
-  )
-})
-
 export default function Users() {
   const user = useManagerGuard()
   const userKey = user ? (user.sub ?? true) : null
