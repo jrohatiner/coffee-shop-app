@@ -221,10 +221,9 @@ def get_inventory(
     ordered_stmt = stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
     if cursor is None and pagination.offset > 0:
         ordered_stmt = ordered_stmt.offset(pagination.offset)
-
     rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
     page_rows = apply_lookahead_page(rows, pagination.limit, response)
-    if len(rows) > pagination.limit and page_rows:
+    if response.headers.get("X-Has-More") == "true" and page_rows:
         last_row = page_rows[-1]
         response.headers["X-Next-Cursor"] = _encode_product_cursor(
             last_row.name, last_row.id
