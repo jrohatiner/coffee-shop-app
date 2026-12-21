@@ -1242,7 +1242,7 @@ export default function Orders() {
       if (append && !productsNextCursorRef.current) {
         return Promise.resolve()
       }
-      const seq = ++productsSeqRef.current
+      const { signal, isCurrent, settle } = productsRequest.begin()
       if (append) {
         setIsLoadingMoreProducts(true)
       } else {

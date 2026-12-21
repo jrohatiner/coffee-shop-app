@@ -633,7 +633,7 @@ def test_batch_sales_delta_upsert_compiles_for_sqlite_and_postgresql():
             assert f"sales_delta_{idx}" in compiled.params
 
     pg_single = str(
-        sales_rollups._UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
+        sales_rollups._BATCH_UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
     )
     assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_single
 

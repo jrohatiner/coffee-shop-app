@@ -16,12 +16,18 @@ from app.pagination import (
     DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
 )
 from app.pagination import (
+    MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
+)
+from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+)
+from app.pagination import (
+    LegacyPagination,
+    apply_lookahead_page,
 )
 
 router = APIRouter()
 
-MAX_LEGACY_OFFSET = 1000
 _DEFAULT_GET_PASSWORD_HASH = get_password_hash
 
 
@@ -137,24 +143,7 @@ def list_users(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
-    limit: Annotated[
-        int,
-        Query(
-            ge=1,
-            le=MAX_PAGE_SIZE,
-            description=f"Maximum number of users to return (1..{MAX_PAGE_SIZE})",
-        ),
-    ] = DEFAULT_PAGE_SIZE,
-    offset: Annotated[
-        int,
-        Query(
-            ge=0,
-            le=MAX_LEGACY_OFFSET,
-            description=(
-                f"Legacy offset (0..{MAX_LEGACY_OFFSET}); prefer cursor pagination"
-            ),
-        ),
-    ] = 0,
+    pagination: LegacyPagination,
     cursor: Annotated[
         str | None,
         Query(
@@ -164,7 +153,7 @@ def list_users(
 ) -> list[models.User]:
     if not current_user.is_manager:
         raise HTTPException(403, "Only managers can view users")
-    if cursor is not None and offset > 0:
+    if cursor is not None and pagination.offset > 0:
         raise HTTPException(
             status_code=400,
             detail="Cannot combine 'cursor' with non-zero 'offset'",
@@ -182,14 +171,12 @@ def list_users(
         stmt = stmt.where(models.User.id > cursor_id)
 
     ordered_stmt = stmt.order_by(models.User.id.asc())
-    if cursor is None and offset > 0:
-        ordered_stmt = ordered_stmt.offset(offset)
+    if cursor is None and pagination.offset > 0:
+        ordered_stmt = ordered_stmt.offset(pagination.offset)
 
-    rows = list(db.scalars(ordered_stmt.limit(limit + 1)).all())
-    has_more = len(rows) > limit
-    page_rows = rows[:limit]
-    response.headers["X-Has-More"] = "true" if has_more else "false"
-    if has_more and page_rows:
+    rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
+    page_rows = apply_lookahead_page(rows, pagination.limit, response)
+    if response.headers.get("X-Has-More") == "true" and page_rows:
         response.headers["X-Next-Cursor"] = _encode_user_cursor(page_rows[-1].id)
     return page_rows
 

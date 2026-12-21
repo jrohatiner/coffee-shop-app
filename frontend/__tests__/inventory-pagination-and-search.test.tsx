@@ -195,6 +195,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       // Initial request is bounded to limit=20 with no offset or cursor
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
       expect(renderer.root.findAllByType(RowType)).toHaveLength(20)
 
@@ -221,6 +222,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
         params: { limit: 20, cursor: '20' },
+        signal: expect.any(AbortSignal),
       })
       expect(renderer.root.findAllByType(RowType)).toHaveLength(5)
       expect(findButtonByLabel(renderer.root, 'Previous').props.disabled).toBe(
@@ -266,6 +268,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
       const restoredRow = renderer.root
         .findAllByType(RowType)
@@ -281,6 +284,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       })
       expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
         params: { limit: 20, cursor: '20' },
+        signal: expect.any(AbortSignal),
       })
       const searchInput = renderer.root.find(
         (n) => n.type === 'input' && n.props.id === 'inventory-search'
@@ -295,6 +299,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
         params: { limit: 20, q: 'latte' },
+        signal: expect.any(AbortSignal),
       })
       const latteRows = renderer.root.findAllByType(RowType)
       expect(latteRows.length).toBeGreaterThan(0)
@@ -339,6 +344,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       // Bounded initial product fetch (limit=20, no offset or cursor)
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20 },
+        signal: expect.any(AbortSignal),
       })
 
       // Add first product to cart
@@ -364,6 +370,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
       })
       expect(mockApi.get).toHaveBeenCalledWith('/inventory/', {
         params: { limit: 20, cursor: '20' },
+        signal: expect.any(AbortSignal),
       })
 
       // Search for "latte" -> resets cursor and replaces picker slice with matching items while keeping firstProduct visible in CartSummary!
@@ -380,6 +387,7 @@ describe('Server-side inventory pagination and search on staff pages', () => {
 
       expect(mockApi.get).toHaveBeenLastCalledWith('/inventory/', {
         params: { limit: 20, q: 'latte' },
+        signal: expect.any(AbortSignal),
       })
       expect(
         renderer.root.findByType('ul').findAllByType('li').map(getText)

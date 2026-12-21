@@ -17,6 +17,10 @@ from app.pagination import (
 from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
+from app.pagination import (
+    Pagination,
+    apply_lookahead_page,
+)
 from app.websockets import (
     STOCK_ROOMS,
     enqueue_broadcast,
@@ -183,21 +187,7 @@ def get_inventory(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
-    limit: Annotated[
-        int,
-        Query(
-            ge=1,
-            le=MAX_PAGE_SIZE,
-            description=f"Maximum number of products to return (1..{MAX_PAGE_SIZE})",
-        ),
-    ] = DEFAULT_PAGE_SIZE,
-    offset: Annotated[
-        int,
-        Query(
-            ge=0,
-            description="Number of products to skip (must be >= 0)",
-        ),
-    ] = 0,
+    pagination: Pagination,
     cursor: Annotated[
         str | None,
         Query(
@@ -211,7 +201,7 @@ def get_inventory(
         ),
     ] = None,
 ) -> list[models.Product]:
-    if cursor is not None and offset > 0:
+    if cursor is not None and pagination.offset > 0:
         raise HTTPException(
             status_code=422,
             detail="Cannot combine 'cursor' with non-zero 'offset'",
@@ -229,13 +219,11 @@ def get_inventory(
         )
 
     ordered_stmt = stmt.order_by(models.Product.name.asc(), models.Product.id.asc())
-    if cursor is None and offset > 0:
-        ordered_stmt = ordered_stmt.offset(offset)
-    rows = list(db.scalars(ordered_stmt.limit(limit + 1)).all())
-    has_more = len(rows) > limit
-    page_rows = rows[:limit]
-    response.headers["X-Has-More"] = "true" if has_more else "false"
-    if has_more and page_rows:
+    if cursor is None and pagination.offset > 0:
+        ordered_stmt = ordered_stmt.offset(pagination.offset)
+    rows = db.scalars(ordered_stmt.limit(pagination.fetch_limit)).all()
+    page_rows = apply_lookahead_page(rows, pagination.limit, response)
+    if response.headers.get("X-Has-More") == "true" and page_rows:
         last_row = page_rows[-1]
         response.headers["X-Next-Cursor"] = _encode_product_cursor(
             last_row.name, last_row.id
