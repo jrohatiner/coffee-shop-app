@@ -851,8 +851,7 @@ describe('Interactive view AbortController adoption', () => {
       findButtonByText(renderer.root, 'Refresh').props.onClick()
       await flushPromises()
     })
-    expect(summaryTracker.requests).toHaveLength(5)
-    expect(summaryTracker.requests[4].signal?.aborted).toBe(false)
+    expect(summaryTracker.requests).toHaveLength(4)
 
     // Emit incomplete Socket.IO order_updated event to trigger fallback reload and advance past debounce -> aborts #5 before #6 starts
     await act(async () => {

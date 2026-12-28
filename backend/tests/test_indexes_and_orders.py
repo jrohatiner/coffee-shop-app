@@ -39,6 +39,7 @@ from sqlalchemy import (  # noqa: E402
     String,
     Table,
     event,
+    func,
     inspect,
     select,
     text,
@@ -87,40 +88,53 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
         "sales_rollup_outbox",
     }
 
-    order_indexes = inspector.get_indexes("orders")
-    order_index_cols = {tuple(idx["column_names"]) for idx in order_indexes}
-    order_index_by_name = {
-        idx["name"]: tuple(idx["column_names"]) for idx in order_indexes
+    expected_indexes_by_table: dict[str, dict[str, tuple[str, ...]]] = {
+        "users": {
+            "ix_users_username": ("username",),
+        },
+        "products": {
+            "ix_products_name": ("name",),
+            "ix_products_name_id": ("name", "id"),
+        },
+        "orders": {
+            "ix_orders_created_at_id": ("created_at", "id"),
+            "ix_orders_status_created_at_id": ("status", "created_at", "id"),
+            "ix_orders_user_id_created_at_id": ("user_id", "created_at", "id"),
+            "ix_orders_user_id_status_created_at_id": (
+                "user_id",
+                "status",
+                "created_at",
+                "id",
+            ),
+        },
+        "order_items": {
+            "ix_order_items_order_id": ("order_id",),
+            "ix_order_items_product_id_order_id_quantity": (
+                "product_id",
+                "order_id",
+                "quantity",
+            ),
+        },
+        "sales_reports": {
+            "ix_sales_reports_report_type_created_at": ("report_type", "created_at"),
+        },
+        "sales_rollup_outbox": {
+            "ix_sales_rollup_outbox_event_type_id": ("event_type", "id"),
+        },
     }
-    assert ("user_id",) in order_index_cols
-    assert ("created_at",) in order_index_cols
-    assert ("created_at", "id") in order_index_cols
-    assert ("status", "created_at") in order_index_cols
-    assert ("status", "created_at", "id") in order_index_cols
-    assert ("user_id", "created_at", "id") in order_index_cols
-    assert ("user_id", "status", "created_at", "id") in order_index_cols
-    assert order_index_by_name["ix_orders_created_at_id"] == ("created_at", "id")
-    assert order_index_by_name["ix_orders_status_created_at_id"] == (
-        "status",
-        "created_at",
-        "id",
-    )
-    assert order_index_by_name["ix_orders_user_id_created_at_id"] == (
-        "user_id",
-        "created_at",
-        "id",
-    )
-    assert order_index_by_name["ix_orders_user_id_status_created_at_id"] == (
-        "user_id",
-        "status",
-        "created_at",
-        "id",
-    )
-
-    order_item_index_cols = {
-        tuple(idx["column_names"]) for idx in inspector.get_indexes("order_items")
+    retired_legacy_indexes = {
+        "ix_users_id",
+        "ix_products_id",
+        "ix_orders_id",
+        "ix_orders_created_at",
+        "ix_orders_status_created_at",
+        "ix_orders_user_id",
+        "ix_order_items_id",
+        "ix_order_items_product_id",
+        "ix_sales_reports_id",
     }
-    assert ("order_id",) in order_item_index_cols
+    assert ("order_id",) not in order_item_index_cols
+    assert ("order_id", "product_id", "quantity") in order_item_index_cols
     assert ("product_id",) in order_item_index_cols
     assert ("product_id", "order_id", "quantity") in order_item_index_cols
 
@@ -191,16 +205,39 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                     "VALUES (1, 1, 'completed', '2026-05-01 10:00:00.000000')"
                 )
             )
+            # Seed legacy redundant primary-key and prefix indexes
+            conn.execute(text("CREATE INDEX ix_users_id ON users (id)"))
+            conn.execute(text("CREATE INDEX ix_products_id ON products (id)"))
+            conn.execute(text("CREATE INDEX ix_orders_id ON orders (id)"))
+            conn.execute(
+                text("CREATE INDEX ix_orders_created_at ON orders (created_at)")
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX ix_orders_status_created_at "
+                    "ON orders (status, created_at)"
+                )
+            )
+            conn.execute(text("CREATE INDEX ix_orders_user_id ON orders (user_id)"))
+            conn.execute(text("CREATE INDEX ix_order_items_id ON order_items (id)"))
+            conn.execute(
+                text(
+                    "CREATE INDEX ix_order_items_product_id ON order_items (product_id)"
+                )
+            )
 
         # Base.metadata.create_all alone skips indexes on pre-existing tables
         Base.metadata.create_all(bind=legacy_engine)
+        with legacy_engine.begin() as conn:
+            conn.execute(text("CREATE INDEX ix_sales_reports_id ON sales_reports (id)"))
         before_orders = {
-            tuple(idx["column_names"])
-            for idx in inspect(legacy_engine).get_indexes("orders")
+            idx["name"] for idx in inspect(legacy_engine).get_indexes("orders")
         }
-        assert ("status", "created_at") not in before_orders
-        assert ("user_id", "created_at", "id") not in before_orders
-        assert ("user_id", "status", "created_at", "id") not in before_orders
+        assert "ix_orders_status_created_at" in before_orders
+        assert "ix_orders_created_at_id" not in before_orders
+        assert "ix_orders_status_created_at_id" not in before_orders
+        assert "ix_orders_user_id_created_at_id" not in before_orders
+        assert "ix_orders_user_id_status_created_at_id" not in before_orders
 
         backfill_checkouts: list[int] = []
         backfill_statements: list[str] = []
@@ -223,7 +260,33 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                 .upper()
                 .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             ]
-            assert len(created_ddl) == 17
+            dropped_ddl = [
+                stmt
+                for stmt in backfill_statements
+                if stmt.lstrip().upper().startswith("DROP INDEX")
+            ]
+            assert len(created_ddl) == 9
+            assert len(dropped_ddl) == 9
+
+            # Composite supersets are created before legacy prefix indexes are dropped
+            def _stmt_pos(needle: str) -> int:
+                for pos, stmt in enumerate(backfill_statements):
+                    if needle in stmt:
+                        return pos
+                raise AssertionError(f"Expected statement containing {needle!r}")
+
+            assert _stmt_pos("CREATE INDEX ix_orders_created_at_id") < _stmt_pos(
+                "DROP INDEX IF EXISTS ix_orders_created_at"
+            )
+            assert _stmt_pos("CREATE INDEX ix_orders_status_created_at_id") < _stmt_pos(
+                "DROP INDEX IF EXISTS ix_orders_status_created_at"
+            )
+            assert _stmt_pos(
+                "CREATE INDEX ix_orders_user_id_created_at_id"
+            ) < _stmt_pos("DROP INDEX IF EXISTS ix_orders_user_id")
+            assert _stmt_pos(
+                "CREATE INDEX ix_order_items_product_id_order_id_quantity"
+            ) < _stmt_pos("DROP INDEX IF EXISTS ix_order_items_product_id")
 
             backfill_checkouts.clear()
             backfill_statements.clear()
@@ -233,18 +296,33 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
             assert not any(
                 stmt.lstrip()
                 .upper()
-                .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
+                .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX", "DROP INDEX"))
                 for stmt in backfill_statements
             )
         finally:
             event.remove(legacy_engine, "checkout", _on_checkout)
             event.remove(legacy_engine, "before_cursor_execute", _on_execute)
         inspector = inspect(legacy_engine)
-        assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} >= {
-            ("user_id",),
-            ("created_at",),
+        retired_legacy_indexes = {
+            "ix_users_id",
+            "ix_products_id",
+            "ix_orders_id",
+            "ix_orders_created_at",
+            "ix_orders_status_created_at",
+            "ix_orders_user_id",
+            "ix_order_items_id",
+            "ix_order_items_product_id",
+            "ix_sales_reports_id",
+        }
+        all_reflected_names = {
+            idx["name"]
+            for table_name in Base.metadata.tables
+            for idx in inspector.get_indexes(table_name)
+        }
+        assert retired_legacy_indexes.isdisjoint(all_reflected_names)
+        assert len(all_reflected_names) == 11
+        assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} == {
             ("created_at", "id"),
-            ("status", "created_at"),
             ("status", "created_at", "id"),
             ("user_id", "created_at", "id"),
             ("user_id", "status", "created_at", "id"),
@@ -252,7 +330,7 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         assert {
             tuple(i["column_names"]) for i in inspector.get_indexes("order_items")
         } >= {
-            ("order_id",),
+            ("order_id", "product_id", "quantity"),
             ("product_id",),
             ("product_id", "order_id", "quantity"),
         }
@@ -283,12 +361,12 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ):
             statements.append(statement)
 
-        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 27 queries
+        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 18 queries
         ensure_indexes(bind_engine=warm_engine)
         assert len(checkouts) == 1
-        assert len(statements) == 27
+        assert len(statements) == 18
         assert not any(
-            stmt.lstrip().upper().startswith("CREATE") for stmt in statements
+            stmt.lstrip().upper().startswith(("CREATE", "DROP")) for stmt in statements
         )
 
         # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
@@ -299,9 +377,9 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
             ensure_indexes(bind_engine=conn)
 
         assert len(checkouts) == 1
-        assert len(statements) == 33
+        assert len(statements) == 24
         assert not any(
-            stmt.lstrip().upper().startswith("CREATE") for stmt in statements
+            stmt.lstrip().upper().startswith(("CREATE", "DROP")) for stmt in statements
         )
 
 
@@ -484,135 +562,193 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
         engine,
         _,
     ):
-        target_day = date(2026, 11, 18)
-        start_dt = datetime.combine(target_day, time.min)
-        next_day_dt = start_dt + timedelta(days=1)
+        db = SessionLocal()
+        try:
+            target_day = date(2026, 11, 18)
+            start_dt = datetime.combine(target_day, time.min)
+            next_day_dt = start_dt + timedelta(days=1)
 
-        queries: dict[str, Select[Any]] = {
-            "dashboard_recent_orders": (
-                select(models.Order).order_by(models.Order.created_at.desc()).limit(10)
-            ),
-            "orders_by_status": (
-                select(models.Order).where(models.Order.status == "pending")
-            ),
-            "orders_by_date_range": (
-                select(models.Order).where(
-                    models.Order.created_at >= start_dt,
-                    models.Order.created_at < next_day_dt,
-                )
-            ),
-            "orders_by_status_and_date_range": (
-                select(models.Order).where(
-                    models.Order.status == "pending",
-                    models.Order.created_at >= start_dt,
-                    models.Order.created_at < next_day_dt,
-                )
-            ),
-            "order_items_by_order_id": (
-                select(models.OrderItem).where(models.OrderItem.order_id == 1)
-            ),
-            "inventory_order_items_by_product_id": (
-                select(models.OrderItem)
-                .where(models.OrderItem.product_id == 1)
-                .limit(1)
-            ),
-            "users_fk_orders_by_user_id": (
-                select(models.Order.id).where(models.Order.user_id == 1)
-            ),
-            "staff_orders_unfiltered": (
+            total_price_subquery = (
                 select(
-                    models.Order.id,
-                    models.Order.status,
-                    models.Order.created_at,
+                    func.coalesce(
+                        func.sum(models.OrderItem.quantity * models.Product.price),
+                        0.0,
+                    )
                 )
-                .where(models.Order.user_id == 1)
-                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                .offset(0)
-                .limit(21)
-            ),
-            "staff_orders_by_date_range": (
-                select(
-                    models.Order.id,
-                    models.Order.status,
-                    models.Order.created_at,
-                )
-                .where(
-                    models.Order.user_id == 1,
-                    models.Order.created_at >= start_dt,
-                    models.Order.created_at < next_day_dt,
-                )
-                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                .offset(0)
-                .limit(21)
-            ),
-            "staff_orders_by_status": (
-                select(
-                    models.Order.id,
-                    models.Order.status,
-                    models.Order.created_at,
-                )
-                .where(
-                    models.Order.user_id == 1,
-                    models.Order.status == "pending",
-                )
-                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                .offset(0)
-                .limit(21)
-            ),
-            "staff_orders_by_status_and_date_range": (
-                select(
-                    models.Order.id,
-                    models.Order.status,
-                    models.Order.created_at,
-                )
-                .where(
-                    models.Order.user_id == 1,
-                    models.Order.status == "pending",
-                    models.Order.created_at >= start_dt,
-                    models.Order.created_at < next_day_dt,
-                )
-                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                .offset(0)
-                .limit(21)
-            ),
-        }
+                .select_from(models.OrderItem)
+                .join(models.Product, models.Product.id == models.OrderItem.product_id)
+                .where(models.OrderItem.order_id == models.Order.id)
+                .correlate(models.Order)
+                .scalar_subquery()
+            )
 
-        expected_index = {
-            "dashboard_recent_orders": "ix_orders_created_at",
-            "orders_by_status": "ix_orders_status_created_at",
-            "orders_by_date_range": "ix_orders_created_at",
-            "orders_by_status_and_date_range": "ix_orders_status_created_at",
-            "order_items_by_order_id": "ix_order_items_order_id",
-            "inventory_order_items_by_product_id": "ix_order_items_product_id",
-            "users_fk_orders_by_user_id": "ix_orders_user_id",
-            "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
-            "staff_orders_by_date_range": "ix_orders_user_id_created_at_id",
-            "staff_orders_by_status": "ix_orders_user_id_status_created_at_id",
-            "staff_orders_by_status_and_date_range": (
-                "ix_orders_user_id_status_created_at_id"
-            ),
-        }
-        covering_required = {
-            "staff_orders_by_status",
-            "staff_orders_by_status_and_date_range",
-        }
+            queries = {
+                "dashboard_recent_orders": (
+                    db.query(models.Order)
+                    .order_by(models.Order.created_at.desc())
+                    .limit(10)
+                ),
+                "dashboard_recent_orders_with_total_price": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                        total_price_subquery.label("total_price"),
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .limit(10)
+                ),
+                "orders_list_with_total_price": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                        total_price_subquery.label("total_price"),
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .limit(101)
+                ),
+                "orders_by_status": (
+                    db.query(models.Order).filter(models.Order.status == "pending")
+                ),
+                "orders_by_date_range": (
+                    db.query(models.Order).filter(
+                        models.Order.created_at >= start_dt,
+                        models.Order.created_at < next_day_dt,
+                    )
+                ),
+                "orders_by_status_and_date_range": (
+                    db.query(models.Order).filter(
+                        models.Order.status == "pending",
+                        models.Order.created_at >= start_dt,
+                        models.Order.created_at < next_day_dt,
+                    )
+                ),
+                "order_items_by_order_id": (
+                    db.query(models.OrderItem).filter(models.OrderItem.order_id == 1)
+                ),
+                "inventory_order_items_by_product_id": (
+                    db.query(models.OrderItem)
+                    .filter(models.OrderItem.product_id == 1)
+                    .limit(1)
+                ),
+                "users_fk_orders_by_user_id": (
+                    db.query(models.Order.id).filter(models.Order.user_id == 1)
+                ),
+                "staff_orders_unfiltered": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                    )
+                    .where(models.Order.user_id == 1)
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .offset(0)
+                    .limit(21)
+                ),
+                "staff_orders_by_date_range": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                    )
+                    .where(
+                        models.Order.user_id == 1,
+                        models.Order.created_at >= start_dt,
+                        models.Order.created_at < next_day_dt,
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .offset(0)
+                    .limit(21)
+                ),
+                "staff_orders_by_status": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                    )
+                    .where(
+                        models.Order.user_id == 1,
+                        models.Order.status == "pending",
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .offset(0)
+                    .limit(21)
+                ),
+                "staff_orders_by_status_and_date_range": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                    )
+                    .where(
+                        models.Order.user_id == 1,
+                        models.Order.status == "pending",
+                        models.Order.created_at >= start_dt,
+                        models.Order.created_at < next_day_dt,
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .offset(0)
+                    .limit(21)
+                ),
+            }
 
-        with engine.connect() as conn:
-            for name, stmt in queries.items():
-                compiled = stmt.compile(
-                    dialect=sqlite.dialect(),
-                    compile_kwargs={"literal_binds": True},
-                )
-                plan_rows = conn.execute(
-                    text(f"EXPLAIN QUERY PLAN {compiled}")
-                ).fetchall()
-                details = " | ".join(str(row[-1]) for row in plan_rows)
-                assert "USING INDEX" in details or "USING COVERING INDEX" in details, (
-                    f"{name} did not use an index: {details}"
-                )
-                if name in covering_required:
-                    assert "USING COVERING INDEX" in details, (
-                        f"{name} did not use a covering index: {details}"
+            expected_index = {
+                "dashboard_recent_orders": "ix_orders_created_at",
+                "dashboard_recent_orders_with_total_price": (
+                    "ix_order_items_order_id_product_id_quantity"
+                ),
+                "orders_list_with_total_price": (
+                    "ix_order_items_order_id_product_id_quantity"
+                ),
+                "orders_by_status": "ix_orders_status_created_at",
+                "orders_by_date_range": "ix_orders_created_at",
+                "orders_by_status_and_date_range": "ix_orders_status_created_at",
+                "order_items_by_order_id": (
+                    "ix_order_items_order_id_product_id_quantity"
+                ),
+                "inventory_order_items_by_product_id": "ix_order_items_product_id",
+                "users_fk_orders_by_user_id": "ix_orders_user_id",
+                "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
+                "staff_orders_by_date_range": "ix_orders_user_id_created_at_id",
+                "staff_orders_by_status": "ix_orders_user_id_status_created_at_id",
+                "staff_orders_by_status_and_date_range": (
+                    "ix_orders_user_id_status_created_at_id"
+                ),
+            }
+            covering_required = {
+                "dashboard_recent_orders_with_total_price",
+                "orders_list_with_total_price",
+                "staff_orders_by_status",
+                "staff_orders_by_status_and_date_range",
+            }
+
+            with engine.connect() as conn:
+                for name, orm_query in queries.items():
+                    stmt: Any = getattr(orm_query, "statement", orm_query)
+                    compiled = stmt.compile(
+                        dialect=sqlite.dialect(),
+                        compile_kwargs={"literal_binds": True},
+                    )
+                    plan_rows = conn.execute(
+                        text(f"EXPLAIN QUERY PLAN {compiled}")
+                    ).fetchall()
+                    details = " | ".join(str(row[-1]) for row in plan_rows)
+                    assert (
+                        "USING INDEX" in details or "USING COVERING INDEX" in details
+                    ), f"{name} did not use an index: {details}"
+                    if name in covering_required:
+                        assert (
+                            f"USING COVERING INDEX {expected_index[name]}" in details
+                        ), (
+                            f"{name} did not use covering index "
+                            f"{expected_index[name]}: {details}"
+                        )
+                    assert expected_index[name] in details, (
+                        f"{name} expected {expected_index[name]}, got: {details}"
+                    )
+                    assert "TEMP B-TREE" not in details, (
+                        f"{name} used a temporary sort tree: {details}"
                     )
                 assert expected_index[name] in details, (
                     f"{name} expected {expected_index[name]}, got: {details}"

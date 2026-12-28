@@ -356,23 +356,24 @@ export default function Reports() {
                             return (
                               <TableRow
                                 key={r.id}
-                                className="border-subtle sm:border-b sm:last:border-b-0 hover:bg-surface-hover"
+                                className="border-subtle table-reflow-row-divided hover:bg-surface-hover"
                               >
                                 <TableRowHeader
                                   mobileLabel="Report Type"
-                                  className="sm:px-4 sm:py-3 font-medium text-ink-primary"
+                                  className="table-reflow-cell-pad-md font-medium text-ink-primary"
                                 >
                                   {r.report_type.toUpperCase()}
                                 </TableRowHeader>
                                 <TableCell
                                   mobileLabel="Period"
-                                  className="sm:px-4 sm:py-3 text-ink-muted"
+                                  className="table-reflow-cell-pad-md text-ink-muted"
                                 >
                                   {formattedPeriodDate || '-'}
                                 </TableCell>
                                 <TableCell
                                   mobileLabel="Total Sales"
-                                  className="sm:px-4 sm:py-3 font-medium text-ink-primary sm:text-right tabular-nums"
+                                  align="right"
+                                  className="table-reflow-cell-pad-md font-medium text-ink-primary tabular-nums"
                                 >
                                   {formatCurrency(r.total_sales)}
                                 </TableCell>
