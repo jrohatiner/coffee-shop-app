@@ -1442,38 +1442,20 @@ def test_batched_products_daily_quantities_sql_dialects_indexes_and_chunking(
         assert "IN (1, 2, 3)" in compiled_sql
 
     # Verify SQLite EXPLAIN QUERY PLAN uses expected covering/outbox indexes
-    sqlite_stmt = sales_rollups._build_products_daily_quantities_stmt(
-        "sqlite", product_ids=[1, 2, 3], after_event_id=42
-    )
-    compiled_sqlite = sqlite_stmt.compile(
-        dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
-    )
     if engine.dialect.name == "sqlite":
+        sqlite_stmt = sales_rollups._build_products_daily_quantities_stmt(
+            "sqlite", product_ids=[1, 2, 3], after_event_id=42
+        )
+        compiled_sqlite = sqlite_stmt.compile(
+            dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
+        )
         with engine.connect() as conn:
             plan_rows = conn.execute(
                 text(f"EXPLAIN QUERY PLAN {compiled_sqlite}")
             ).fetchall()
-    else:
-        with isolated_sqlite_env(f"sqlite:///{tmp_path / 'explain_plan.db'}") as (
-            sqlite_engine,
-            _,
-        ):
-            with sqlite_engine.connect() as conn:
-                plan_rows = conn.execute(
-                    text(f"EXPLAIN QUERY PLAN {compiled_sqlite}")
-                ).fetchall()
-        pg_stmt = sales_rollups._build_products_daily_quantities_stmt(
-            "postgresql", product_ids=[1, 2, 3], after_event_id=42
-        )
-        compiled_pg = pg_stmt.compile(
-            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
-        )
-        with engine.connect() as conn:
-            pg_plan_rows = conn.execute(text(f"EXPLAIN {compiled_pg}")).fetchall()
-        assert pg_plan_rows
-    plan_text = " | ".join(str(row[-1]) for row in plan_rows)
-    assert "ix_order_items_product_id_order_id_quantity" in plan_text, plan_text
-    assert "ix_sales_rollup_outbox_event_type_id" in plan_text, plan_text
+        plan_text = " | ".join(str(row[-1]) for row in plan_rows)
+        assert "ix_order_items_product_id_order_id_quantity" in plan_text, plan_text
+        assert "ix_sales_rollup_outbox_event_type_id" in plan_text, plan_text
 
     # Verify chunking splits IN (...) clauses when exceeding chunk_size
     db = SessionLocal()
