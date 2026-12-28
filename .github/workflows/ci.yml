@@ -63,14 +63,14 @@ jobs:
           set -euo pipefail
           check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/*.yml
           check-jsonschema --builtin-schema vendor.cloudbuild */cloudbuild.yaml
-          python -m compileall -q backend
+          python -m compileall -q backend scripts
 
       - name: Run Ruff lint, format check, and strict Mypy
         run: |
           set -euo pipefail
-          ruff check --config backend/pyproject.toml backend
-          ruff format --check --config backend/pyproject.toml backend
-          mypy --config-file backend/pyproject.toml backend
+          ruff check --config backend/pyproject.toml backend scripts
+          ruff format --check --config backend/pyproject.toml backend scripts
+          mypy --config-file backend/pyproject.toml backend scripts
 
       - name: Smoke check startup import and seed on SQLite default
         working-directory: backend

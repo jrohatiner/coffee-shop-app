@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'backend/**'
+      - 'scripts/**'
       - '.github/workflows/deploy-backend.yml'
   pull_request:
     branches:
