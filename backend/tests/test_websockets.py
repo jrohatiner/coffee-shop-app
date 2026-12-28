@@ -18,6 +18,7 @@ import pytest  # noqa: E402
 import uvicorn  # noqa: E402
 import websockets  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 from sqlalchemy.pool import QueuePool  # noqa: E402
 
 from tests.harness import (  # noqa: E402
@@ -50,6 +51,21 @@ test_engine = (
     if _WS_SQLITE_URL is not None
     else build_test_engine("sqlite://")
 )
+if test_engine.dialect.name == "sqlite":
+
+    @event.listens_for(test_engine, "connect")
+    def _configure_ws_sqlite_wal(
+        dbapi_connection: Any, _connection_record: Any
+    ) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+        finally:
+            cursor.close()
+
+
 _MANAGER_HASH = auth.get_password_hash("manager123")
 
 

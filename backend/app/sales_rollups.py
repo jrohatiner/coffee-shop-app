@@ -58,6 +58,94 @@ _SQLITE_DRAIN_LOCKS_GUARD = Lock()
 _SQLITE_DRAIN_LOCKS: WeakKeyDictionary[Engine, Lock] = WeakKeyDictionary()
 
 
+@dataclass
+class _SqliteOutboxHintState:
+    generation: int = 0
+    clean_generation: int | None = None
+
+
+_SQLITE_OUTBOX_STATE_LOCK = Lock()
+_SQLITE_OUTBOX_STATES: WeakKeyDictionary[Engine, _SqliteOutboxHintState] = (
+    WeakKeyDictionary()
+)
+_SESSION_OUTBOX_DIRTY_KEY = "_sales_rollup_outbox_dirty"
+
+
+def _get_sqlite_outbox_state(target_engine: Engine) -> _SqliteOutboxHintState:
+    state = _SQLITE_OUTBOX_STATES.get(target_engine)
+    if state is None:
+        state = _SqliteOutboxHintState()
+        _SQLITE_OUTBOX_STATES[target_engine] = state
+    return state
+
+
+def _get_sqlite_outbox_generation(bind: Engine | Connection) -> int:
+    target_engine = _resolve_engine(bind)
+    if target_engine.dialect.name != "sqlite":
+        return 0
+    with _SQLITE_OUTBOX_STATE_LOCK:
+        return _get_sqlite_outbox_state(target_engine).generation
+
+
+def _is_sqlite_outbox_clean(bind: Engine | Connection) -> bool:
+    target_engine = _resolve_engine(bind)
+    if target_engine.dialect.name != "sqlite":
+        return False
+    with _SQLITE_OUTBOX_STATE_LOCK:
+        state = _SQLITE_OUTBOX_STATES.get(target_engine)
+        return state is not None and state.clean_generation == state.generation
+
+
+def _mark_sqlite_outbox_dirty(bind: Engine | Connection) -> None:
+    target_engine = _resolve_engine(bind)
+    if target_engine.dialect.name != "sqlite":
+        return
+    with _SQLITE_OUTBOX_STATE_LOCK:
+        state = _get_sqlite_outbox_state(target_engine)
+        state.generation += 1
+        state.clean_generation = None
+
+
+def _mark_sqlite_outbox_clean_if_unchanged(
+    bind: Engine | Connection,
+    expected_generation: int,
+) -> None:
+    target_engine = _resolve_engine(bind)
+    if target_engine.dialect.name != "sqlite":
+        return
+    with _SQLITE_OUTBOX_STATE_LOCK:
+        state = _get_sqlite_outbox_state(target_engine)
+        if state.generation == expected_generation:
+            state.clean_generation = expected_generation
+
+
+def reset_sqlite_outbox_clean_hint(bind: Engine | Connection | None = None) -> None:
+    with _SQLITE_OUTBOX_STATE_LOCK:
+        if bind is None:
+            _SQLITE_OUTBOX_STATES.clear()
+        else:
+            _SQLITE_OUTBOX_STATES.pop(_resolve_engine(bind), None)
+
+
+def _mark_outbox_enqueued(db: Session) -> None:
+    bind = db.get_bind()
+    if _resolve_engine(bind).dialect.name != "sqlite":
+        return
+    _mark_sqlite_outbox_dirty(bind)
+    db.info[_SESSION_OUTBOX_DIRTY_KEY] = True
+
+
+@event.listens_for(Session, "after_commit")
+def _on_session_after_commit(session: Session) -> None:
+    if session.info.pop(_SESSION_OUTBOX_DIRTY_KEY, False):
+        _mark_sqlite_outbox_dirty(session.get_bind())
+
+
+@event.listens_for(Session, "after_rollback")
+def _on_session_after_rollback(session: Session) -> None:
+    session.info.pop(_SESSION_OUTBOX_DIRTY_KEY, None)
+
+
 def _get_sqlite_drain_lock(bind: Engine | Connection) -> Lock:
     target_engine = _resolve_engine(bind)
     with _SQLITE_DRAIN_LOCKS_GUARD:
@@ -97,6 +185,7 @@ def reset_sales_rollups_initialized(bind: Engine | Connection | None = None) -> 
             _INITIALIZED_ENGINES.clear()
         else:
             _INITIALIZED_ENGINES.discard(_resolve_engine(bind))
+    reset_sqlite_outbox_clean_hint(bind)
 
 
 @event.listens_for(models.SalesReport.__table__, "after_drop")
@@ -104,6 +193,13 @@ def _on_sales_reports_table_dropped(
     _target: Any, connection: Connection, **_kw: Any
 ) -> None:
     reset_sales_rollups_initialized(connection)
+
+
+@event.listens_for(models.SalesRollupOutbox.__table__, "after_drop")
+def _on_sales_rollup_outbox_table_dropped(
+    _target: Any, connection: Connection, **_kw: Any
+) -> None:
+    reset_sqlite_outbox_clean_hint(connection)
 
 
 @lru_cache(maxsize=32)
@@ -497,6 +593,7 @@ def enqueue_order_sales_delta(
             price_delta=0.0,
         )
     )
+    _mark_outbox_enqueued(db)
     return True
 
 
@@ -611,6 +708,7 @@ def enqueue_product_price_change(
             price_delta=price_delta,
         )
     )
+    _mark_outbox_enqueued(db)
     return True
 
 
@@ -808,13 +906,16 @@ def _apply_coalesced_bucket_deltas(
         )
 
 
-def process_outbox_batch(
+def _process_outbox_batch_with_status(
     db: Session,
     *,
     batch_size: int = OUTBOX_BATCH_SIZE,
     non_blocking: bool = False,
-) -> int:
-    """Claim and apply up to `batch_size` outbox events in the active transaction."""
+) -> tuple[int, bool]:
+    """Claim and apply up to `batch_size` outbox events in the active transaction.
+
+    Returns `(processed_count, lock_acquired)`.
+    """
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
 
@@ -827,7 +928,7 @@ def process_outbox_batch(
                 )
             )
             if not acquired:
-                return 0
+                return 0, False
         else:
             db.execute(select(func.pg_advisory_xact_lock(ROLLUP_ADVISORY_LOCK_KEY)))
 
@@ -841,7 +942,7 @@ def process_outbox_batch(
 
     events = list(db.scalars(claim_stmt).all())
     if not events:
-        return 0
+        return 0, True
 
     event_ids = [ev.id for ev in events]
 
@@ -860,7 +961,7 @@ def process_outbox_batch(
                 )
             )
             mark_sales_rollups_initialized(db.get_bind())
-            return len(events)
+            return len(events), True
 
     bucket_deltas: dict[tuple[str, datetime], tuple[float, int]] = {}
     running_price_deltas: dict[int, float] = {}
@@ -966,7 +1067,22 @@ def process_outbox_batch(
             models.SalesRollupOutbox.id.in_(event_ids)
         )
     )
-    return len(events)
+    return len(events), True
+
+
+def process_outbox_batch(
+    db: Session,
+    *,
+    batch_size: int = OUTBOX_BATCH_SIZE,
+    non_blocking: bool = False,
+) -> int:
+    """Claim and apply up to `batch_size` outbox events in the active transaction."""
+    processed, _acquired = _process_outbox_batch_with_status(
+        db,
+        batch_size=batch_size,
+        non_blocking=non_blocking,
+    )
+    return processed
 
 
 def drain_sales_rollup_outbox(
@@ -976,26 +1092,40 @@ def drain_sales_rollup_outbox(
     max_batches: int | None = None,
     non_blocking: bool = False,
     commit_each_batch: bool = True,
+    notify_on_incomplete: bool = False,
 ) -> int:
     """Drain pending outbox events until empty or `max_batches` is reached."""
-    if not has_pending_outbox_events(db):
-        return 0
-
     bind = db.get_bind()
     dialect_name = bind.dialect.name
-    sqlite_lock = _get_sqlite_drain_lock(bind) if dialect_name == "sqlite" else None
+    is_sqlite = dialect_name == "sqlite"
+    if is_sqlite and _is_sqlite_outbox_clean(bind):
+        return 0
+
+    observed_gen = _get_sqlite_outbox_generation(bind) if is_sqlite else 0
+    if not has_pending_outbox_events(db):
+        if is_sqlite:
+            _mark_sqlite_outbox_clean_if_unchanged(bind, observed_gen)
+        return 0
+
+    sqlite_lock = _get_sqlite_drain_lock(bind) if is_sqlite else None
 
     total_processed = 0
     batches = 0
+    lock_busy = False
+    hit_batch_cap = False
+    drained_completely = False
     while max_batches is None or batches < max_batches:
         if sqlite_lock is not None:
             if non_blocking:
                 if not sqlite_lock.acquire(blocking=False):
+                    lock_busy = True
                     break
             else:
                 sqlite_lock.acquire()
         try:
-            processed = process_outbox_batch(
+            if is_sqlite:
+                observed_gen = _get_sqlite_outbox_generation(bind)
+            processed, acquired = _process_outbox_batch_with_status(
                 db,
                 batch_size=batch_size,
                 non_blocking=non_blocking,
@@ -1010,14 +1140,43 @@ def drain_sales_rollup_outbox(
             if sqlite_lock is not None:
                 sqlite_lock.release()
 
+        if not acquired:
+            lock_busy = True
+            break
         if processed == 0:
+            drained_completely = True
             break
         total_processed += processed
         batches += 1
         if processed < batch_size:
+            drained_completely = True
+            break
+        if max_batches is not None and batches >= max_batches:
+            hit_batch_cap = True
             break
 
+    if is_sqlite and drained_completely and commit_each_batch:
+        _mark_sqlite_outbox_clean_if_unchanged(bind, observed_gen)
+
+    if notify_on_incomplete and (lock_busy or hit_batch_cap):
+        notify_rollup_worker()
+
     return total_processed
+
+
+def catch_up_sales_rollup_outbox_for_read(
+    db: Session,
+    *,
+    batch_size: int = OUTBOX_BATCH_SIZE,
+) -> int:
+    """Bounded, non-blocking outbox catch-up for analytics read endpoints."""
+    return drain_sales_rollup_outbox(
+        db,
+        batch_size=batch_size,
+        max_batches=1,
+        non_blocking=True,
+        notify_on_incomplete=True,
+    )
 
 
 def flush_sales_rollup_outbox(
@@ -1046,6 +1205,7 @@ class _LoopRollupWorkerState:
     worker_task: asyncio.Task[None] | None = None
 
 
+_LOOP_WORKER_STATES_LOCK = Lock()
 _loop_worker_states: WeakKeyDictionary[
     asyncio.AbstractEventLoop, _LoopRollupWorkerState
 ] = WeakKeyDictionary()
@@ -1088,25 +1248,37 @@ async def _rollup_worker_loop(state: _LoopRollupWorkerState) -> None:
 
 
 def notify_rollup_worker() -> None:
-    """Wake the background rollup worker on the active event loop, if running."""
+    """Wake the background rollup worker on the active event loop, if running.
+
+    Safe to call from both the asyncio event loop thread and synchronous
+    worker threads (such as FastAPI sync route handlers).
+    """
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        with _LOOP_WORKER_STATES_LOCK:
+            targets = list(_loop_worker_states.items())
+        for target_loop, target_state in targets:
+            if not target_loop.is_closed() and not target_state.stop_event.is_set():
+                with contextlib.suppress(RuntimeError):
+                    target_loop.call_soon_threadsafe(target_state.wake_event.set)
         return
-    state = _loop_worker_states.get(loop)
+    with _LOOP_WORKER_STATES_LOCK:
+        state = _loop_worker_states.get(loop)
     if state is not None:
         state.wake_event.set()
 
 
 async def start_rollup_worker(app: FastAPI | None = None) -> None:
     loop = asyncio.get_running_loop()
-    state = _loop_worker_states.get(loop)
-    if state is None:
-        state = _LoopRollupWorkerState(app=app)
-        _loop_worker_states[loop] = state
-    else:
-        state.app = app
-        state.stop_event.clear()
+    with _LOOP_WORKER_STATES_LOCK:
+        state = _loop_worker_states.get(loop)
+        if state is None:
+            state = _LoopRollupWorkerState(app=app)
+            _loop_worker_states[loop] = state
+        else:
+            state.app = app
+            state.stop_event.clear()
 
     if state.worker_task is None or state.worker_task.done():
         state.worker_task = loop.create_task(
@@ -1117,7 +1289,8 @@ async def start_rollup_worker(app: FastAPI | None = None) -> None:
 
 async def stop_rollup_worker() -> None:
     loop = asyncio.get_running_loop()
-    state = _loop_worker_states.pop(loop, None)
+    with _LOOP_WORKER_STATES_LOCK:
+        state = _loop_worker_states.pop(loop, None)
     app_ref = state.app if state is not None else None
     if state is not None:
         state.stop_event.set()
