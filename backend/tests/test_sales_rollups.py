@@ -3,6 +3,8 @@ import math
 import os
 import subprocess
 import sys
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,7 @@ os.environ.setdefault("JWT_SECRET", "test-secret-key-for-sales-rollups-12345")
 
 from app import auth, models, sales_rollups, schemas  # noqa: E402
 from app.database import Base  # noqa: E402
-from app.main import app, ensure_indexes  # noqa: E402
+from app.main import app, ensure_indexes, lifespan  # noqa: E402
 from app.websockets import flush_broadcast_queue, sio  # noqa: E402
 from tests.harness import (  # noqa: E402
     auth_headers,
@@ -1040,5 +1042,456 @@ def test_apply_multi_bucket_sales_deltas_orm_fallback(rollup_env, monkeypatch):
         ).one()
         assert missing.total_sales == 0.0
         assert missing.active_order_count == 0
+    finally:
+        db.close()
+
+
+def test_lifespan_starts_background_rollup_worker_and_flushes_on_shutdown(
+    tmp_path, monkeypatch
+):
+    db_file = tmp_path / "lifespan_rollups.db"
+    monkeypatch.setattr(sales_rollups, "ROLLUP_WORKER_COALESCE_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(sales_rollups, "ROLLUP_WORKER_POLL_INTERVAL_SECONDS", 60.0)
+
+    with isolated_db_env(
+        f"sqlite:///{db_file}",
+        sqlite_connect_args={"timeout": 30.0},
+        sqlite_wal=True,
+        sqlite_busy_timeout_ms=30000,
+        poolclass=QueuePool,
+        pool_size=5,
+        max_overflow=5,
+        pool_timeout=5.0,
+    ) as (test_engine, TestSessionLocal):
+        with bind_app_database(test_engine, TestSessionLocal):
+            now = datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC)
+
+            async def _exercise_lifespan() -> None:
+                loop = asyncio.get_running_loop()
+                async with lifespan(app):
+                    state = sales_rollups._loop_worker_states.get(loop)
+                    assert state is not None
+                    assert state.worker_task is not None
+                    assert not state.worker_task.done()
+
+                    # 1. Enqueue event and wake worker -> drained in background
+                    db = TestSessionLocal()
+                    try:
+                        sales_rollups.enqueue_order_sales_delta(
+                            db,
+                            order_id=None,
+                            created_at=now,
+                            sales_delta=12.50,
+                            order_count_delta=1,
+                        )
+                        db.commit()
+                    finally:
+                        db.close()
+
+                    sales_rollups.notify_rollup_worker()
+
+                    deadline = time.monotonic() + 5.0
+                    drained_in_bg = False
+                    while time.monotonic() < deadline:
+                        check_db = TestSessionLocal()
+                        try:
+                            total = check_db.scalar(
+                                select(models.SalesReport.total_sales).where(
+                                    models.SalesReport.report_type
+                                    == sales_rollups.LIFETIME_REPORT_TYPE,
+                                    models.SalesReport.created_at
+                                    == sales_rollups.LIFETIME_BUCKET_START,
+                                )
+                            )
+                            if total is not None and math.isclose(
+                                float(total), 12.50, abs_tol=1e-6
+                            ):
+                                drained_in_bg = True
+                                break
+                        finally:
+                            check_db.close()
+                        await asyncio.sleep(0.02)
+
+                    assert drained_in_bg, (
+                        "Background rollup worker did not drain enqueued event"
+                    )
+
+                    # 2. Enqueue another event without waking; shutdown must flush it
+                    db2 = TestSessionLocal()
+                    try:
+                        sales_rollups.enqueue_order_sales_delta(
+                            db2,
+                            order_id=None,
+                            created_at=now,
+                            sales_delta=7.50,
+                            order_count_delta=1,
+                        )
+                        db2.commit()
+                    finally:
+                        db2.close()
+
+                # Worker stopped and final flush applied the second event
+                assert sales_rollups._loop_worker_states.get(loop) is None
+                verify_db = TestSessionLocal()
+                try:
+                    assert not sales_rollups.has_pending_outbox_events(verify_db)
+                    lifetime_total = verify_db.scalar(
+                        select(models.SalesReport.total_sales).where(
+                            models.SalesReport.report_type
+                            == sales_rollups.LIFETIME_REPORT_TYPE,
+                            models.SalesReport.created_at
+                            == sales_rollups.LIFETIME_BUCKET_START,
+                        )
+                    )
+                    assert lifetime_total is not None
+                    assert math.isclose(float(lifetime_total), 20.0, abs_tol=1e-6)
+                finally:
+                    verify_db.close()
+
+            asyncio.run(_exercise_lifespan())
+
+
+def test_concurrent_analytics_reads_are_non_blocking_bounded_and_wake_worker(
+    tmp_path, monkeypatch
+):
+    db_file = tmp_path / "concurrent_backlog_reads.db"
+    with isolated_db_env(
+        f"sqlite:///{db_file}",
+        sqlite_connect_args={"timeout": 30.0},
+        sqlite_wal=True,
+        sqlite_synchronous_normal=True,
+        sqlite_busy_timeout_ms=30000,
+        poolclass=QueuePool,
+        pool_size=10,
+        max_overflow=10,
+        pool_timeout=5.0,
+    ) as (test_engine, TestSessionLocal):
+        with bind_app_database(test_engine, TestSessionLocal):
+            db = TestSessionLocal()
+            try:
+                mgr = models.User(
+                    username="backlog_mgr",
+                    hashed_password=auth.get_password_hash("pw"),
+                    is_manager=True,
+                )
+                db.add(mgr)
+                db.commit()
+
+                now = datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC)
+                for _ in range(1230):
+                    sales_rollups.enqueue_order_sales_delta(
+                        db,
+                        order_id=None,
+                        created_at=now,
+                        sales_delta=4.0,
+                        order_count_delta=1,
+                    )
+                db.commit()
+            finally:
+                db.close()
+
+            headers = _manager_headers("backlog_mgr")
+
+            real_lock = sales_rollups._get_sqlite_drain_lock(test_engine)
+            wait_times_ms: list[float] = []
+            blocking_flags: list[bool] = []
+            lock_guard = threading.Lock()
+
+            class _SpyLock:
+                def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+                    t0 = time.perf_counter()
+                    if timeout == -1:
+                        acquired = real_lock.acquire(blocking=blocking)
+                    else:
+                        acquired = real_lock.acquire(blocking=blocking, timeout=timeout)
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    with lock_guard:
+                        blocking_flags.append(blocking)
+                        wait_times_ms.append(elapsed_ms)
+                    return acquired
+
+                def release(self) -> None:
+                    real_lock.release()
+
+            spy_lock = _SpyLock()
+            monkeypatch.setattr(
+                sales_rollups, "_get_sqlite_drain_lock", lambda _bind: spy_lock
+            )
+
+            drain_calls: list[dict[str, Any]] = []
+            batches_per_call: list[int] = []
+            orig_drain = sales_rollups.drain_sales_rollup_outbox
+            orig_batch = sales_rollups._process_outbox_batch_with_status
+            thread_batches = threading.local()
+
+            def _spy_batch(*args: Any, **kwargs: Any) -> tuple[int, bool]:
+                processed, acquired = orig_batch(*args, **kwargs)
+                if processed > 0:
+                    thread_batches.count = getattr(thread_batches, "count", 0) + 1
+                return processed, acquired
+
+            def _spy_drain(*args: Any, **kwargs: Any) -> int:
+                thread_batches.count = 0
+                drain_calls.append(dict(kwargs))
+                try:
+                    return orig_drain(*args, **kwargs)
+                finally:
+                    batches_per_call.append(getattr(thread_batches, "count", 0))
+
+            notify_calls = 0
+            notify_guard = threading.Lock()
+            orig_notify = sales_rollups.notify_rollup_worker
+
+            def _spy_notify() -> None:
+                nonlocal notify_calls
+                with notify_guard:
+                    notify_calls += 1
+                orig_notify()
+
+            monkeypatch.setattr(
+                sales_rollups, "_process_outbox_batch_with_status", _spy_batch
+            )
+            monkeypatch.setattr(sales_rollups, "drain_sales_rollup_outbox", _spy_drain)
+            monkeypatch.setattr(sales_rollups, "notify_rollup_worker", _spy_notify)
+
+            endpoints = [
+                "/api/dashboard/summary",
+                "/api/reports/daily",
+                "/api/reports/weekly",
+                "/api/reports/monthly",
+                "/api/dashboard/summary",
+                "/api/reports/daily",
+            ]
+
+            async def _run_concurrent_reads() -> None:
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://testserver"
+                ) as client:
+                    resps = await asyncio.gather(
+                        *(client.get(url, headers=headers) for url in endpoints)
+                    )
+                    assert all(r.status_code == 200 for r in resps)
+
+            asyncio.run(_run_concurrent_reads())
+
+            assert len(drain_calls) == len(endpoints)
+            assert all(call.get("non_blocking") is True for call in drain_calls)
+            assert all(call.get("max_batches") == 1 for call in drain_calls)
+            assert all(not blocking for blocking in blocking_flags)
+            assert all(wait_ms <= 10.0 for wait_ms in wait_times_ms), (
+                f"Observed blocking lock wait(s): {wait_times_ms}"
+            )
+            assert max(batches_per_call) <= 1, (
+                f"Expected at most 1 sync batch per request, got {batches_per_call}"
+            )
+            assert notify_calls >= 1, (
+                "Expected read-path catch-up to wake the background rollup worker"
+            )
+
+            # Backlog remains for the worker rather than draining all 1,230 sync
+            check_db = TestSessionLocal()
+            try:
+                remaining = check_db.scalar(
+                    select(func.count(models.SalesRollupOutbox.id))
+                )
+                assert remaining is not None and remaining > 0
+            finally:
+                check_db.close()
+
+
+def test_sqlite_empty_outbox_reads_skip_outbox_select_until_local_enqueue(rollup_env):
+    engine, SessionLocal, client = rollup_env
+    if engine.dialect.name != "sqlite":
+        pytest.skip("SQLite clean-outbox hint test only applies to SQLite")
+
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="clean_hint_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="Americano", price=3.50, stock=100)
+        db.add_all([mgr, prod])
+        db.commit()
+        prod_id = prod.id
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _manager_headers("clean_hint_mgr")
+
+    # Complete an initial drain so SQLite marks the engine clean
+    assert sales_rollups.flush_sales_rollup_outbox(SessionLocal) == 0
+
+    outbox_selects: list[str] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_outbox_selects(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _params: Any,
+        _ctx: Any,
+        _executemany: bool,
+    ) -> None:
+        lower = statement.lower()
+        if "select" in lower and "sales_rollup_outbox" in lower:
+            outbox_selects.append(statement)
+
+    try:
+        for path in (
+            "/api/dashboard/summary",
+            "/api/reports/daily",
+            "/api/reports/weekly",
+            "/api/reports/monthly",
+        ):
+            resp = client.get(path, headers=headers)
+            assert resp.status_code == 200
+        assert outbox_selects == [], (
+            f"Expected zero outbox SELECTs on clean SQLite reads, got: {outbox_selects}"
+        )
+
+        # Order creation invalidates the clean hint -> read-your-writes sees $7.00
+        create_resp = client.post(
+            "/orders/",
+            json={
+                "status": "pending",
+                "items": [{"product_id": prod_id, "quantity": 2}],
+            },
+            headers=headers,
+        )
+        assert create_resp.status_code == 200
+        dash1 = client.get("/api/dashboard/summary", headers=headers)
+        assert dash1.status_code == 200
+        assert dash1.json()["totalSales"] == 7.0
+
+        # After that single-batch drain completed, reads are clean again
+        outbox_selects.clear()
+        assert client.get("/api/dashboard/summary", headers=headers).status_code == 200
+        assert client.get("/api/reports/daily", headers=headers).status_code == 200
+        assert outbox_selects == []
+
+        # Price update invalidates the clean hint -> read-your-writes sees $9.00
+        price_resp = client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Americano", "price": 4.50, "stock": 98},
+            headers=headers,
+        )
+        assert price_resp.status_code == 200
+        dash2 = client.get("/api/dashboard/summary", headers=headers)
+        assert dash2.status_code == 200
+        assert dash2.json()["totalSales"] == 9.0
+
+        # Clean again after the price-change outbox event is drained
+        outbox_selects.clear()
+        assert client.get("/api/dashboard/summary", headers=headers).status_code == 200
+        assert outbox_selects == []
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_outbox_selects)
+
+
+def test_thread_safe_notify_rollup_worker_wakes_loop_from_worker_thread(
+    tmp_path, monkeypatch
+):
+    db_file = tmp_path / "thread_notify_rollups.db"
+    monkeypatch.setattr(sales_rollups, "ROLLUP_WORKER_COALESCE_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(sales_rollups, "ROLLUP_WORKER_POLL_INTERVAL_SECONDS", 60.0)
+
+    with isolated_db_env(f"sqlite:///{db_file}") as (test_engine, TestSessionLocal):
+        with bind_app_database(test_engine, TestSessionLocal):
+
+            async def _exercise_thread_notify() -> None:
+                await sales_rollups.start_rollup_worker(app)
+                try:
+                    db = TestSessionLocal()
+                    try:
+                        sales_rollups.enqueue_order_sales_delta(
+                            db,
+                            order_id=None,
+                            created_at=datetime(2026, 10, 2, 10, 0, 0, tzinfo=UTC),
+                            sales_delta=15.0,
+                            order_count_delta=1,
+                        )
+                        db.commit()
+                    finally:
+                        db.close()
+
+                    # Call notify_rollup_worker from a non-event-loop worker thread
+                    worker_thread = threading.Thread(
+                        target=sales_rollups.notify_rollup_worker
+                    )
+                    worker_thread.start()
+                    worker_thread.join(timeout=5.0)
+                    assert not worker_thread.is_alive()
+
+                    deadline = time.monotonic() + 5.0
+                    drained = False
+                    while time.monotonic() < deadline:
+                        check_db = TestSessionLocal()
+                        try:
+                            if not sales_rollups.has_pending_outbox_events(check_db):
+                                drained = True
+                                break
+                        finally:
+                            check_db.close()
+                        await asyncio.sleep(0.02)
+
+                    assert drained, (
+                        "Worker thread notify_rollup_worker() did not wake worker"
+                    )
+                finally:
+                    await sales_rollups.stop_rollup_worker()
+
+            asyncio.run(_exercise_thread_notify())
+
+
+def test_postgresql_read_catchup_checks_outbox_and_wakes_worker_when_lock_busy(
+    rollup_env, monkeypatch
+):
+    engine, SessionLocal, _ = rollup_env
+    db = SessionLocal()
+    try:
+        sales_rollups.enqueue_order_sales_delta(
+            db,
+            order_id=None,
+            created_at=datetime(2026, 10, 3, 10, 0, 0, tzinfo=UTC),
+            sales_delta=10.0,
+            order_count_delta=1,
+        )
+        db.commit()
+
+        # Simulate PostgreSQL dialect with busy advisory lock
+        monkeypatch.setattr(engine.dialect, "name", "postgresql")
+        has_pending_calls = 0
+        orig_has_pending = sales_rollups.has_pending_outbox_events
+
+        def _spy_has_pending(session: Session) -> bool:
+            nonlocal has_pending_calls
+            has_pending_calls += 1
+            return orig_has_pending(session)
+
+        notify_calls = 0
+
+        def _spy_notify() -> None:
+            nonlocal notify_calls
+            notify_calls += 1
+
+        monkeypatch.setattr(
+            sales_rollups, "has_pending_outbox_events", _spy_has_pending
+        )
+        monkeypatch.setattr(
+            sales_rollups,
+            "_process_outbox_batch_with_status",
+            lambda _db, **_kw: (0, False),
+        )
+        monkeypatch.setattr(sales_rollups, "notify_rollup_worker", _spy_notify)
+
+        processed = sales_rollups.catch_up_sales_rollup_outbox_for_read(db)
+        assert processed == 0
+        assert has_pending_calls == 1
+        assert notify_calls == 1
     finally:
         db.close()
