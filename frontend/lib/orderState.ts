@@ -67,13 +67,36 @@ function insertDescending(
   return next
 }
 
-function extractFiniteTotalPrice(
+export function extractFiniteTotalPrice(
   record: Record<string, unknown>
 ): number | undefined {
   return typeof record.total_price === 'number' &&
     Number.isFinite(record.total_price)
     ? record.total_price
     : undefined
+}
+
+export type ExtractOrderIdOptions = {
+  preferOrderId?: boolean
+}
+
+export function extractOrderId(
+  payload: unknown,
+  options?: ExtractOrderIdOptions
+): number | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return null
+  }
+  const record = payload as Record<string, unknown>
+  const first = options?.preferOrderId ? record.order_id : record.id
+  if (typeof first === 'number' && Number.isFinite(first)) {
+    return first
+  }
+  const second = options?.preferOrderId ? record.id : record.order_id
+  if (typeof second === 'number' && Number.isFinite(second)) {
+    return second
+  }
+  return null
 }
 
 export type OrderStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'
@@ -205,31 +228,28 @@ export function reconcileCreatedOrder(
   return next
 }
 
-/**
- * Reconciles an order status update from PUT /orders/{id} or an `order_updated`
- * Socket.IO event, updating matching rows in place, removing rows that no longer
- * match an active statusFilter, or inserting newly matching rows on page 1.
- */
-export function reconcileUpdatedOrder(
+function reconcileOrderStatusChange(
   orders: OrderSummary[],
   payload: unknown,
-  options?: ReconcileOptions
+  options?: ReconcileOptions,
+  defaultStatus?: string
 ): OrderSummary[] {
   if (!payload || typeof payload !== 'object') {
     return orders
   }
 
   const record = payload as Record<string, unknown>
-  const rawId =
-    typeof record.id === 'number'
-      ? record.id
-      : typeof record.order_id === 'number'
-        ? record.order_id
-        : null
-  const nextStatus =
-    typeof record.status === 'string' && record.status ? record.status : null
+  const rawId = extractOrderId(record)
+  if (rawId === null) {
+    return orders
+  }
 
-  if (rawId === null || nextStatus === null) {
+  const nextStatus =
+    typeof record.status === 'string' && record.status
+      ? record.status
+      : (defaultStatus ?? null)
+
+  if (nextStatus === null) {
     return orders
   }
 
@@ -310,6 +330,19 @@ export function reconcileUpdatedOrder(
 }
 
 /**
+ * Reconciles an order status update from PUT /orders/{id} or an `order_updated`
+ * Socket.IO event, updating matching rows in place, removing rows that no longer
+ * match an active statusFilter, or inserting newly matching rows on page 1.
+ */
+export function reconcileUpdatedOrder(
+  orders: OrderSummary[],
+  payload: unknown,
+  options?: ReconcileOptions
+): OrderSummary[] {
+  return reconcileOrderStatusChange(orders, payload, options)
+}
+
+/**
  * Reconciles an order cancellation from POST /orders/{id}/cancel or an
  * `order_cancelled` Socket.IO event without duplicating rows.
  */
@@ -318,100 +351,7 @@ export function reconcileCancelledOrder(
   payload: unknown,
   options?: ReconcileOptions
 ): OrderSummary[] {
-  if (!payload || typeof payload !== 'object') {
-    return orders
-  }
-
-  const record = payload as Record<string, unknown>
-  const rawId =
-    typeof record.id === 'number'
-      ? record.id
-      : typeof record.order_id === 'number'
-        ? record.order_id
-        : null
-
-  if (rawId === null) {
-    return orders
-  }
-
-  const nextStatus =
-    typeof record.status === 'string' && record.status
-      ? record.status
-      : 'cancelled'
-  const incomingCreatedAt =
-    typeof record.created_at === 'string' && record.created_at
-      ? record.created_at
-      : null
-  const incomingTotalPrice = extractFiniteTotalPrice(record)
-
-  const existingIndex = orders.findIndex((o) => o.id === rawId)
-  if (existingIndex !== -1) {
-    if (options?.statusFilter && nextStatus !== options.statusFilter) {
-      return [
-        ...orders.slice(0, existingIndex),
-        ...orders.slice(existingIndex + 1),
-      ]
-    }
-    const existing = orders[existingIndex]
-    const resolvedCreatedAt = incomingCreatedAt ?? existing.created_at
-    const resolvedTotalPrice =
-      incomingTotalPrice !== undefined
-        ? incomingTotalPrice
-        : existing.total_price
-    if (
-      existing.status === nextStatus &&
-      existing.created_at === resolvedCreatedAt &&
-      existing.total_price === resolvedTotalPrice
-    ) {
-      return orders
-    }
-    const next = [...orders]
-    const updatedRow: OrderSummary = {
-      id: existing.id,
-      status: nextStatus,
-      created_at: resolvedCreatedAt,
-    }
-    if (resolvedTotalPrice !== undefined) {
-      updatedRow.total_price = resolvedTotalPrice
-    }
-    next[existingIndex] = updatedRow
-    return next
-  }
-
-  if (incomingCreatedAt) {
-    if ((options?.page ?? 1) > 1) {
-      return orders
-    }
-    if (options?.statusFilter && nextStatus !== options.statusFilter) {
-      return orders
-    }
-    if (
-      options?.dateFilter &&
-      incomingCreatedAt.slice(0, 10) !== options.dateFilter
-    ) {
-      return orders
-    }
-    const candidate: OrderSummary = {
-      id: rawId,
-      status: nextStatus,
-      created_at: incomingCreatedAt,
-    }
-    if (incomingTotalPrice !== undefined) {
-      candidate.total_price = incomingTotalPrice
-    }
-    const pageFull =
-      Boolean(options?.hasMore) ||
-      Boolean(options?.pageSize && orders.length >= options.pageSize)
-    if (pageFull && orders.length > 0) {
-      const oldestOnPage = orders[orders.length - 1]
-      if (compareOrderSummariesDesc(candidate, oldestOnPage) > 0) {
-        return orders
-      }
-    }
-    return insertDescending(orders, candidate, options?.pageSize)
-  }
-
-  return orders
+  return reconcileOrderStatusChange(orders, payload, options, 'cancelled')
 }
 
 export type ProductItem = {

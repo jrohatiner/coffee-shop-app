@@ -48,6 +48,7 @@ import OrderStatusBadge from '../components/ui/OrderStatusBadge'
 import PaginationControls from '../components/ui/PaginationControls'
 import type { Socket } from 'socket.io-client'
 import {
+  extractOrderId,
   extractOrderStockDelta,
   formatCurrency,
   ORDER_STATUS_OPTIONS,
@@ -1071,16 +1072,7 @@ export default function Orders() {
   const applyUpdatedOrder = useCallback(
     (payload: unknown) => {
       const view = viewStateRef.current
-      const record =
-        payload && typeof payload === 'object'
-          ? (payload as Record<string, unknown>)
-          : null
-      const updatedId =
-        typeof record?.id === 'number'
-          ? record.id
-          : typeof record?.order_id === 'number'
-            ? record.order_id
-            : null
+      const updatedId = extractOrderId(payload)
 
       let remoteHandoff: FocusHandoffHandle | null = null
       if (
@@ -1111,16 +1103,7 @@ export default function Orders() {
   const applyCancelledOrder = useCallback(
     (payload: unknown) => {
       const view = viewStateRef.current
-      const record =
-        payload && typeof payload === 'object'
-          ? (payload as Record<string, unknown>)
-          : null
-      const cancelledId =
-        typeof record?.id === 'number'
-          ? record.id
-          : typeof record?.order_id === 'number'
-            ? record.order_id
-            : null
+      const cancelledId = extractOrderId(payload)
 
       let remoteHandoff: FocusHandoffHandle | null = null
       if (
@@ -1398,16 +1381,7 @@ export default function Orders() {
       }
       const handleOrderUpdated = (payload: unknown) => {
         applyUpdatedOrderRef.current(payload)
-        const record =
-          payload && typeof payload === 'object'
-            ? (payload as Record<string, unknown>)
-            : null
-        const updatedId =
-          typeof record?.order_id === 'number'
-            ? record.order_id
-            : typeof record?.id === 'number'
-              ? record.id
-              : undefined
+        const updatedId = extractOrderId(payload, { preferOrderId: true })
         if (updateEcho.consume(updatedId)) {
           return
         }
@@ -1415,16 +1389,7 @@ export default function Orders() {
       }
       const handleOrderCancelled = (payload: unknown) => {
         applyCancelledOrderRef.current(payload)
-        const record =
-          payload && typeof payload === 'object'
-            ? (payload as Record<string, unknown>)
-            : null
-        const cancelledId =
-          typeof record?.order_id === 'number'
-            ? record.order_id
-            : typeof record?.id === 'number'
-              ? record.id
-              : undefined
+        const cancelledId = extractOrderId(payload, { preferOrderId: true })
         if (cancelEcho.consume(cancelledId)) {
           return
         }
