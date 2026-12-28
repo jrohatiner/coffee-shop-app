@@ -10,8 +10,6 @@ import { AuthProvider, useAuthUser } from '../hooks/useAuth'
 import { SocketProvider } from '../hooks/useSocket'
 import { useRouter } from 'next/router'
 
-export { ErrorBoundary }
-
 export type PageWithTitle<P = object, IP = P> = NextPage<P, IP> & {
   pageTitle?: string
 }

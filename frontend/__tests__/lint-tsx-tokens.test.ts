@@ -221,6 +221,164 @@ describe('TS/TSX utility class token lint guard', () => {
     assert.deepEqual(lintTsxSource(source, 'components/Notice.tsx'), [])
   })
 
+  it('detects violations in block-bodied and expression-bodied arrow function class helpers', () => {
+    const source = `
+      const getPillClasses = (active: boolean) =>
+        active ? 'bg-blue-700 text-white' : 'bg-gray-100 text-gray-800'
+
+      const getBannerStyles = (level: string) => {
+        const base = 'border border-purple-500'
+        if (level === 'error') {
+          return \`\${base} bg-red-50 text-red-900\`
+        } else {
+          return \`\${base} bg-white/80\`
+        }
+      }
+    `
+    const violations = lintTsxSource(source, 'components/Banner.tsx')
+    assert.deepEqual(
+      violations.map((v) => [v.found, v.replacement]),
+      [
+        ['bg-blue-700', 'bg-accent-solid'],
+        ['text-white', 'text-ink-inverse'],
+        ['bg-gray-100', 'bg-surface-hover'],
+        ['text-gray-800', 'text-ink-secondary'],
+        ['border-purple-500', null],
+        ['bg-red-50', 'bg-danger-surface'],
+        ['text-red-900', 'text-danger-ink'],
+        ['bg-white/80', null],
+      ]
+    )
+  })
+
+  it('detects violations in function declarations and function expressions with switch, if/else, try/catch, and return statements', () => {
+    const source = `
+      function getStatusBadgeClasses(status: string): string {
+        switch (status) {
+          case 'pending':
+            return 'bg-amber-50 text-amber-800'
+          case 'completed':
+            return 'text-emerald-800 bg-[#ecfdf5]'
+          default:
+            return 'bg-gray-50 text-gray-600'
+        }
+      }
+
+      const getCardClassName = function (elevated: boolean) {
+        try {
+          if (elevated) {
+            return 'bg-white border-gray-300'
+          }
+          return 'bg-slate-100'
+        } catch {
+          return 'bg-red-100'
+        } finally {
+          const fallback = 'outline-blue-600'
+          void fallback
+        }
+      }
+    `
+    const violations = lintTsxSource(source, 'components/StatusBadge.tsx')
+    assert.deepEqual(
+      violations.map((v) => [v.found, v.replacement]),
+      [
+        ['bg-amber-50', 'bg-warning-surface'],
+        ['text-amber-800', 'text-warning-solid'],
+        ['text-emerald-800', 'text-success-ink'],
+        ['bg-[#ecfdf5]', null],
+        ['bg-gray-50', 'bg-surface-page'],
+        ['text-gray-600', 'text-ink-subtle'],
+        ['bg-white', 'bg-surface-card'],
+        ['border-gray-300', 'border-subtle'],
+        ['bg-slate-100', null],
+        ['bg-red-100', 'bg-danger-surface-hover'],
+        ['outline-blue-600', 'outline-focus-ring'],
+      ]
+    )
+  })
+
+  it('resolves and scans local same-file helper functions invoked from className or twMerge even when their name does not match CLASS_VAR_PATTERN', () => {
+    const source = `
+      import { twMerge } from 'tailwind-merge'
+
+      function getBadgeTone(status: string) {
+        switch (status) {
+          case 'warn':
+            return 'bg-amber-50 border-amber-700'
+          default:
+            return 'bg-white/90 text-[#111827]'
+        }
+      }
+
+      const resolveAccent = (active: boolean) =>
+        active ? 'bg-indigo-600 text-white' : 'bg-gray-100'
+
+      export function StatusChip({ status, active }: { status: string; active: boolean }) {
+        return (
+          <div className={getBadgeTone(status)}>
+            <span className={twMerge('px-2', resolveAccent(active))}>Status</span>
+          </div>
+        )
+      }
+    `
+    const violations = lintTsxSource(source, 'components/StatusChip.tsx')
+    assert.deepEqual(
+      violations.map((v) => [v.found, v.replacement]),
+      [
+        ['bg-amber-50', 'bg-warning-surface'],
+        ['border-amber-700', 'border-warning-border'],
+        ['bg-white/90', null],
+        ['text-[#111827]', null],
+        ['bg-indigo-600', null],
+        ['text-white', 'text-ink-inverse'],
+        ['bg-gray-100', 'bg-surface-hover'],
+      ]
+    )
+  })
+
+  it('handles recursive local helper functions without infinite loops', () => {
+    const source = `
+      function getRecursiveClasses(depth: number): string {
+        if (depth <= 0) {
+          return 'bg-white'
+        }
+        return getRecursiveClasses(depth - 1)
+      }
+
+      export function Nested() {
+        return <div className={getRecursiveClasses(3)} />
+      }
+    `
+    const violations = lintTsxSource(source, 'components/Nested.tsx')
+    assert.deepEqual(
+      violations.map((v) => [v.found, v.replacement]),
+      [['bg-white', 'bg-surface-card']]
+    )
+  })
+
+  it('ignores non-class helper functions returning prose strings and JSX text children', () => {
+    const source = `
+      function getDocumentationCopy(topic: string) {
+        if (topic === 'cards') {
+          return 'Avoid raw bg-white and text-gray-900 utilities in cards.'
+        }
+        return 'Replace bg-[#fff] and bg-purple-500 with semantic tokens.'
+      }
+
+      const formatLegend = () => 'Hover state previously used hover:bg-gray-100'
+
+      export function DocsPanel({ topic }: { topic: string }) {
+        return (
+          <section className="bg-surface-card text-ink-primary">
+            <p>{getDocumentationCopy(topic)}</p>
+            <small>{formatLegend()}</small>
+          </section>
+        )
+      }
+    `
+    assert.deepEqual(lintTsxSource(source, 'components/DocsPanel.tsx'), [])
+  })
+
   it('preserves tailwind-merge override behavior across expanded semantic token utilities', () => {
     assert.equal(
       twMerge('bg-surface-card', 'bg-accent-solid'),
