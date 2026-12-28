@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'backend/**'
+      - 'scripts/**'
       - '.github/workflows/deploy-backend.yml'
   pull_request:
     branches:
@@ -24,6 +25,10 @@ jobs:
     name: Verify Backend Container & Release Config
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      manifest_artifact_name: backend-container-manifest-${{ github.sha }}-${{ github.run_attempt }}
+      image_artifact_name: backend-container-image-${{ github.sha }}-${{ github.run_attempt }}
+      image_archive_sha256: ${{ steps.export_image.outputs.archive_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -118,6 +123,34 @@ jobs:
         with:
           name: backend-container-manifest-${{ github.sha }}-${{ github.run_attempt }}
           path: /tmp/backend-container-manifest.sha256
+          if-no-files-found: error
+
+      - name: Export verified backend container image archive
+        id: export_image
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        env:
+          IMAGE_TAG: coffee-backend:verify-${{ github.sha }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          archive_path="/tmp/backend-container-image-${COMMIT_SHA}.tar.gz"
+          docker save "$IMAGE_TAG" | gzip -c > "$archive_path"
+          test -s "$archive_path"
+          archive_sha256="$(sha256sum "$archive_path" | awk '{print $1}')"
+          if [[ ! "$archive_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected 64-char hex SHA-256 for exported image archive, got '${archive_sha256}'" >&2
+            exit 1
+          fi
+          printf 'archive_sha256=%s\n' "$archive_sha256" >> "$GITHUB_OUTPUT"
+          ls -lh -- "$archive_path"
+
+      - name: Upload verified backend container image archive
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: backend-container-image-${{ github.sha }}-${{ github.run_attempt }}
+          path: /tmp/backend-container-image-${{ github.sha }}.tar.gz
+          retention-days: 1
           if-no-files-found: error
 
   deploy:
@@ -243,10 +276,64 @@ jobs:
             printf 'db_pool_pre_ping=%s\n' "$DB_POOL_PRE_PING"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Download verified container checksum manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          persist-credentials: false
+          name: ${{ needs.verify.outputs.manifest_artifact_name }}
+          path: /tmp/verified-backend-manifest
+
+      - name: Download verified backend container image archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.verify.outputs.image_artifact_name }}
+          path: /tmp/verified-backend-image
+
+      - name: Verify archive digest, load container image, and verify /app manifest
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.verify.outputs.image_archive_sha256 }}
+          SOURCE_IMAGE_TAG: coffee-backend:verify-${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          manifest_path="/tmp/verified-backend-manifest/backend-container-manifest.sha256"
+          archive_path="/tmp/verified-backend-image/backend-container-image-${COMMIT_SHA}.tar.gz"
+
+          if [ ! -s "$manifest_path" ]; then
+            echo "::error::Expected verified checksum manifest at $manifest_path" >&2
+            exit 1
+          fi
+          if [ ! -s "$archive_path" ]; then
+            echo "::error::Expected verified container archive at $archive_path" >&2
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_ARCHIVE_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected 64-char hex SHA-256 from verify job outputs, got '${EXPECTED_ARCHIVE_SHA256:-}'" >&2
+            exit 1
+          fi
+
+          actual_archive_sha256="$(sha256sum "$archive_path" | awk '{print $1}')"
+          if [ "$actual_archive_sha256" != "$EXPECTED_ARCHIVE_SHA256" ]; then
+            echo "::error::Container archive SHA-256 mismatch: expected $EXPECTED_ARCHIVE_SHA256, got $actual_archive_sha256" >&2
+            exit 1
+          fi
+
+          gzip -dc "$archive_path" | docker load
+
+          docker image inspect "$SOURCE_IMAGE_TAG" >/dev/null
+
+          actual_manifest="/tmp/loaded-backend-container-manifest.sha256"
+          docker run --rm --entrypoint sh "$SOURCE_IMAGE_TAG" -ceu '
+            cd /app
+            find . -type f -print0 \
+              | LC_ALL=C sort -z \
+              | xargs -0 sha256sum
+          ' > "$actual_manifest"
+
+          if ! diff -u "$manifest_path" "$actual_manifest"; then
+            echo "::error::Loaded container /app contents do not match backend-container-manifest.sha256" >&2
+            exit 1
+          fi
 
       - name: Authenticate to Google Cloud via Workload Identity Federation
         id: auth
@@ -261,9 +348,6 @@ jobs:
         with:
           project_id: ${{ steps.validate.outputs.project_id }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f7ce87c1d6bead3e36075b2ce75da1f6cc28aaca # v3
-
       - name: Log in to Google Artifact Registry
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3
         with:
@@ -271,31 +355,36 @@ jobs:
           username: oauth2accesstoken
           password: ${{ steps.auth.outputs.access_token }}
 
-      - name: Build and push backend container image
-        id: build_push
-        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6
-        with:
-          context: backend
-          file: backend/Dockerfile
-          push: true
-          tags: ${{ steps.validate.outputs.image_name }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Record immutable image digest
+      - name: Tag, push verified image, and record immutable image digest
         id: image_ref
         env:
+          SOURCE_IMAGE_TAG: coffee-backend:verify-${{ github.sha }}
           IMAGE_NAME: ${{ steps.validate.outputs.image_name }}
-          IMAGE_DIGEST: ${{ steps.build_push.outputs.digest }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Expected immutable sha256 digest from docker/build-push-action, got '${IMAGE_DIGEST:-}'" >&2
+          target_tag="${IMAGE_NAME}:${GITHUB_SHA}"
+          docker tag "$SOURCE_IMAGE_TAG" "$target_tag"
+          docker push "$target_tag"
+          immutable_ref="$(
+            docker image inspect "$target_tag" --format='{{range .RepoDigests}}{{println .}}{{end}}' \
+              | grep -F "${IMAGE_NAME}@sha256:" \
+              | head -n 1 || true
+          )"
+          if [[ -z "$immutable_ref" ]]; then
+            echo "::error::Failed to resolve pushed @sha256: digest from RepoDigests for '${target_tag}'" >&2
             exit 1
           fi
-          immutable_ref="${IMAGE_NAME}@${IMAGE_DIGEST}"
+          image_digest="${immutable_ref#${IMAGE_NAME}@}"
+          if [[ ! "${image_digest:-}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected immutable sha256 digest from docker image inspect RepoDigests, got '${image_digest:-}'" >&2
+            exit 1
+          fi
           printf '%s\n' "$immutable_ref" > /tmp/backend-image-digest.txt
-          printf 'image=%s\n' "$immutable_ref" >> "$GITHUB_OUTPUT"
+          {
+            printf 'digest=%s\n' "$image_digest"
+            printf 'image=%s\n' "${IMAGE_NAME}@${image_digest}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload deployed image digest artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -308,7 +397,7 @@ jobs:
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v1
         with:
           subject-name: ${{ steps.validate.outputs.image_name }}
-          subject-digest: ${{ steps.build_push.outputs.digest }}
+          subject-digest: ${{ steps.image_ref.outputs.digest }}
           push-to-registry: true
 
       - name: Deploy attested digest to Cloud Run

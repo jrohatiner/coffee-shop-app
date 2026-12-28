@@ -251,6 +251,33 @@ describe('detachSocketListener', () => {
     expect(removeListener).toHaveBeenCalledWith('stock_update', handler)
   })
 
+  it('detaches listeners from manager-like emitter objects', () => {
+    const off = jest.fn()
+    const removeListener = jest.fn()
+    const handler = jest.fn()
+    const managerWithOff = { on: jest.fn(), off, removeListener }
+
+    detachSocketListener(managerWithOff, 'reconnect_attempt', handler)
+
+    expect(off).toHaveBeenCalledTimes(1)
+    expect(off).toHaveBeenCalledWith('reconnect_attempt', handler)
+    expect(removeListener).not.toHaveBeenCalled()
+
+    const fallbackRemoveListener = jest.fn()
+    const managerWithRemoveListener = {
+      on: jest.fn(),
+      removeListener: fallbackRemoveListener,
+    }
+
+    detachSocketListener(managerWithRemoveListener, 'reconnect_failed', handler)
+
+    expect(fallbackRemoveListener).toHaveBeenCalledTimes(1)
+    expect(fallbackRemoveListener).toHaveBeenCalledWith(
+      'reconnect_failed',
+      handler
+    )
+  })
+
   it('safely no-ops for null, undefined, or sockets without detach methods', () => {
     const handler = jest.fn()
     expect(() => detachSocketListener(null, 'new_order', handler)).not.toThrow()
