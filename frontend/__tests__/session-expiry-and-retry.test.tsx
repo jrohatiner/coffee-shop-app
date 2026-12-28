@@ -356,6 +356,8 @@ describe('Inline Retry across all POS views and Login error classification', () 
     .localStorage
   const originalGet = api.get
   const originalPost = api.post
+  const originalPut = api.put
+  const originalDelete = api.delete
 
   beforeEach(() => {
     const storage = createMemoryStorage()
@@ -382,6 +384,8 @@ describe('Inline Retry across all POS views and Login error classification', () 
   afterEach(() => {
     api.get = originalGet
     api.post = originalPost
+    api.put = originalPut
+    api.delete = originalDelete
     clearAuthToken()
     resetSessionExpiredRedirectState()
     if (originalWindow === undefined) {
@@ -533,6 +537,102 @@ describe('Inline Retry across all POS views and Login error classification', () 
     })
     expect(findAlerts(renderer.root)).toHaveLength(0)
     expect(getText(renderer.root)).toContain('Latte')
+
+    act(() => renderer.unmount())
+  })
+
+  test('Inventory: suppresses error toasts on HTTP 401 for save, create, and delete', async () => {
+    api.get = jest.fn(() =>
+      Promise.resolve({
+        data: [{ id: 1, name: 'Espresso', price: 3.5, stock: 10 }],
+      })
+    ) as unknown as typeof api.get
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Inventory />)
+      await flushPromises()
+    })
+
+    clearToasts()
+
+    // 1. Save 401 suppresses error toast and preserves row draft
+    const allInputs = renderer.root.findAllByType('input')
+    const rowNameInput = allInputs.find(
+      (input) => input.props.value === 'Espresso'
+    )!
+    await act(async () => {
+      rowNameInput.props.onChange({ target: { value: 'Double Espresso' } })
+    })
+
+    api.put = jest.fn(() =>
+      Promise.reject(makeHttpError(401, 'Token expired', '/inventory/1'))
+    ) as unknown as typeof api.put
+
+    const saveButton = renderer.root
+      .findAllByType('button')
+      .find((btn) => getText(btn).trim().startsWith('Save'))!
+    await act(async () => {
+      await saveButton.props.onClick()
+      await flushPromises()
+    })
+
+    expect(getToastsSnapshot()).toHaveLength(0)
+    expect(
+      renderer.root
+        .findAllByType('input')
+        .some((input) => input.props.value === 'Double Espresso')
+    ).toBe(true)
+
+    // 2. Create 401 suppresses error toast and inline create error banner
+    const createNameInput = renderer.root
+      .findAllByType('input')
+      .find((input) => input.props.placeholder === 'e.g. Flat White')!
+    const createPriceInput = renderer.root
+      .findAllByType('input')
+      .find((input) => input.props.placeholder === 'e.g. 4.50')!
+    const createStockInput = renderer.root
+      .findAllByType('input')
+      .find((input) => input.props.placeholder === 'e.g. 50')!
+
+    await act(async () => {
+      createNameInput.props.onChange({ target: { value: 'Flat White' } })
+      createPriceInput.props.onChange({ target: { value: '4.50' } })
+      createStockInput.props.onChange({ target: { value: '12' } })
+    })
+
+    api.post = jest.fn(() =>
+      Promise.reject(makeHttpError(401, 'Token expired', '/inventory/'))
+    ) as unknown as typeof api.post
+
+    await act(async () => {
+      await findButtons(renderer.root, 'Add Product')[0].props.onClick()
+      await flushPromises()
+    })
+
+    expect(getToastsSnapshot()).toHaveLength(0)
+    expect(findAlerts(renderer.root)).toHaveLength(0)
+
+    // 3. Delete 401 suppresses error toast and dismisses delete modal
+    api.delete = jest.fn(() =>
+      Promise.reject(makeHttpError(401, 'Token expired', '/inventory/1'))
+    ) as unknown as typeof api.delete
+
+    const deleteButton = renderer.root
+      .findAllByType('button')
+      .find((btn) => getText(btn).trim().startsWith('Delete'))!
+    await act(async () => {
+      deleteButton.props.onClick()
+    })
+    expect(findButtons(renderer.root, 'Delete Product')).toHaveLength(1)
+
+    await act(async () => {
+      await findButtons(renderer.root, 'Delete Product')[0].props.onClick()
+      await flushPromises()
+    })
+
+    expect(getToastsSnapshot()).toHaveLength(0)
+    expect(findButtons(renderer.root, 'Delete Product')).toHaveLength(0)
 
     act(() => renderer.unmount())
   })
