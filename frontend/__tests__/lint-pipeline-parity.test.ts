@@ -119,19 +119,56 @@ describe('frontend lint script unification and pipeline parity', () => {
   it('invokes ESLint, Stylelint, lint:tokens, and format:check once across all jobs in .github/workflows/deploy-frontend.yml', () => {
     const scripts = loadFrontendScripts()
     const deployWorkflow = readText('.github/workflows/deploy-frontend.yml')
+    const verifyJob = extractYamlSection(
+      deployWorkflow,
+      '  verify:',
+      '  deploy:'
+    )
+    assert.ok(
+      verifyJob.includes('npm run check'),
+      '.github/workflows/deploy-frontend.yml verify job must invoke npm run check'
+    )
 
-    assertSingleLintPass(deployWorkflow, scripts)
+    const jobsSection = extractYamlSection(deployWorkflow, 'jobs:')
+    const leafCommands = expandNpmRunCommands(jobsSection, scripts)
+    assert.equal(countOccurrences(leafCommands, /\bnext lint\b/), 1)
+    assert.equal(countOccurrences(leafCommands, /\bstylelint\b/), 1)
+    assert.equal(
+      countOccurrences(leafCommands, /scripts\/lint-tsx-tokens\.cjs/),
+      1
+    )
+    assert.equal(countOccurrences(leafCommands, /\bprettier --check\b/), 1)
   })
 
-  it('fails parity verification when a duplicate npm run lint:css job is present in a workflow', () => {
+  it('detects duplicate Stylelint runs when a lint:css job is placed before verify', () => {
     const scripts = loadFrontendScripts()
-    const duplicateWorkflow = [
-      readText('.github/workflows/ci.yml'),
-      '  duplicate-css-lint:',
-      '    steps:',
-      '      - run: npm run lint:css',
-    ].join('\n')
+    const duplicateWorkflowFixture = `
+name: Deploy Frontend
+jobs:
+  verify-css:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run lint:css
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run check
+      - run: npm run build
+  deploy:
+    needs: [verify, verify-css]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo deploy
+`
+    const jobsSection = extractYamlSection(duplicateWorkflowFixture, 'jobs:')
+    const leafCommands = expandNpmRunCommands(jobsSection, scripts)
 
-    assert.throws(() => assertSingleLintPass(duplicateWorkflow, scripts))
+    assert.equal(countOccurrences(leafCommands, /\bstylelint\b/), 2)
+    assert.equal(countOccurrences(leafCommands, /\bnext lint\b/), 1)
+    assert.equal(
+      countOccurrences(leafCommands, /scripts\/lint-tsx-tokens\.cjs/),
+      1
+    )
+    assert.equal(countOccurrences(leafCommands, /\bprettier --check\b/), 1)
   })
 })

@@ -8,9 +8,9 @@ This file defines repository conventions, deterministic dependency management, p
   - REST routers in `backend/app/main.py`: `/api/auth`, `/api/dashboard`, `/api/orders`, `/api/inventory`, `/api/reports`, `/api/users` (with legacy root prefixes `/auth`, `/dashboard`, `/orders`, `/inventory`, `/reports`, `/users` retained for compatibility).
   - Socket.IO ASGI endpoint in `backend/app/websockets.py`: mounted at `/ws` with `socketio_path='/ws/socket.io'`.
 - `frontend/` — Next.js `14.1.0` (Pages Router, TypeScript, Tailwind CSS, `socket.io-client`) frontend (`package.json`, `package-lock.json`, `tsconfig.json`, `next.config.js`, `.eslintrc.json`, `.prettierrc.json`, `.stylelintrc.json`, `firebase.json`, `cloudbuild.yaml`) configured for static HTML export (`output: 'export'`, `images: { unoptimized: true }`) into `frontend/out` and deployed to Firebase Hosting (`cleanUrls: true`).
-- `.github/workflows/ci.yml` — Unconditional GitHub Actions jobs (`backend-static-and-tests`, `frontend-checks-and-unit-tests`, and `frontend-e2e`, where `frontend-e2e` depends on `frontend-checks-and-unit-tests` to reuse its verified `frontend/out` artifact, all feeding into `ci-gate`) triggered on every push, pull request, and merge group targeting `main` (with no `paths:` filters).
+- `.github/workflows/ci.yml` — Unconditional GitHub Actions jobs (`backend-static-and-tests`, `frontend-css-lint`, `frontend-checks-and-unit-tests`, and `frontend-e2e`, where `frontend-checks-and-unit-tests` exports `outputs.artifact_name` for its attempt-scoped `frontend/out` artifact and `frontend-e2e` depends on it and downloads `${{ needs.frontend-checks-and-unit-tests.outputs.artifact_name }}` to preserve retry safety on both failed-job retries and full re-runs, all feeding into `ci-gate`) triggered on every push, pull request, and merge group targeting `main` (with no `paths:` filters).
 - `.github/workflows/deploy-backend.yml` — Backend container hygiene & Cloud Build schema verification (`verify`, read-only on all PRs and `main` backend pushes) and isolated Workload Identity Federation deployment (`deploy`, SLSA v1.0 provenance attestation and Cloud Run rollout by immutable `@sha256:` digest on `main`).
-- `.github/workflows/deploy-frontend.yml` — Frontend static export verification (`verify`, enforcing TypeScript, ESLint, Prettier, unit tests, Firebase config, and static export bundle audit) and Workload Identity Federation deployment with SHA-256 manifest provenance attestation (`deploy`), triggered on `main` pushes and `workflow_dispatch`.
+- `.github/workflows/deploy-frontend.yml` — Frontend static export verification (`verify`, enforcing TypeScript, ESLint, Prettier, unit tests, Firebase config, static export bundle audit, and release archive packaging) and CSS lint (`verify-css`), running read-only on all PRs and `main` frontend pushes, plus isolated Workload Identity Federation deployment with SHA-256 manifest provenance attestation (`deploy`) restricted to `main` pushes and `workflow_dispatch`.
 - `.pre-commit-config.yaml` — Pre-commit hooks enforcing Ruff, Mypy, locked local Prettier (`frontend/` and Markdown), ESLint, TypeScript typecheck, Stylelint (`frontend/**/*.css`), YAML syntax, and whitespace rules.
 
 ## Environment Variables & Local Setup
@@ -97,12 +97,12 @@ pre-commit run --all-files
 
 Note: `.pre-commit-config.yaml` pins `mirrors-mypy` `additional_dependencies` (`bcrypt`, `fastapi`, `pydantic`, `sqlalchemy`) to match the locked versions in `backend/requirements.txt`; keep them in sync whenever `backend/requirements.txt` is recompiled.
 
-### Python Lint, Format, and Type Checking (`backend/`)
+### Python Lint, Format, and Type Checking (`backend/`, `scripts/`)
 
 ```bash
-ruff check --config backend/pyproject.toml backend
-ruff format --check --config backend/pyproject.toml backend
-mypy --config-file backend/pyproject.toml backend
+ruff check --config backend/pyproject.toml backend scripts
+ruff format --check --config backend/pyproject.toml backend scripts
+mypy --config-file backend/pyproject.toml backend scripts
 ```
 
 ### Frontend TypeScript, ESLint, and Prettier (`frontend/`)
@@ -131,10 +131,10 @@ Run all commands below from the repository root (`coffee-shop-app/`) before open
 Whenever a branch merges `main` (`git merge main`) and resolves any conflict—even if only one side appears affected—you **must** re-run full backend and frontend verification locally before pushing:
 
 1. **Backend**:
-   - `python -m compileall -q backend/app backend/tests`
-   - `ruff check --config backend/pyproject.toml backend`
-   - `ruff format --check --config backend/pyproject.toml backend`
-   - `mypy --config-file backend/pyproject.toml backend`
+   - `python -m compileall -q backend scripts`
+   - `ruff check --config backend/pyproject.toml backend scripts`
+   - `ruff format --check --config backend/pyproject.toml backend scripts`
+   - `mypy --config-file backend/pyproject.toml backend scripts`
    - `cd backend && JWT_SECRET="local-dev-jwt-secret-key-12345" python -c "import app.main" && PYTHONPATH=. python -m pytest -v`
 2. **Frontend**:
    - `cd frontend && npm run typecheck && npm run lint:all && npm run format:check && npm run test:unit`
@@ -159,9 +159,9 @@ python -m pip install --upgrade pip
 pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt
 
 cd ..
-ruff check --config backend/pyproject.toml backend
-ruff format --check --config backend/pyproject.toml backend
-mypy --config-file backend/pyproject.toml backend
+ruff check --config backend/pyproject.toml backend scripts
+ruff format --check --config backend/pyproject.toml backend scripts
+mypy --config-file backend/pyproject.toml backend scripts
 ```
 
 ### 2. Backend Smoke Checks (SQLite Default & PostgreSQL)
@@ -414,7 +414,7 @@ check-jsonschema --builtin-schema vendor.cloudbuild backend/cloudbuild.yaml fron
 - Do not ignore `frontend/package-lock.json` in `.gitignore` or hand-edit `backend/requirements.txt` without SHA-256 hashes.
 - Keep `"strict": true`, `"skipLibCheck": false`, `"noUnusedLocals": true`, and `"noUnusedParameters": true` enabled in `frontend/tsconfig.json`.
 - Avoid explicit `any` annotations; share API payload interfaces via `frontend/types/api.ts` (matching `backend/app/schemas.py`) and narrow `unknown` errors with `axios.isAxiosError`.
-- Do not add workflow path filters to `.github/workflows/ci.yml` or `pull_request` triggers in `.github/workflows/deploy-backend.yml` that could skip required branch-protection checks.
+- Do not add workflow path filters to `.github/workflows/ci.yml` or `pull_request` triggers in `.github/workflows/deploy-backend.yml` and `.github/workflows/deploy-frontend.yml` that could skip required branch-protection checks.
 - Keep CI token permissions read-only (`contents: read`) unless a job explicitly publishes artifacts or attestations, pin actions across `.github/workflows/ci.yml`, `.github/workflows/deploy-backend.yml`, and `.github/workflows/deploy-frontend.yml` to 40-character commit SHAs with `persist-credentials: false` on every `actions/checkout` step, install backend container test dependencies with `--require-hashes -r requirements.txt -r requirements-dev.txt`, enforce `timeout: '1200s'` and `npm run check` in `frontend/cloudbuild.yaml`, and disable overlapping Cloud Build `main` push triggers when `.github/workflows/deploy-backend.yml` is active.
 - Never allow `http://localhost:8000` fallbacks in production frontend builds (`frontend/out`).
 - Remove untracked local artifacts (`backend/dev.db`, `frontend/tsconfig.tsbuildinfo`) before committing.
