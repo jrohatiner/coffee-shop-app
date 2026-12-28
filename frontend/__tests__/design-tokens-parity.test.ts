@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import postcss from 'postcss'
+import tailwindcss, { type Config as TailwindConfig } from 'tailwindcss'
 
-interface TailwindConfigShape {
+interface TailwindConfigShape extends TailwindConfig {
   theme?: {
     extend?: Record<string, unknown>
   }
@@ -47,6 +49,30 @@ function collectColorVarReferences(
   if (node !== null && typeof node === 'object') {
     for (const value of Object.values(node)) {
       collectColorVarReferences(value, found)
+    }
+  }
+  return found
+}
+
+function collectConfiguredColorEntries(
+  node: unknown,
+  prefix = '',
+  found: Array<{ key: string; value: string }> = []
+): Array<{ key: string; value: string }> {
+  if (typeof node === 'string') {
+    found.push({ key: prefix, value: node })
+    return found
+  }
+  if (Array.isArray(node)) {
+    node.forEach((item, index) => {
+      collectConfiguredColorEntries(item, `${prefix}[${index}]`, found)
+    })
+    return found
+  }
+  if (node !== null && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      const nextPrefix = prefix ? `${prefix}.${key}` : key
+      collectConfiguredColorEntries(value, nextPrefix, found)
     }
   }
   return found
@@ -147,6 +173,85 @@ describe('design tokens consolidation, Tailwind parity, and status badge contras
       parsedTokens.map.get('--color-ink-muted'),
       '#374151',
       'Expected --color-ink-muted to stay pinned to #374151'
+    )
+  })
+
+  it('includes <alpha-value> in every configured semantic color token in tailwind.config.js', () => {
+    const extend = tailwindConfig.theme?.extend ?? {}
+    const colorEntries = [
+      ...collectConfiguredColorEntries(extend.colors, 'colors'),
+      ...collectConfiguredColorEntries(extend.borderColor, 'borderColor'),
+    ]
+
+    assert.equal(
+      colorEntries.length,
+      48,
+      `Expected 48 configured semantic color entries in tailwind.config.js, found ${colorEntries.length}`
+    )
+
+    const missingAlpha = colorEntries.filter(
+      ({ value }) => !value.includes('<alpha-value>')
+    )
+    assert.deepEqual(
+      missingAlpha.map(({ key }) => key),
+      [],
+      `Semantic color tokens missing <alpha-value> in tailwind.config.js: ${missingAlpha.map(({ key }) => key).join(', ')}`
+    )
+  })
+
+  it('compiles representative semantic color opacity and backdrop utilities through Tailwind PostCSS', async () => {
+    const utilities = [
+      'hover:bg-surface-hover/60',
+      'bg-accent-solid/50',
+      'text-ink-primary/80',
+      'border-subtle/40',
+      'backdrop:bg-surface-backdrop',
+      'bg-surface-backdrop/50',
+    ]
+
+    const result = await postcss([
+      tailwindcss({
+        ...tailwindConfig,
+        content: [{ raw: utilities.join(' '), extension: 'html' }],
+      }),
+    ]).process(globalsCss, { from: globalsCssPath })
+
+    const css = result.css
+
+    assert.match(
+      css,
+      /\.hover\\:bg-surface-hover\\\/60:hover\s*\{[^}]*background-color:\s*color-mix\(in srgb,\s*var\(--color-surface-hover\)\s*calc\(0\.6 \* 100%\),\s*transparent\)/,
+      'Expected Tailwind to emit hover:bg-surface-hover/60 rule with color-mix() at 0.6 alpha'
+    )
+    assert.match(
+      css,
+      /\.bg-accent-solid\\\/50\s*\{[^}]*background-color:\s*color-mix\(in srgb,\s*var\(--color-accent-solid\)\s*calc\(0\.5 \* 100%\),\s*transparent\)/,
+      'Expected Tailwind to emit bg-accent-solid/50 rule with color-mix() at 0.5 alpha'
+    )
+    assert.match(
+      css,
+      /\.text-ink-primary\\\/80\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--color-ink-primary\)\s*calc\(0\.8 \* 100%\),\s*transparent\)/,
+      'Expected Tailwind to emit text-ink-primary/80 rule with color-mix() at 0.8 alpha'
+    )
+    assert.match(
+      css,
+      /\.border-subtle\\\/40\s*\{[^}]*border-color:\s*color-mix\(in srgb,\s*var\(--color-border-subtle\)\s*calc\(0\.4 \* 100%\),\s*transparent\)/,
+      'Expected Tailwind to emit border-subtle/40 rule with color-mix() at 0.4 alpha'
+    )
+    assert.match(
+      css,
+      /\.backdrop\\:bg-surface-backdrop::backdrop\s*\{[^}]*background-color:\s*color-mix\(in srgb,\s*var\(--color-surface-backdrop\)\s*calc\(var\(--tw-bg-opacity,\s*1\) \* 100%\),\s*transparent\)/,
+      'Expected Tailwind to emit backdrop:bg-surface-backdrop rule preserving --color-surface-backdrop alpha'
+    )
+    assert.match(
+      css,
+      /\.bg-surface-backdrop\\\/50\s*\{[^}]*background-color:\s*color-mix\(in srgb,\s*var\(--color-surface-backdrop\)\s*calc\(0\.5 \* 100%\),\s*transparent\)/,
+      'Expected Tailwind to emit bg-surface-backdrop/50 rule with color-mix() at 0.5 alpha'
+    )
+    assert.equal(
+      parsedTokens.map.get('--color-surface-backdrop'),
+      'rgb(0 0 0 / 30%)',
+      'Expected --color-surface-backdrop to preserve 30% black opacity in styles/tokens.css'
     )
   })
 
