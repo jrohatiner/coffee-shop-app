@@ -17,6 +17,8 @@ import {
 import api from '../lib/api'
 import { formatOrderDate } from '../lib/dateFormat'
 import {
+  extractFiniteTotalPrice,
+  extractOrderId,
   formatCurrency,
   OrderDetail,
   OrderSummary,
@@ -63,23 +65,6 @@ const roundCurrency = (amount: number): number => {
   const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0
   return Math.round(safe * 100) / 100
 }
-
-const extractOrderId = (record: Record<string, unknown>): number | null => {
-  if (typeof record.id === 'number' && Number.isFinite(record.id)) {
-    return record.id
-  }
-  if (typeof record.order_id === 'number' && Number.isFinite(record.order_id)) {
-    return record.order_id
-  }
-  return null
-}
-
-const extractFiniteTotalPrice = (
-  record: Record<string, unknown>
-): number | undefined =>
-  typeof record.total_price === 'number' && Number.isFinite(record.total_price)
-    ? record.total_price
-    : undefined
 
 const recordBoundedOrderId = (
   cache: Set<number>,
