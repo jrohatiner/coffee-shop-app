@@ -642,8 +642,51 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
                 artifact_names.append(name)
 
     assert len(uses_steps) > 0
-    assert len(artifact_names) >= 2
+    assert len(artifact_names) >= 3
     assert len(set(artifact_names)) == len(artifact_names)
+
+    verify_outputs = verify_job.get("outputs", {})
+    assert isinstance(verify_outputs, dict)
+    manifest_output = str(verify_outputs.get("manifest_artifact_name", ""))
+    image_output = str(verify_outputs.get("image_artifact_name", ""))
+    archive_sha_output = str(verify_outputs.get("image_archive_sha256", ""))
+    assert "${{ github.sha }}" in manifest_output
+    assert "${{ github.run_attempt }}" in manifest_output
+    assert "${{ github.sha }}" in image_output
+    assert "${{ github.run_attempt }}" in image_output
+    assert "steps.export_image.outputs.archive_sha256" in archive_sha_output
+
+    verify_steps = verify_job.get("steps", [])
+    verify_upload_steps = [
+        step
+        for step in verify_steps
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    verify_upload_names = {
+        step.get("with", {}).get("name", "") for step in verify_upload_steps
+    }
+    assert manifest_output in verify_upload_names
+    assert image_output in verify_upload_names
+
+    manifest_upload_step = next(
+        s
+        for s in verify_upload_steps
+        if s.get("with", {}).get("name") == manifest_output
+    )
+    assert "if" not in manifest_upload_step
+
+    export_image_step = next(s for s in verify_steps if s.get("id") == "export_image")
+    image_upload_step = next(
+        s for s in verify_upload_steps if s.get("with", {}).get("name") == image_output
+    )
+    for gated_step in (export_image_step, image_upload_step):
+        step_if = str(gated_step.get("if", ""))
+        assert "github.event_name == 'push'" in step_if
+        assert "github.event_name == 'workflow_dispatch'" in step_if
+        assert "refs/heads/main" in step_if
+    assert "docker save" in str(export_image_step.get("run", ""))
+    retention_days = image_upload_step.get("with", {}).get("retention-days")
+    assert isinstance(retention_days, int) and 1 <= retention_days <= 7
 
     cb_cfg = yaml.safe_load(CLOUDBUILD_PATH.read_text())
     cb_subs = cb_cfg["substitutions"]
@@ -651,6 +694,51 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
     assert "--concurrency=${_RUN_CONCURRENCY}" in cb_deploy_args
 
     deploy_steps = deploy_job["steps"]
+    deploy_uses = [str(step.get("uses", "")) for step in deploy_steps if "uses" in step]
+    for forbidden_action in (
+        "docker/build-push-action@",
+        "docker/setup-buildx-action@",
+        "actions/checkout@",
+    ):
+        assert not any(u.startswith(forbidden_action) for u in deploy_uses), (
+            f"deploy job must not invoke {forbidden_action}: {deploy_uses}"
+        )
+
+    deploy_all_runs = "\n".join(str(step.get("run", "")) for step in deploy_steps)
+    assert not re.search(r"\bdocker\s+(?:buildx\s+)?build\b", deploy_all_runs), (
+        "deploy job must not invoke docker build"
+    )
+
+    download_steps = [
+        step
+        for step in deploy_steps
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    download_names = {step.get("with", {}).get("name", "") for step in download_steps}
+    assert download_names == {
+        "${{ needs.verify.outputs.manifest_artifact_name }}",
+        "${{ needs.verify.outputs.image_artifact_name }}",
+    }
+
+    assert "backend-container-manifest.sha256" in deploy_all_runs
+    assert "docker load" in deploy_all_runs
+    assert "docker tag" in deploy_all_runs
+    assert "docker push" in deploy_all_runs
+    assert "RepoDigests" in deploy_all_runs
+    assert any(
+        step.get("env", {}).get("EXPECTED_ARCHIVE_SHA256")
+        == "${{ needs.verify.outputs.image_archive_sha256 }}"
+        for step in deploy_steps
+    )
+    attest_step = next(
+        s
+        for s in deploy_steps
+        if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")
+    )
+    assert (
+        attest_step.get("with", {}).get("subject-digest")
+        == "${{ steps.image_ref.outputs.digest }}"
+    )
     validate_step = next(s for s in deploy_steps if s.get("id") == "validate")
     deploy_step = next(
         s
@@ -792,7 +880,6 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert "preflight" not in jobs
     assert list(jobs.keys()) == [
         "backend-static-and-tests",
-        "frontend-css-lint",
         "frontend-checks-and-unit-tests",
         "frontend-e2e",
         "ci-gate",

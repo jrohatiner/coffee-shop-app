@@ -216,6 +216,67 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
 
   const violations = []
   const seenKeys = new Set()
+  const visitedFunctions = new Set()
+
+  function unwrapExpression(node) {
+    let current = node
+    while (current) {
+      if (
+        ts.isParenthesizedExpression(current) ||
+        ts.isAsExpression(current) ||
+        ts.isSatisfiesExpression(current) ||
+        ts.isNonNullExpression(current)
+      ) {
+        current = current.expression
+      } else {
+        break
+      }
+    }
+    return current
+  }
+
+  function resolveLocalFunction(identifierName, fromNode) {
+    let scope = fromNode ? fromNode.parent : null
+    while (scope) {
+      if (
+        ts.isBlock(scope) ||
+        ts.isSourceFile(scope) ||
+        ts.isModuleBlock(scope) ||
+        ts.isCaseClause(scope) ||
+        ts.isDefaultClause(scope)
+      ) {
+        for (const stmt of scope.statements) {
+          if (
+            ts.isFunctionDeclaration(stmt) &&
+            stmt.name &&
+            stmt.name.text === identifierName &&
+            stmt.body
+          ) {
+            return stmt
+          }
+          if (ts.isVariableStatement(stmt)) {
+            for (const decl of stmt.declarationList.declarations) {
+              if (
+                ts.isIdentifier(decl.name) &&
+                decl.name.text === identifierName &&
+                decl.initializer
+              ) {
+                const init = unwrapExpression(decl.initializer)
+                if (
+                  init &&
+                  (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
+                ) {
+                  return init
+                }
+              }
+            }
+          }
+        }
+      }
+      scope = scope.parent
+    }
+    return null
+  }
 
   function reportFromLiteral(node, text, contentOffset) {
     const matches = findBannedClassesInString(text)
@@ -248,8 +309,93 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
     }
   }
 
+  function scanClassStatement(stmt, options) {
+    if (!stmt) return
+
+    if (ts.isBlock(stmt)) {
+      for (const child of stmt.statements) {
+        scanClassStatement(child, options)
+      }
+      return
+    }
+
+    if (ts.isReturnStatement(stmt)) {
+      if (stmt.expression) {
+        scanClassExpression(stmt.expression, options)
+      }
+      return
+    }
+
+    if (ts.isSwitchStatement(stmt)) {
+      for (const clause of stmt.caseBlock.clauses) {
+        for (const child of clause.statements) {
+          scanClassStatement(child, options)
+        }
+      }
+      return
+    }
+
+    if (ts.isIfStatement(stmt)) {
+      scanClassStatement(stmt.thenStatement, options)
+      if (stmt.elseStatement) {
+        scanClassStatement(stmt.elseStatement, options)
+      }
+      return
+    }
+
+    if (ts.isTryStatement(stmt)) {
+      scanClassStatement(stmt.tryBlock, options)
+      if (stmt.catchClause) {
+        scanClassStatement(stmt.catchClause.block, options)
+      }
+      if (stmt.finallyBlock) {
+        scanClassStatement(stmt.finallyBlock, options)
+      }
+      return
+    }
+
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (decl.initializer) {
+          scanClassExpression(decl.initializer, options)
+        }
+      }
+      return
+    }
+
+    if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isBinaryExpression(stmt.expression) &&
+      (stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+        stmt.expression.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken)
+    ) {
+      scanClassExpression(stmt.expression.right, options)
+    }
+  }
+
+  function scanFunctionLike(fnNode, options = {}) {
+    if (!fnNode || !fnNode.body) return
+    if (visitedFunctions.has(fnNode)) return
+    visitedFunctions.add(fnNode)
+
+    if (ts.isBlock(fnNode.body)) {
+      scanClassStatement(fnNode.body, options)
+    } else {
+      scanClassExpression(fnNode.body, options)
+    }
+  }
+
   function scanClassExpression(node, { scanObjectKeys = false } = {}) {
     if (!node) return
+
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node)
+    ) {
+      scanFunctionLike(node, { scanObjectKeys })
+      return
+    }
 
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       // +1 skips the opening quote or backtick
@@ -312,6 +458,8 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
           scanClassExpression(prop.initializer, { scanObjectKeys })
         } else if (ts.isSpreadAssignment(prop)) {
           scanClassExpression(prop.expression, { scanObjectKeys })
+        } else if (ts.isMethodDeclaration(prop)) {
+          scanFunctionLike(prop, { scanObjectKeys })
         }
       }
       return
@@ -320,6 +468,12 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
     if (ts.isCallExpression(node)) {
       const callee = getCalleeName(node.expression)
       const isHelper = callee !== null && CLASS_HELPER_NAMES.has(callee)
+      if (ts.isIdentifier(node.expression) && !isHelper) {
+        const localFn = resolveLocalFunction(node.expression.text, node)
+        if (localFn) {
+          scanFunctionLike(localFn, { scanObjectKeys })
+        }
+      }
       for (const arg of node.arguments) {
         scanClassExpression(arg, {
           scanObjectKeys: scanObjectKeys || isHelper,
@@ -328,7 +482,11 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
       return
     }
 
-    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
+    if (
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isNonNullExpression(node)
+    ) {
       scanClassExpression(node.expression, { scanObjectKeys })
     }
   }
@@ -353,6 +511,12 @@ function lintTsxSource(sourceText, filePath = '<input>.tsx') {
       node.initializer
     ) {
       scanClassExpression(node.initializer)
+    } else if (
+      ts.isFunctionDeclaration(node) &&
+      node.name &&
+      CLASS_VAR_PATTERN.test(node.name.text)
+    ) {
+      scanFunctionLike(node)
     }
 
     ts.forEachChild(node, visit)

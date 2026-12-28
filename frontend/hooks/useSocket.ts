@@ -16,6 +16,7 @@ import {
   getActiveSocketId,
   setActiveSocket,
 } from '../lib/socketId'
+import { unrefTimer } from '../types/api'
 
 export { getActiveSocketId }
 
@@ -37,7 +38,7 @@ export const REALTIME_ROUTES: ReadonlySet<string> = new Set([
 
 const MAX_TIMEOUT_MS = 0x7fffffff
 
-type EventEmitterLike = {
+export type EventEmitterLike = {
   on?: (event: string, fn: (...args: unknown[]) => void) => unknown
   off?: (event: string, fn: (...args: unknown[]) => void) => unknown
   removeListener?: (event: string, fn: (...args: unknown[]) => void) => unknown
@@ -51,19 +52,8 @@ type SocketWithManager = Socket & {
   }
 }
 
-const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
-  if (
-    timer &&
-    typeof timer === 'object' &&
-    'unref' in timer &&
-    typeof (timer as { unref?: unknown }).unref === 'function'
-  ) {
-    ;(timer as { unref: () => void }).unref()
-  }
-}
-
 export const detachSocketListener = (
-  socket: Socket | null | undefined,
+  socket: Socket | EventEmitterLike | null | undefined,
   event: string,
   handler: (...args: unknown[]) => void
 ): void => {
@@ -91,19 +81,6 @@ const attachListener = (
 ): void => {
   if (emitter && typeof emitter.on === 'function') {
     emitter.on(event, handler)
-  }
-}
-
-const detachListener = (
-  emitter: EventEmitterLike | undefined,
-  event: string,
-  handler: (...args: unknown[]) => void
-): void => {
-  if (!emitter) return
-  if (typeof emitter.off === 'function') {
-    emitter.off(event, handler)
-  } else if (typeof emitter.removeListener === 'function') {
-    emitter.removeListener(event, handler)
   }
 }
 
@@ -420,18 +397,26 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
         attachListener(manager, 'reconnect_failed', handleReconnectError)
 
         cleanupListeners = () => {
-          detachListener(s, 'connect', handleConnect)
-          detachListener(s, 'disconnect', handleDisconnect)
-          detachListener(s, 'connect_error', handleConnectError)
-          detachListener(s, 'reconnect_attempt', handleReconnectAttempt)
-          detachListener(s, 'reconnect', handleReconnect)
-          detachListener(s, 'reconnect_error', handleReconnectError)
-          detachListener(s, 'reconnect_failed', handleReconnectError)
+          detachSocketListener(s, 'connect', handleConnect)
+          detachSocketListener(s, 'disconnect', handleDisconnect)
+          detachSocketListener(s, 'connect_error', handleConnectError)
+          detachSocketListener(s, 'reconnect_attempt', handleReconnectAttempt)
+          detachSocketListener(s, 'reconnect', handleReconnect)
+          detachSocketListener(s, 'reconnect_error', handleReconnectError)
+          detachSocketListener(s, 'reconnect_failed', handleReconnectError)
 
-          detachListener(manager, 'reconnect_attempt', handleReconnectAttempt)
-          detachListener(manager, 'reconnect', handleReconnect)
-          detachListener(manager, 'reconnect_error', handleReconnectError)
-          detachListener(manager, 'reconnect_failed', handleReconnectError)
+          detachSocketListener(
+            manager,
+            'reconnect_attempt',
+            handleReconnectAttempt
+          )
+          detachSocketListener(manager, 'reconnect', handleReconnect)
+          detachSocketListener(manager, 'reconnect_error', handleReconnectError)
+          detachSocketListener(
+            manager,
+            'reconnect_failed',
+            handleReconnectError
+          )
         }
         setSocket(s)
       })
@@ -453,9 +438,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           socketRef.current = null
         }
         clearActiveSocket(s)
-        if (socketRef.current === s) {
-          socketRef.current = null
-        }
         setSocket((prev) => (prev === s ? null : prev))
       }
     }
