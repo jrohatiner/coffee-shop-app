@@ -1115,7 +1115,8 @@ def test_deploy_frontend_workflow_pr_verification_and_hardening():
     )
 
     jobs = cfg.get("jobs", {})
-    assert "verify" in jobs and "verify-css" not in jobs and "deploy" in jobs
+    assert "verify" in jobs and "deploy" in jobs
+    assert "verify-css" not in jobs
     verify_job = jobs["verify"]
     assert "permissions" not in verify_job or verify_job["permissions"] == {
         "contents": "read"
