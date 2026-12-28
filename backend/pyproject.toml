@@ -33,6 +33,8 @@ module = [
     "httpx.*",
     "jose",
     "jose.*",
+    "opentelemetry",
+    "opentelemetry.*",
     "pytest",
     "pytest.*",
     "socketio",
