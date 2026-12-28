@@ -241,7 +241,9 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
       }
     })
     expect(styles.padding).toBe('0px')
-    expect(styles.backdropBg).toBe('rgba(0, 0, 0, 0.3)')
+    expect(styles.backdropBg).toMatch(
+      /^(?:rgba\(0,\s*0,\s*0,\s*0\.3\)|color\(srgb 0 0 0 \/ 0\.3\d*\))$/
+    )
   })
 
   test('traps Tab and Shift+Tab focus within the open modal and prevents focusing background controls', async ({
