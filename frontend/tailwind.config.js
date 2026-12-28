@@ -1,84 +1,101 @@
+/**
+ * Wraps a CSS custom property color token with CSS color-mix() and Tailwind's
+ * `<alpha-value>` placeholder so Tailwind v3 generates opacity-modified
+ * utilities (e.g. `hover:bg-surface-hover/60`, `text-ink-primary/80`) while
+ * keeping `styles/tokens.css` as the single source of truth.
+ *
+ * Note: Arbitrary percentage opacity modifiers such as `/[50%]` are unsupported
+ * because `calc(50% * 100%)` is invalid CSS. Use standard Tailwind numeric
+ * scales (e.g. `/60`) or decimal arbitrary values (e.g. `/[0.6]`) instead.
+ *
+ * @param {string} cssVar - CSS custom property name (e.g. '--color-surface-hover')
+ * @returns {string}
+ */
+function withAlpha(cssVar) {
+  return `color-mix(in srgb, var(${cssVar}) calc(<alpha-value> * 100%), transparent)`
+}
+
 module.exports = {
   content: ['./pages/**/*.{ts,tsx}', './components/**/*.{ts,tsx}'],
   theme: {
     extend: {
       colors: {
         surface: {
-          page: 'var(--color-surface-page)',
-          card: 'var(--color-surface-card)',
-          hover: 'var(--color-surface-hover)',
-          backdrop: 'var(--color-surface-backdrop)',
+          page: withAlpha('--color-surface-page'),
+          card: withAlpha('--color-surface-card'),
+          hover: withAlpha('--color-surface-hover'),
+          backdrop: withAlpha('--color-surface-backdrop'),
         },
         ink: {
-          primary: 'var(--color-ink-primary)',
-          secondary: 'var(--color-ink-secondary)',
-          muted: 'var(--color-ink-muted)',
-          subtle: 'var(--color-ink-subtle)',
-          disabled: 'var(--color-ink-disabled)',
-          inverse: 'var(--color-ink-inverse)',
+          primary: withAlpha('--color-ink-primary'),
+          secondary: withAlpha('--color-ink-secondary'),
+          muted: withAlpha('--color-ink-muted'),
+          subtle: withAlpha('--color-ink-subtle'),
+          disabled: withAlpha('--color-ink-disabled'),
+          inverse: withAlpha('--color-ink-inverse'),
         },
         accent: {
-          surface: 'var(--color-accent-surface)',
-          solid: 'var(--color-accent-solid)',
-          'solid-hover': 'var(--color-accent-solid-hover)',
-          ink: 'var(--color-accent-ink)',
+          surface: withAlpha('--color-accent-surface'),
+          solid: withAlpha('--color-accent-solid'),
+          'solid-hover': withAlpha('--color-accent-solid-hover'),
+          ink: withAlpha('--color-accent-ink'),
         },
         'focus-ring': {
-          DEFAULT: 'var(--color-focus-ring)',
-          strong: 'var(--color-focus-ring-strong)',
-          contrast: 'var(--color-focus-ring-contrast)',
+          DEFAULT: withAlpha('--color-focus-ring'),
+          strong: withAlpha('--color-focus-ring-strong'),
+          contrast: withAlpha('--color-focus-ring-contrast'),
         },
         danger: {
-          surface: 'var(--color-danger-surface)',
-          'surface-hover': 'var(--color-danger-surface-hover)',
-          border: 'var(--color-danger-border)',
-          ink: 'var(--color-danger-ink)',
-          'ink-strong': 'var(--color-danger-ink-strong)',
-          'ink-accent': 'var(--color-danger-ink-accent)',
+          surface: withAlpha('--color-danger-surface'),
+          'surface-hover': withAlpha('--color-danger-surface-hover'),
+          border: withAlpha('--color-danger-border'),
+          ink: withAlpha('--color-danger-ink'),
+          'ink-strong': withAlpha('--color-danger-ink-strong'),
+          'ink-accent': withAlpha('--color-danger-ink-accent'),
         },
         warning: {
-          surface: 'var(--color-warning-surface)',
-          'border-subtle': 'var(--color-warning-border-subtle)',
-          border: 'var(--color-warning-border)',
-          solid: 'var(--color-warning-solid)',
-          'solid-hover': 'var(--color-warning-solid-hover)',
-          ink: 'var(--color-warning-ink)',
+          surface: withAlpha('--color-warning-surface'),
+          'border-subtle': withAlpha('--color-warning-border-subtle'),
+          border: withAlpha('--color-warning-border'),
+          solid: withAlpha('--color-warning-solid'),
+          'solid-hover': withAlpha('--color-warning-solid-hover'),
+          ink: withAlpha('--color-warning-ink'),
         },
         success: {
-          border: 'var(--color-success-border)',
-          ink: 'var(--color-success-ink)',
+          border: withAlpha('--color-success-border'),
+          ink: withAlpha('--color-success-ink'),
         },
         status: {
           pending: {
-            bg: 'var(--color-status-pending-bg)',
-            border: 'var(--color-status-pending-border)',
-            text: 'var(--color-status-pending-text)',
+            bg: withAlpha('--color-status-pending-bg'),
+            border: withAlpha('--color-status-pending-border'),
+            text: withAlpha('--color-status-pending-text'),
           },
           'in-progress': {
-            bg: 'var(--color-status-in-progress-bg)',
-            border: 'var(--color-status-in-progress-border)',
-            text: 'var(--color-status-in-progress-text)',
+            bg: withAlpha('--color-status-in-progress-bg'),
+            border: withAlpha('--color-status-in-progress-border'),
+            text: withAlpha('--color-status-in-progress-text'),
           },
           completed: {
-            bg: 'var(--color-status-completed-bg)',
-            border: 'var(--color-status-completed-border)',
-            text: 'var(--color-status-completed-text)',
+            bg: withAlpha('--color-status-completed-bg'),
+            border: withAlpha('--color-status-completed-border'),
+            text: withAlpha('--color-status-completed-text'),
           },
           cancelled: {
-            bg: 'var(--color-status-cancelled-bg)',
-            border: 'var(--color-status-cancelled-border)',
-            text: 'var(--color-status-cancelled-text)',
+            bg: withAlpha('--color-status-cancelled-bg'),
+            border: withAlpha('--color-status-cancelled-border'),
+            text: withAlpha('--color-status-cancelled-text'),
           },
           neutral: {
-            bg: 'var(--color-status-neutral-bg)',
-            border: 'var(--color-status-neutral-border)',
-            text: 'var(--color-status-neutral-text)',
+            bg: withAlpha('--color-status-neutral-bg'),
+            border: withAlpha('--color-status-neutral-border'),
+            text: withAlpha('--color-status-neutral-text'),
           },
         },
       },
       borderColor: {
-        control: 'var(--color-border-control)',
-        subtle: 'var(--color-border-subtle)',
+        control: withAlpha('--color-border-control'),
+        subtle: withAlpha('--color-border-subtle'),
       },
     },
   },
