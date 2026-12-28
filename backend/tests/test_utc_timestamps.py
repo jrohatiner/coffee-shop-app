@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from jose import jwt
+from sqlalchemy import delete, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.schema import CreateTable
@@ -37,7 +38,7 @@ import sys
 import warnings
 from datetime import datetime, timedelta, timezone
 from jose import jwt
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, delete
 from sqlalchemy.orm import sessionmaker
 
 os.environ["JWT_SECRET"] = "strict-deprecation-check-secret-key"
@@ -92,9 +93,9 @@ try:
 finally:
     db.rollback()
     if order is not None and order.id is not None:
-        db.query(models.Order).filter_by(id=order.id).delete()
+        db.execute(delete(models.Order).where(models.Order.id == order.id))
     if user is not None and user.id is not None:
-        db.query(models.User).filter_by(id=user.id).delete()
+        db.execute(delete(models.User).where(models.User.id == user.id))
     db.commit()
     db.close()
     engine.dispose()
@@ -167,8 +168,8 @@ def utc_db_session():
             yield db
         finally:
             db.rollback()
-            db.query(models.OrderItem).delete()
-            db.query(models.Order).delete()
+            db.execute(delete(models.OrderItem))
+            db.execute(delete(models.Order))
             db.commit()
             db.close()
 
@@ -204,8 +205,10 @@ def test_order_persists_timezone_aware_utc_accurately(utc_db_session):
         offset_order_id = offset_order.id
 
     db.expire_all()
-    reloaded_order = db.query(models.Order).filter_by(id=order_id).one()
-    reloaded_offset_order = db.query(models.Order).filter_by(id=offset_order_id).one()
+    reloaded_order = db.scalars(select(models.Order).filter_by(id=order_id)).one()
+    reloaded_offset_order = db.scalars(
+        select(models.Order).filter_by(id=offset_order_id)
+    ).one()
 
     assert reloaded_order.created_at.tzinfo == UTC
     assert reloaded_order.created_at == flushed_order_ts

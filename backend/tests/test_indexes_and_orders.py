@@ -35,6 +35,7 @@ from sqlalchemy import (  # noqa: E402
     Index,
     Integer,
     MetaData,
+    Select,
     String,
     Table,
     event,
@@ -481,151 +482,144 @@ def test_orders_date_filter_utc_boundaries_and_combined_status(db_env):
 def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
     with isolated_sqlite_env(f"sqlite:///{tmp_path / 'isolated_sqlite_plan.db'}") as (
         engine,
-        SessionLocal,
+        _,
     ):
-        db = SessionLocal()
-        try:
-            target_day = date(2026, 11, 18)
-            start_dt = datetime.combine(target_day, time.min)
-            next_day_dt = start_dt + timedelta(days=1)
+        target_day = date(2026, 11, 18)
+        start_dt = datetime.combine(target_day, time.min)
+        next_day_dt = start_dt + timedelta(days=1)
 
-            queries = {
-                "dashboard_recent_orders": (
-                    db.query(models.Order)
-                    .order_by(models.Order.created_at.desc())
-                    .limit(10)
-                ),
-                "orders_by_status": (
-                    db.query(models.Order).filter(models.Order.status == "pending")
-                ),
-                "orders_by_date_range": (
-                    db.query(models.Order).filter(
-                        models.Order.created_at >= start_dt,
-                        models.Order.created_at < next_day_dt,
-                    )
-                ),
-                "orders_by_status_and_date_range": (
-                    db.query(models.Order).filter(
-                        models.Order.status == "pending",
-                        models.Order.created_at >= start_dt,
-                        models.Order.created_at < next_day_dt,
-                    )
-                ),
-                "order_items_by_order_id": (
-                    db.query(models.OrderItem).filter(models.OrderItem.order_id == 1)
-                ),
-                "inventory_order_items_by_product_id": (
-                    db.query(models.OrderItem)
-                    .filter(models.OrderItem.product_id == 1)
-                    .limit(1)
-                ),
-                "users_fk_orders_by_user_id": (
-                    db.query(models.Order.id).filter(models.Order.user_id == 1)
-                ),
-                "staff_orders_unfiltered": (
-                    select(
-                        models.Order.id,
-                        models.Order.status,
-                        models.Order.created_at,
-                    )
-                    .where(models.Order.user_id == 1)
-                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                    .offset(0)
-                    .limit(21)
-                ),
-                "staff_orders_by_date_range": (
-                    select(
-                        models.Order.id,
-                        models.Order.status,
-                        models.Order.created_at,
-                    )
-                    .where(
-                        models.Order.user_id == 1,
-                        models.Order.created_at >= start_dt,
-                        models.Order.created_at < next_day_dt,
-                    )
-                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                    .offset(0)
-                    .limit(21)
-                ),
-                "staff_orders_by_status": (
-                    select(
-                        models.Order.id,
-                        models.Order.status,
-                        models.Order.created_at,
-                    )
-                    .where(
-                        models.Order.user_id == 1,
-                        models.Order.status == "pending",
-                    )
-                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                    .offset(0)
-                    .limit(21)
-                ),
-                "staff_orders_by_status_and_date_range": (
-                    select(
-                        models.Order.id,
-                        models.Order.status,
-                        models.Order.created_at,
-                    )
-                    .where(
-                        models.Order.user_id == 1,
-                        models.Order.status == "pending",
-                        models.Order.created_at >= start_dt,
-                        models.Order.created_at < next_day_dt,
-                    )
-                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
-                    .offset(0)
-                    .limit(21)
-                ),
-            }
+        queries: dict[str, Select[Any]] = {
+            "dashboard_recent_orders": (
+                select(models.Order).order_by(models.Order.created_at.desc()).limit(10)
+            ),
+            "orders_by_status": (
+                select(models.Order).where(models.Order.status == "pending")
+            ),
+            "orders_by_date_range": (
+                select(models.Order).where(
+                    models.Order.created_at >= start_dt,
+                    models.Order.created_at < next_day_dt,
+                )
+            ),
+            "orders_by_status_and_date_range": (
+                select(models.Order).where(
+                    models.Order.status == "pending",
+                    models.Order.created_at >= start_dt,
+                    models.Order.created_at < next_day_dt,
+                )
+            ),
+            "order_items_by_order_id": (
+                select(models.OrderItem).where(models.OrderItem.order_id == 1)
+            ),
+            "inventory_order_items_by_product_id": (
+                select(models.OrderItem)
+                .where(models.OrderItem.product_id == 1)
+                .limit(1)
+            ),
+            "users_fk_orders_by_user_id": (
+                select(models.Order.id).where(models.Order.user_id == 1)
+            ),
+            "staff_orders_unfiltered": (
+                select(
+                    models.Order.id,
+                    models.Order.status,
+                    models.Order.created_at,
+                )
+                .where(models.Order.user_id == 1)
+                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                .offset(0)
+                .limit(21)
+            ),
+            "staff_orders_by_date_range": (
+                select(
+                    models.Order.id,
+                    models.Order.status,
+                    models.Order.created_at,
+                )
+                .where(
+                    models.Order.user_id == 1,
+                    models.Order.created_at >= start_dt,
+                    models.Order.created_at < next_day_dt,
+                )
+                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                .offset(0)
+                .limit(21)
+            ),
+            "staff_orders_by_status": (
+                select(
+                    models.Order.id,
+                    models.Order.status,
+                    models.Order.created_at,
+                )
+                .where(
+                    models.Order.user_id == 1,
+                    models.Order.status == "pending",
+                )
+                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                .offset(0)
+                .limit(21)
+            ),
+            "staff_orders_by_status_and_date_range": (
+                select(
+                    models.Order.id,
+                    models.Order.status,
+                    models.Order.created_at,
+                )
+                .where(
+                    models.Order.user_id == 1,
+                    models.Order.status == "pending",
+                    models.Order.created_at >= start_dt,
+                    models.Order.created_at < next_day_dt,
+                )
+                .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                .offset(0)
+                .limit(21)
+            ),
+        }
 
-            expected_index = {
-                "dashboard_recent_orders": "ix_orders_created_at",
-                "orders_by_status": "ix_orders_status_created_at",
-                "orders_by_date_range": "ix_orders_created_at",
-                "orders_by_status_and_date_range": "ix_orders_status_created_at",
-                "order_items_by_order_id": "ix_order_items_order_id",
-                "inventory_order_items_by_product_id": "ix_order_items_product_id",
-                "users_fk_orders_by_user_id": "ix_orders_user_id",
-                "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
-                "staff_orders_by_date_range": "ix_orders_user_id_created_at_id",
-                "staff_orders_by_status": "ix_orders_user_id_status_created_at_id",
-                "staff_orders_by_status_and_date_range": (
-                    "ix_orders_user_id_status_created_at_id"
-                ),
-            }
-            covering_required = {
-                "staff_orders_by_status",
-                "staff_orders_by_status_and_date_range",
-            }
+        expected_index = {
+            "dashboard_recent_orders": "ix_orders_created_at",
+            "orders_by_status": "ix_orders_status_created_at",
+            "orders_by_date_range": "ix_orders_created_at",
+            "orders_by_status_and_date_range": "ix_orders_status_created_at",
+            "order_items_by_order_id": "ix_order_items_order_id",
+            "inventory_order_items_by_product_id": "ix_order_items_product_id",
+            "users_fk_orders_by_user_id": "ix_orders_user_id",
+            "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
+            "staff_orders_by_date_range": "ix_orders_user_id_created_at_id",
+            "staff_orders_by_status": "ix_orders_user_id_status_created_at_id",
+            "staff_orders_by_status_and_date_range": (
+                "ix_orders_user_id_status_created_at_id"
+            ),
+        }
+        covering_required = {
+            "staff_orders_by_status",
+            "staff_orders_by_status_and_date_range",
+        }
 
-            with engine.connect() as conn:
-                for name, orm_query in queries.items():
-                    stmt: Any = getattr(orm_query, "statement", orm_query)
-                    compiled = stmt.compile(
-                        dialect=sqlite.dialect(),
-                        compile_kwargs={"literal_binds": True},
+        with engine.connect() as conn:
+            for name, stmt in queries.items():
+                compiled = stmt.compile(
+                    dialect=sqlite.dialect(),
+                    compile_kwargs={"literal_binds": True},
+                )
+                plan_rows = conn.execute(
+                    text(f"EXPLAIN QUERY PLAN {compiled}")
+                ).fetchall()
+                details = " | ".join(str(row[-1]) for row in plan_rows)
+                assert "USING INDEX" in details or "USING COVERING INDEX" in details, (
+                    f"{name} did not use an index: {details}"
+                )
+                if name in covering_required:
+                    assert "USING COVERING INDEX" in details, (
+                        f"{name} did not use a covering index: {details}"
                     )
-                    plan_rows = conn.execute(
-                        text(f"EXPLAIN QUERY PLAN {compiled}")
-                    ).fetchall()
-                    details = " | ".join(str(row[-1]) for row in plan_rows)
-                    assert (
-                        "USING INDEX" in details or "USING COVERING INDEX" in details
-                    ), f"{name} did not use an index: {details}"
-                    if name in covering_required:
-                        assert "USING COVERING INDEX" in details, (
-                            f"{name} did not use a covering index: {details}"
-                        )
-                    assert expected_index[name] in details, (
-                        f"{name} expected {expected_index[name]}, got: {details}"
-                    )
-                    assert "TEMP B-TREE" not in details, (
-                        f"{name} used a temporary sort tree: {details}"
-                    )
-        finally:
-            db.close()
+                assert expected_index[name] in details, (
+                    f"{name} expected {expected_index[name]}, got: {details}"
+                )
+                assert "TEMP B-TREE" not in details, (
+                    f"{name} used a temporary sort tree: {details}"
+                )
 
 
 def test_staff_orders_tie_break_ordering_and_partial_index_upgrade(db_env, tmp_path):
