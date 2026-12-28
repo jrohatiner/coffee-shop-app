@@ -834,20 +834,19 @@ describe('Interactive view AbortController adoption', () => {
     })
     expect(getText(renderer.root)).toContain('$12.50')
 
-    // Open OrderDetailModal, update status (reconciled in-place), then trigger summary reload #5 and supersede with Socket.IO fallback reload (#6)
+    // Open OrderDetailModal, update status (reconciles in-place without extra summary reload),
+    // then trigger Refresh (#5) and supersede with Socket.IO fallback reload (#6)
     await act(async () => {
       findButtonByText(renderer.root, 'View order #101').props.onClick()
       await flushPromises()
     })
     const modal = renderer.root.findByType(OrderDetailModal)
-    let updatePromise!: Promise<unknown>
     await act(async () => {
-      updatePromise = modal.props.onUpdateStatus(101, 'in_progress')
+      await modal.props.onUpdateStatus(101, 'in_progress')
       await flushPromises()
     })
-    await act(async () => {
-      await updatePromise
-    })
+    expect(summaryTracker.requests).toHaveLength(4)
+
     await act(async () => {
       findButtonByText(renderer.root, 'Refresh').props.onClick()
       await flushPromises()
@@ -855,10 +854,10 @@ describe('Interactive view AbortController adoption', () => {
     expect(summaryTracker.requests).toHaveLength(5)
     expect(summaryTracker.requests[4].signal?.aborted).toBe(false)
 
-    // Emit incomplete Socket.IO order_updated fallback event and advance past debounce -> aborts #5 before #6 starts
+    // Emit incomplete Socket.IO order_updated event to trigger fallback reload and advance past debounce -> aborts #5 before #6 starts
     await act(async () => {
       for (const listener of socketListeners.order_updated ?? []) {
-        listener({ id: 102 })
+        listener({ id: 999 })
       }
       jest.advanceTimersByTime(300)
       await flushPromises()
