@@ -437,6 +437,75 @@ def verify_frontend_package_scripts(repo_root: Path) -> None:
             )
 
 
+def verify_ci_workflow_invariants(ci_workflow: dict[Any, Any]) -> None:
+    """Validate unconditional CI triggers and terminal CI Gate aggregator invariants."""
+    triggers = ci_workflow.get("on") if "on" in ci_workflow else ci_workflow.get(True)
+    if not isinstance(triggers, dict):
+        raise ValueError(".github/workflows/ci.yml: expected 'on' trigger mapping")
+
+    for event_name in ("push", "pull_request"):
+        if event_name not in triggers:
+            raise ValueError(
+                f".github/workflows/ci.yml: missing required trigger {event_name!r}"
+            )
+        event_cfg = triggers[event_name]
+        if isinstance(event_cfg, dict):
+            for forbidden_filter in ("paths", "paths-ignore"):
+                if forbidden_filter in event_cfg:
+                    raise ValueError(
+                        f".github/workflows/ci.yml: trigger {event_name!r} must not "
+                        f"define {forbidden_filter!r} filters"
+                    )
+
+    jobs = ci_workflow.get("jobs")
+    if not isinstance(jobs, dict) or "ci-gate" not in jobs:
+        raise ValueError(
+            ".github/workflows/ci.yml: missing required terminal 'ci-gate' job"
+        )
+
+    ci_gate = jobs["ci-gate"]
+    if not isinstance(ci_gate, dict):
+        raise ValueError(".github/workflows/ci.yml: job 'ci-gate' must be a mapping")
+
+    if ci_gate.get("name") != "CI Gate":
+        raise ValueError(
+            ".github/workflows/ci.yml: job 'ci-gate' must have display name 'CI Gate', "
+            f"got {ci_gate.get('name')!r}"
+        )
+
+    if str(ci_gate.get("if", "")).strip() != "always()":
+        raise ValueError(
+            ".github/workflows/ci.yml: job 'ci-gate' must set if: always(), "
+            f"got {ci_gate.get('if')!r}"
+        )
+
+    upstream_jobs = {str(job_id) for job_id in jobs if job_id != "ci-gate"}
+    if not upstream_jobs:
+        raise ValueError(
+            ".github/workflows/ci.yml: expected at least one upstream job before "
+            "'ci-gate'"
+        )
+
+    raw_needs = ci_gate.get("needs")
+    if isinstance(raw_needs, str):
+        needs_set = {raw_needs}
+    elif isinstance(raw_needs, list):
+        needs_set = {str(item) for item in raw_needs}
+    else:
+        raise ValueError(
+            ".github/workflows/ci.yml: job 'ci-gate' must define 'needs' listing all "
+            "upstream CI jobs"
+        )
+
+    missing_needs = sorted(upstream_jobs - needs_set)
+    unexpected_needs = sorted(needs_set - upstream_jobs)
+    if missing_needs or unexpected_needs:
+        raise ValueError(
+            ".github/workflows/ci.yml: job 'ci-gate' needs must list every upstream "
+            f"CI job (missing={missing_needs}, unexpected={unexpected_needs})"
+        )
+
+
 def verify_github_workflows(repo_root: Path) -> None:
     """Validate GitHub Actions permissions, SHA pins, checkout, and pip hashes."""
     workflows: dict[str, dict[str, Any]] = {}
@@ -479,6 +548,8 @@ def verify_github_workflows(repo_root: Path) -> None:
                                     f"{rel_path}:{job_name}: pip install must enforce "
                                     f"--require-hashes: {cmd}"
                                 )
+
+    verify_ci_workflow_invariants(workflows[".github/workflows/ci.yml"])
 
     deploy_backend = workflows[".github/workflows/deploy-backend.yml"]
     smoke_steps = [

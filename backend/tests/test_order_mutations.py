@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, delete, event, func, select, text, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
@@ -196,7 +196,9 @@ def test_env(monkeypatch):
                         args,
                         {
                             "commits_so_far": tracker.commits,
-                            "order_count": check_db.query(models.Order).count(),
+                            "order_count": check_db.execute(
+                                select(func.count()).select_from(models.Order)
+                            ).scalar_one(),
                         },
                     )
                 )
@@ -445,7 +447,10 @@ def test_multi_item_create_and_cancel_batch_product_queries_and_single_commit(te
     db = SessionLocal()
     try:
         stocks = [
-            p.stock for p in db.query(models.Product).order_by(models.Product.id).all()
+            p.stock
+            for p in db.scalars(
+                select(models.Product).order_by(models.Product.id)
+            ).all()
         ]
         assert stocks == [20] * 15
     finally:
@@ -634,10 +639,18 @@ def test_http_400_failures_leave_zero_orphan_orders_and_unchanged_stock(test_env
 
     db = SessionLocal()
     try:
-        assert db.query(models.Order).count() == 0
-        assert db.query(models.OrderItem).count() == 0
+        assert (
+            db.execute(select(func.count()).select_from(models.Order)).scalar_one() == 0
+        )
+        assert (
+            db.execute(select(func.count()).select_from(models.OrderItem)).scalar_one()
+            == 0
+        )
         stocks = [
-            p.stock for p in db.query(models.Product).order_by(models.Product.id).all()
+            p.stock
+            for p in db.scalars(
+                select(models.Product).order_by(models.Product.id)
+            ).all()
         ]
         assert stocks == [20] * 15
     finally:
@@ -671,9 +684,14 @@ def test_duplicate_product_ids_aggregate_for_validation_deduction_and_restock(te
 
     db = SessionLocal()
     try:
-        assert db.query(models.Order).count() == 0
         assert (
-            db.query(models.Product).filter(models.Product.id == pid).one().stock == 20
+            db.execute(select(func.count()).select_from(models.Order)).scalar_one() == 0
+        )
+        assert (
+            db.scalars(select(models.Product).where(models.Product.id == pid))
+            .one()
+            .stock
+            == 20
         )
     finally:
         db.close()
@@ -780,7 +798,7 @@ def test_empty_items_and_idempotent_cancel_and_missing_product_restock(test_env)
 
     db = SessionLocal()
     try:
-        db.query(models.Product).filter(models.Product.id == p2).delete()
+        db.execute(delete(models.Product).where(models.Product.id == p2))
         db.commit()
     finally:
         db.close()
@@ -811,7 +829,10 @@ def test_empty_items_and_idempotent_cancel_and_missing_product_restock(test_env)
     db = SessionLocal()
     try:
         assert (
-            db.query(models.Product).filter(models.Product.id == p1).one().stock == 20
+            db.scalars(select(models.Product).where(models.Product.id == p1))
+            .one()
+            .stock
+            == 20
         )
     finally:
         db.close()
@@ -867,8 +888,10 @@ def test_rejected_403_and_400_cancels_run_single_select_without_loading_items(te
     for terminal_status in ("completed", "shipped"):
         db = SessionLocal()
         try:
-            db.query(models.Order).filter(models.Order.id == order_id).update(
-                {"status": terminal_status}
+            db.execute(
+                update(models.Order)
+                .where(models.Order.id == order_id)
+                .values(status=terminal_status)
             )
             db.commit()
         finally:
@@ -926,8 +949,10 @@ def test_rejected_403_and_400_cancels_run_single_select_on_postgresql(pg_test_en
 
     db = SessionLocal()
     try:
-        db.query(models.Order).filter(models.Order.id == order_id).update(
-            {"status": "completed"}
+        db.execute(
+            update(models.Order)
+            .where(models.Order.id == order_id)
+            .values(status="completed")
         )
         db.commit()
     finally:
@@ -1199,9 +1224,9 @@ def test_concurrent_cancels_restock_once_and_handle_status_races(tmp_path, monke
             try:
                 stocks = [
                     p.stock
-                    for p in check_db.query(models.Product)
-                    .order_by(models.Product.id)
-                    .all()
+                    for p in check_db.scalars(
+                        select(models.Product).order_by(models.Product.id)
+                    ).all()
                 ]
                 assert stocks == [20] * 5
             finally:
@@ -1231,9 +1256,11 @@ def test_concurrent_cancels_restock_once_and_handle_status_races(tmp_path, monke
                             flipped = True
                             other_db = ConcurrentSessionLocal()
                             try:
-                                other_db.query(models.Order).filter(
-                                    models.Order.id == race_order_id
-                                ).update({"status": "completed"})
+                                other_db.execute(
+                                    update(models.Order)
+                                    .where(models.Order.id == race_order_id)
+                                    .values(status="completed")
+                                )
                                 other_db.commit()
                             finally:
                                 other_db.close()
@@ -1258,16 +1285,12 @@ def test_concurrent_cancels_restock_once_and_handle_status_races(tmp_path, monke
 
             check_db = ConcurrentSessionLocal()
             try:
-                p0 = (
-                    check_db.query(models.Product)
-                    .filter(models.Product.id == product_ids[0])
-                    .one()
-                )
-                p1 = (
-                    check_db.query(models.Product)
-                    .filter(models.Product.id == product_ids[1])
-                    .one()
-                )
+                p0 = check_db.scalars(
+                    select(models.Product).where(models.Product.id == product_ids[0])
+                ).one()
+                p1 = check_db.scalars(
+                    select(models.Product).where(models.Product.id == product_ids[1])
+                ).one()
                 assert (p0.stock, p1.stock) == (18, 16)
             finally:
                 check_db.close()
@@ -1310,10 +1333,11 @@ def test_concurrent_cancels_on_postgresql_restock_exactly_once(pg_test_env):
     try:
         stocks = [
             p.stock
-            for p in db.query(models.Product)
-            .filter(models.Product.id.in_(product_ids))
-            .order_by(models.Product.id)
-            .all()
+            for p in db.scalars(
+                select(models.Product)
+                .where(models.Product.id.in_(product_ids))
+                .order_by(models.Product.id)
+            ).all()
         ]
         assert stocks == [50] * 6
     finally:

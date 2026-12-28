@@ -44,7 +44,6 @@ from app.main import app  # noqa: E402
 test_engine = (
     build_test_engine(
         _WS_SQLITE_URL,
-        sqlite_connect_args={"timeout": 30.0},
         poolclass=QueuePool,
         pool_size=20,
         max_overflow=20,

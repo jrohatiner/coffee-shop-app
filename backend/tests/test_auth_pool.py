@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, func, select
 from sqlalchemy.pool import QueuePool
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -264,11 +264,11 @@ def test_create_user_concurrent_duplicate_returns_400(pool_env, monkeypatch):
 
     check_db = database_module.SessionLocal()
     try:
-        count = (
-            check_db.query(models.User)
-            .filter(models.User.username == "concurrent_barista")
-            .count()
-        )
+        count = check_db.execute(
+            select(func.count())
+            .select_from(models.User)
+            .where(models.User.username == "concurrent_barista")
+        ).scalar_one()
         assert count == 1
     finally:
         check_db.close()
@@ -736,7 +736,9 @@ def test_20_request_put_inventory_burst_executes_20_checkouts(pool_env, monkeypa
         seed_db.commit()
         product_ids = [
             p.id
-            for p in seed_db.query(models.Product).order_by(models.Product.id).all()
+            for p in seed_db.scalars(
+                select(models.Product).order_by(models.Product.id)
+            ).all()
         ]
     finally:
         seed_db.close()
@@ -862,8 +864,8 @@ def test_orders_and_inventory_p95_latency_under_60_concurrent_logins(
 
     seed_db = database_module.SessionLocal()
     try:
-        mgr = seed_db.query(models.User).filter_by(username="manager").one()
-        prod = seed_db.query(models.Product).filter_by(name="Espresso").one()
+        mgr = seed_db.scalars(select(models.User).filter_by(username="manager")).one()
+        prod = seed_db.scalars(select(models.Product).filter_by(name="Espresso")).one()
         order = models.Order(user_id=mgr.id, status="pending")
         seed_db.add(order)
         seed_db.flush()

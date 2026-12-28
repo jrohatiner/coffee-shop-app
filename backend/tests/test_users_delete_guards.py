@@ -1,3 +1,5 @@
+from sqlalchemy import select
+
 from app import auth, models
 from app.auth import get_password_hash
 from app.main import app
@@ -15,7 +17,9 @@ def _login_headers(client, username: str, password: str) -> dict[str, str]:
 
 
 def test_delete_user_rejects_self_deletion_with_400(client, db_session):
-    manager = db_session.query(models.User).filter_by(username="manager").one()
+    manager = db_session.scalars(
+        select(models.User).filter_by(username="manager")
+    ).one()
     headers = _login_headers(client, "manager", "manager123")
 
     resp = client.delete(f"/users/{manager.id}", headers=headers)
@@ -23,11 +27,13 @@ def test_delete_user_rejects_self_deletion_with_400(client, db_session):
     assert resp.json()["detail"] == "Cannot delete your own account"
 
     db_session.expire_all()
-    assert db_session.query(models.User).filter_by(id=manager.id).first() is not None
+    assert db_session.scalar(select(models.User).filter_by(id=manager.id)) is not None
 
 
 def test_delete_user_rejects_last_remaining_manager_with_400(client, db_session):
-    manager = db_session.query(models.User).filter_by(username="manager").one()
+    manager = db_session.scalars(
+        select(models.User).filter_by(username="manager")
+    ).one()
 
     # Override current_user to a distinct synthetic manager ID so we specifically hit
     # the last-manager guard when only one persisted manager row exists in the DB.
@@ -46,7 +52,7 @@ def test_delete_user_rejects_last_remaining_manager_with_400(client, db_session)
     assert resp.json()["detail"] == "Cannot delete the last remaining manager account"
 
     db_session.expire_all()
-    assert db_session.query(models.User).filter_by(id=manager.id).first() is not None
+    assert db_session.scalar(select(models.User).filter_by(id=manager.id)) is not None
 
 
 def test_delete_user_allows_deleting_second_manager(client, db_session):
@@ -66,7 +72,9 @@ def test_delete_user_allows_deleting_second_manager(client, db_session):
     assert resp.json()["detail"] == "User deleted"
 
     db_session.expire_all()
-    assert db_session.query(models.User).filter_by(id=second_manager_id).first() is None
+    assert (
+        db_session.scalar(select(models.User).filter_by(id=second_manager_id)) is None
+    )
 
 
 def test_delete_user_rejects_user_with_existing_orders_with_400(client, db_session):
@@ -90,7 +98,7 @@ def test_delete_user_rejects_user_with_existing_orders_with_400(client, db_sessi
     assert resp.json()["detail"] == "Cannot delete a user who owns existing orders"
 
     db_session.expire_all()
-    assert db_session.query(models.User).filter_by(id=barista.id).first() is not None
+    assert db_session.scalar(select(models.User).filter_by(id=barista.id)) is not None
 
 
 def test_delete_user_allows_unreferenced_staff_account(client, db_session):
@@ -110,4 +118,4 @@ def test_delete_user_allows_unreferenced_staff_account(client, db_session):
     assert resp.json()["detail"] == "User deleted"
 
     db_session.expire_all()
-    assert db_session.query(models.User).filter_by(id=temp_staff_id).first() is None
+    assert db_session.scalar(select(models.User).filter_by(id=temp_staff_id)) is None

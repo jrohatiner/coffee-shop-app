@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import delete, select
+
 from app import auth, models
 
 
@@ -11,9 +13,9 @@ def _auth_headers(username: str) -> dict[str, str]:
 def test_dashboard_summary_returns_rounded_order_totals_bounded_to_10(
     client, db_session
 ):
-    db_session.query(models.SalesReport).delete()
+    db_session.execute(delete(models.SalesReport))
     db_session.commit()
-    manager = db_session.query(models.User).filter_by(username="manager").first()
+    manager = db_session.scalar(select(models.User).filter_by(username="manager"))
     assert manager is not None
 
     latte = models.Product(name="Oat Latte", price=5.333, stock=100)
@@ -82,7 +84,7 @@ def test_dashboard_summary_returns_rounded_order_totals_bounded_to_10(
 
 
 def test_dashboard_summary_empty_orders_and_manager_access_guard(client, db_session):
-    db_session.query(models.SalesReport).delete()
+    db_session.execute(delete(models.SalesReport))
     staff = models.User(
         username="barista_dash",
         hashed_password=auth.get_password_hash("secret123"),

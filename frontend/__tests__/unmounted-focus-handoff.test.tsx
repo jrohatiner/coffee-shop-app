@@ -436,6 +436,365 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     }
   })
 
+  it('Orders: preserves keyboard focus across OrderDetailModal Start -> Complete -> Close and Cancel -> Close', async () => {
+    let serverOrders = [
+      {
+        id: 101,
+        status: 'pending',
+        created_at: '2026-11-18T10:00:00Z',
+        items: [],
+      },
+      {
+        id: 102,
+        status: 'in_progress',
+        created_at: '2026-11-18T10:05:00Z',
+        items: [],
+      },
+    ]
+
+    api.get = (async (url: string) => {
+      if (url === '/orders/') {
+        return { data: serverOrders, headers: { 'x-has-more': 'false' } }
+      }
+      const match = url.match(/^\/orders\/(\d+)$/)
+      if (match) {
+        const id = Number(match[1])
+        return { data: serverOrders.find((o) => o.id === id) }
+      }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async (
+      url: string,
+      _data?: unknown,
+      config?: { params?: { status?: string } }
+    ) => {
+      const match = url.match(/^\/orders\/(\d+)$/)
+      const id = Number(match![1])
+      const nextStatus = config?.params?.status ?? 'in_progress'
+      serverOrders = serverOrders.map((o) =>
+        o.id === id ? { ...o, status: nextStatus } : o
+      )
+      return { data: serverOrders.find((o) => o.id === id) }
+    }) as unknown as typeof api.put
+
+    api.post = (async (url: string) => {
+      const match = url.match(/^\/orders\/(\d+)\/cancel$/)
+      const id = Number(match![1])
+      serverOrders = serverOrders.map((o) =>
+        o.id === id ? { ...o, status: 'cancelled' } : o
+      )
+      return { data: { id, status: 'cancelled', items: [] } }
+    }) as unknown as typeof api.post
+
+    const { container, document, unmount } = render(<Orders />)
+    try {
+      await act(async () => {
+        await flushPromises()
+      })
+
+      // Open OrderDetailModal for pending order #101
+      const view101 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #101')!
+      await act(async () => {
+        fireClick(view101)
+        await flushPromises()
+      })
+
+      const dialog = container.querySelector('dialog')!
+      const startBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Start order #101')!
+      await act(async () => {
+        fireClick(startBtn)
+        await flushPromises()
+      })
+
+      // Focus hands off from unmounted Start to Complete
+      const completeBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Complete order #101')!
+      assert.equal(document.activeElement, completeBtn)
+
+      // Complete -> focus hands off to Close
+      await act(async () => {
+        fireClick(completeBtn)
+        await flushPromises()
+      })
+      const closeBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Close')!
+      assert.equal(document.activeElement, closeBtn)
+
+      // Close modal -> focus returns to View order #101
+      await act(async () => {
+        fireClick(closeBtn)
+        await flushPromises()
+      })
+      assert.equal(document.activeElement, view101)
+
+      // Open OrderDetailModal for in_progress order #102 and Cancel -> focus hands off to Close
+      const view102 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #102')!
+      await act(async () => {
+        fireClick(view102)
+        await flushPromises()
+      })
+
+      const dialog102 = container.querySelector('dialog')!
+      const cancelBtn = dialog102
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Cancel order #102')!
+      await act(async () => {
+        fireClick(cancelBtn)
+        await flushPromises()
+      })
+
+      const closeBtn102 = dialog102
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Close')!
+      assert.equal(document.activeElement, closeBtn102)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('Orders: restores focus to OrderDetailModal button on API failure and respects manual focus shift while in flight', async () => {
+    const serverOrders = [
+      {
+        id: 101,
+        status: 'pending',
+        created_at: '2026-11-18T10:00:00Z',
+        items: [],
+      },
+    ]
+    let putGate = createDeferred<void>()
+    let shouldFailPut = true
+
+    api.get = (async (url: string) => {
+      if (url === '/orders/') {
+        return { data: serverOrders, headers: { 'x-has-more': 'false' } }
+      }
+      if (url === '/orders/101') {
+        return { data: serverOrders[0] }
+      }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async () => {
+      await putGate.promise
+      if (shouldFailPut) {
+        throw new Error('Server error')
+      }
+      serverOrders[0] = { ...serverOrders[0], status: 'in_progress' }
+      return { data: serverOrders[0] }
+    }) as unknown as typeof api.put
+
+    const { container, document, unmount } = render(<Orders />)
+    try {
+      await act(async () => {
+        await flushPromises()
+      })
+
+      const view101 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #101')!
+      await act(async () => {
+        fireClick(view101)
+        await flushPromises()
+      })
+
+      const dialog = container.querySelector('dialog')!
+      const startBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Start order #101')!
+      const cancelBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Cancel order #101')!
+      const closeBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Close')!
+
+      // 1. Trigger Start -> Start gets aria-busy/disabled, Cancel is disabled without aria-busy
+      await act(async () => {
+        fireClick(startBtn)
+      })
+      assert.equal(startBtn.getAttribute('aria-busy'), 'true')
+      assert.equal(startBtn.disabled, true)
+      assert.equal(cancelBtn.disabled, true)
+      assert.notEqual(cancelBtn.getAttribute('aria-busy'), 'true')
+
+      // Simulate browser dropping focus to document.body while active button is disabled
+      document.body.focus()
+      assert.equal(document.activeElement, document.body)
+
+      // Reject API call -> Start stays mounted and Button isLoading restores focus to Start
+      await act(async () => {
+        putGate.resolve()
+        await flushPromises()
+      })
+      assert.equal(startBtn.disabled, false)
+      assert.equal(document.activeElement, startBtn)
+
+      // 2. Retry Start, manually move focus to Close while request is in flight -> focus stays on Close
+      shouldFailPut = false
+      putGate = createDeferred<void>()
+      await act(async () => {
+        fireClick(startBtn)
+      })
+      closeBtn.focus()
+      assert.equal(document.activeElement, closeBtn)
+
+      await act(async () => {
+        putGate.resolve()
+        await flushPromises()
+      })
+      assert.equal(document.activeElement, closeBtn)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('Orders: moves focus to next row, previous row, or #orders-heading when statusFilter removes viewed row via OrderDetailModal', async () => {
+    let serverOrders = [
+      {
+        id: 101,
+        status: 'pending',
+        created_at: '2026-11-18T10:30:00Z',
+        items: [],
+      },
+      {
+        id: 102,
+        status: 'pending',
+        created_at: '2026-11-18T10:20:00Z',
+        items: [],
+      },
+      {
+        id: 103,
+        status: 'pending',
+        created_at: '2026-11-18T10:10:00Z',
+        items: [],
+      },
+    ]
+
+    api.get = (async (url: string, config?: MockGetConfig) => {
+      if (url === '/orders/') {
+        const status = config?.params?.status
+        const filtered = status
+          ? serverOrders.filter((o) => o.status === status)
+          : serverOrders
+        return { data: filtered, headers: { 'x-has-more': 'false' } }
+      }
+      const match = url.match(/^\/orders\/(\d+)$/)
+      if (match) {
+        const id = Number(match[1])
+        return { data: serverOrders.find((o) => o.id === id) }
+      }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async (
+      url: string,
+      _data?: unknown,
+      config?: { params?: { status?: string } }
+    ) => {
+      const match = url.match(/^\/orders\/(\d+)$/)
+      const id = Number(match![1])
+      const nextStatus = config?.params?.status ?? 'in_progress'
+      serverOrders = serverOrders.map((o) =>
+        o.id === id ? { ...o, status: nextStatus } : o
+      )
+      return { data: serverOrders.find((o) => o.id === id) }
+    }) as unknown as typeof api.put
+
+    api.post = (async (url: string) => {
+      const match = url.match(/^\/orders\/(\d+)\/cancel$/)
+      const id = Number(match![1])
+      serverOrders = serverOrders.map((o) =>
+        o.id === id ? { ...o, status: 'cancelled' } : o
+      )
+      return { data: { id, status: 'cancelled', items: [] } }
+    }) as unknown as typeof api.post
+
+    const { container, document, unmount } = render(<Orders />)
+    try {
+      await act(async () => {
+        await flushPromises()
+      })
+
+      const statusFilter = container.querySelector('#orders-status-filter')!
+      await act(async () => {
+        fireChange(statusFilter, 'pending')
+        await flushPromises()
+      })
+
+      // 1. Start first row (#101) from modal -> modal unmounts, focus moves to next row (#102)'s View button
+      const view101 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #101')!
+      await act(async () => {
+        fireClick(view101)
+        await flushPromises()
+      })
+      const start101 = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Start order #101')!
+      await act(async () => {
+        fireClick(start101)
+        await flushPromises()
+      })
+      assert.equal(container.querySelector('dialog'), null)
+      const view102 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #102')!
+      assert.equal(document.activeElement, view102)
+
+      // 2. Cancel last remaining row (#103) from modal -> modal unmounts, focus moves to previous row (#102)'s View button
+      const view103 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #103')!
+      await act(async () => {
+        fireClick(view103)
+        await flushPromises()
+      })
+      const cancel103 = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Cancel order #103')!
+      await act(async () => {
+        fireClick(cancel103)
+        await flushPromises()
+      })
+      assert.equal(container.querySelector('dialog'), null)
+      assert.equal(document.activeElement, view102)
+
+      // 3. Start final remaining row (#102) from modal -> modal unmounts, focus moves to #orders-heading
+      await act(async () => {
+        fireClick(view102)
+        await flushPromises()
+      })
+      const start102 = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Start order #102')!
+      await act(async () => {
+        fireClick(start102)
+        await flushPromises()
+      })
+      assert.equal(container.querySelector('dialog'), null)
+      const ordersHeading = container.querySelector('#orders-heading')!
+      assert.equal(document.activeElement, ordersHeading)
+    } finally {
+      unmount()
+    }
+  })
+
   it('Orders: moves focus from Clear Filters to #orders-status-filter and handles pagination boundaries', async () => {
     let page2HasMore = false
     let page1HasMore = true

@@ -18,7 +18,7 @@ import pytest  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import TypeAdapter  # noqa: E402
-from sqlalchemy import event, literal  # noqa: E402
+from sqlalchemy import event, literal, select  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app import auth, models, schemas  # noqa: E402
@@ -332,11 +332,13 @@ def test_thousand_orders_payload_size_and_serialization_speed(test_context):
         db.add_all(items)
         db.commit()
 
-        rows = db.query(
-            models.Order.id,
-            models.Order.status,
-            models.Order.created_at,
-            literal(0.0).label("total_price"),
+        rows = db.execute(
+            select(
+                models.Order.id,
+                models.Order.status,
+                models.Order.created_at,
+                literal(0.0).label("total_price"),
+            )
         ).all()
         adapter = TypeAdapter(list[schemas.OrderSummaryOut])
         durations_ms = []
@@ -404,7 +406,7 @@ def auth_headers(setup_db):
 def _seed_orders(n_orders: int, n_products: int = 25, items_per_order: int = 3):
     db = TestingSessionLocal()
     try:
-        user = db.query(models.User).filter(models.User.username == "staff").first()
+        user = db.scalar(select(models.User).where(models.User.username == "staff"))
         assert user is not None
         products = [
             models.Product(name=f"Product-{i}", price=3.5 + (i % 5) * 0.5, stock=5000)
@@ -665,7 +667,7 @@ def test_pagination_validation_rejects_negative_offset_and_excessive_limit(
 def test_status_and_date_filters_with_pagination(client, auth_headers):
     db = TestingSessionLocal()
     try:
-        user = db.query(models.User).filter(models.User.username == "staff").first()
+        user = db.scalar(select(models.User).where(models.User.username == "staff"))
         assert user is not None
         prod = models.Product(name="Latte", price=4.5, stock=100)
         db.add(prod)
@@ -1042,7 +1044,7 @@ def test_non_owner_non_manager_cannot_update_other_users_order(
     assert resp.json()["detail"] == "Not authorized to update this order"
 
     db_session.expire_all()
-    persisted = db_session.query(models.Order).filter_by(id=order_id).first()
+    persisted = db_session.scalar(select(models.Order).filter_by(id=order_id))
     assert persisted.status == "pending"
 
 
@@ -1060,7 +1062,7 @@ def test_non_owner_non_manager_tampered_status_returns_403(
     assert resp.json()["detail"] == "Not authorized to update this order"
 
     db_session.expire_all()
-    persisted = db_session.query(models.Order).filter_by(id=order_id).first()
+    persisted = db_session.scalar(select(models.Order).filter_by(id=order_id))
     assert persisted.status == "pending"
 
 
@@ -1077,7 +1079,7 @@ def test_order_owner_can_update_own_order_status(client, db_session, seeded_data
         assert resp.json()["status"] == next_status
 
         db_session.expire_all()
-        persisted = db_session.query(models.Order).filter_by(id=order_id).first()
+        persisted = db_session.scalar(select(models.Order).filter_by(id=order_id))
         assert persisted.status == next_status
 
 
@@ -1094,7 +1096,7 @@ def test_manager_can_update_any_users_order_status(client, db_session, seeded_da
         assert resp.json()["status"] == next_status
 
         db_session.expire_all()
-        persisted = db_session.query(models.Order).filter_by(id=order_id).first()
+        persisted = db_session.scalar(select(models.Order).filter_by(id=order_id))
         assert persisted.status == next_status
 
 
@@ -1142,7 +1144,7 @@ def test_invalid_status_rejected_with_400_for_authorized_users(
         assert resp.json()["detail"] == "Invalid order status"
 
     db_session.expire_all()
-    persisted = db_session.query(models.Order).filter_by(id=order_id).first()
+    persisted = db_session.scalar(select(models.Order).filter_by(id=order_id))
     assert persisted.status == "pending"
 
 
