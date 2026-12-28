@@ -27,9 +27,6 @@ from app.pagination import (
 from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
-from app.pagination import (
-    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
-)
 from app.websockets import (
     STOCK_ROOMS,
     enqueue_broadcast,

@@ -834,30 +834,32 @@ describe('Interactive view AbortController adoption', () => {
     })
     expect(getText(renderer.root)).toContain('$12.50')
 
-    // Open OrderDetailModal, update status (triggers summary reload #5), and supersede with Socket.IO reload (#6)
+    // Open OrderDetailModal, update status (reconciles in place without refetching), then trigger Refresh (#5) and supersede with fallback Socket.IO reload (#6)
     await act(async () => {
       findButtonByText(renderer.root, 'View order #101').props.onClick()
       await flushPromises()
     })
     const modal = renderer.root.findByType(OrderDetailModal)
-    let updatePromise!: Promise<unknown>
     await act(async () => {
-      updatePromise = modal.props.onUpdateStatus(101, 'in_progress')
+      await modal.props.onUpdateStatus(101, 'in_progress')
+      await flushPromises()
+    })
+    expect(summaryTracker.requests).toHaveLength(4)
+
+    await act(async () => {
+      findButtonByText(renderer.root, 'Refresh').props.onClick()
       await flushPromises()
     })
     expect(summaryTracker.requests).toHaveLength(5)
     expect(summaryTracker.requests[4].signal?.aborted).toBe(false)
 
-    // Emit Socket.IO order_updated event and advance past debounce -> aborts #5 before #6 starts
+    // Emit unreconcilable Socket.IO order_cancelled event and advance past debounce -> aborts #5 before #6 starts
     await act(async () => {
-      for (const listener of socketListeners.order_updated ?? []) {
-        listener({ id: 101, status: 'in_progress' })
+      for (const listener of socketListeners.order_cancelled ?? []) {
+        listener({ id: 999 })
       }
       jest.advanceTimersByTime(300)
       await flushPromises()
-    })
-    await act(async () => {
-      await updatePromise
     })
 
     expect(summaryTracker.requests).toHaveLength(6)
