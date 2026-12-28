@@ -154,15 +154,21 @@ export const TableHead = ({
   )
 }
 
-export type TableRowHeaderProps =
-  React.ThHTMLAttributes<HTMLTableCellElement> & {
-    mobileLabel?: string
-  }
+export type TableCellAlign = 'left' | 'right'
+
+export type TableRowHeaderProps = Omit<
+  React.ThHTMLAttributes<HTMLTableCellElement>,
+  'align'
+> & {
+  mobileLabel?: string
+  align?: TableCellAlign
+}
 
 export const TableRowHeader = ({
   children,
   scope = 'row',
   mobileLabel,
+  align = 'left',
   className = '',
   role,
   ...props
@@ -174,7 +180,12 @@ export const TableRowHeader = ({
       role={role ?? (stackOnMobile ? 'rowheader' : undefined)}
       data-label={mobileLabel}
       className={twMerge(
-        'text-left font-normal',
+        align === 'right'
+          ? stackOnMobile
+            ? 'table-reflow-cell-end'
+            : 'text-right'
+          : 'text-left',
+        'font-normal',
         stackOnMobile && 'table-reflow-cell',
         stackOnMobile && mobileLabel && 'table-reflow-cell-labeled',
         className
@@ -186,13 +197,18 @@ export const TableRowHeader = ({
   )
 }
 
-export type TableCellProps = React.TdHTMLAttributes<HTMLTableCellElement> & {
+export type TableCellProps = Omit<
+  React.TdHTMLAttributes<HTMLTableCellElement>,
+  'align'
+> & {
   mobileLabel?: string
+  align?: TableCellAlign
 }
 
 export const TableCell = ({
   children,
   mobileLabel,
+  align = 'left',
   className = '',
   role,
   ...props
@@ -205,6 +221,8 @@ export const TableCell = ({
       className={twMerge(
         stackOnMobile && 'table-reflow-cell',
         stackOnMobile && mobileLabel && 'table-reflow-cell-labeled',
+        align === 'right' &&
+          (stackOnMobile ? 'table-reflow-cell-end' : 'text-right'),
         className
       )}
       {...props}
