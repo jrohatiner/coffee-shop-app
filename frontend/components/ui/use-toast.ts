@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { unrefTimer } from '../../types/api'
 
 export type ToastVariant = 'default' | 'destructive'
 
@@ -73,14 +74,7 @@ const scheduleTimer = (id: string, record: TimerRecord) => {
   const timeout = setTimeout(() => {
     dismissToast(id)
   }, record.remainingMs)
-  if (
-    typeof timeout === 'object' &&
-    timeout !== null &&
-    'unref' in timeout &&
-    typeof timeout.unref === 'function'
-  ) {
-    timeout.unref()
-  }
+  unrefTimer(timeout)
   record.timeoutId = timeout
 }
 
