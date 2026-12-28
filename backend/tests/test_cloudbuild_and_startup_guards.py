@@ -983,6 +983,48 @@ def test_deploy_frontend_workflow_retry_safe_artifact_promotion():
         assert name == "${{ needs.verify.outputs.artifact_name }}"
 
 
+def test_ci_workflow_retry_safe_frontend_e2e_artifact_handoff():
+    if not CI_WORKFLOW_PATH.exists():
+        pytest.skip("ci.yml excluded from standalone container context")
+    cfg = yaml.safe_load(CI_WORKFLOW_PATH.read_text())
+    assert isinstance(cfg, dict)
+
+    jobs = cfg.get("jobs", {})
+    assert "frontend-checks-and-unit-tests" in jobs and "frontend-e2e" in jobs
+    build_job = jobs["frontend-checks-and-unit-tests"]
+    e2e_job = jobs["frontend-e2e"]
+    e2e_needs = _normalize_job_needs(e2e_job.get("needs"))
+    assert "frontend-checks-and-unit-tests" in e2e_needs
+
+    build_outputs = build_job.get("outputs", {})
+    exported_artifact_name = build_outputs.get("artifact_name", "")
+    assert "${{ github.run_id }}" in exported_artifact_name
+    assert "${{ github.run_attempt }}" in exported_artifact_name
+
+    upload_names = [
+        step.get("with", {}).get("name", "")
+        for step in build_job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert len(upload_names) >= 1
+    for name in upload_names:
+        assert "${{ github.run_id }}" in name
+        assert "${{ github.run_attempt }}" in name
+    assert exported_artifact_name in upload_names
+
+    download_names = [
+        step.get("with", {}).get("name", "")
+        for step in e2e_job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    assert len(download_names) >= 1
+    for name in download_names:
+        assert "needs.frontend-checks-and-unit-tests.outputs." in name
+        assert (
+            name == "${{ needs.frontend-checks-and-unit-tests.outputs.artifact_name }}"
+        )
+
+
 @pytest.mark.parametrize(
     "prod_marker", [{"K_SERVICE": "coffee-backend"}, {"APP_ENV": "production"}]
 )
