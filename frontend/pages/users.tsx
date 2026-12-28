@@ -257,8 +257,6 @@ export default function Users() {
   const usersRequest = useLatestRequest()
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
-  const viewStateRef = useRef({ page, pageSize, hasMore, nextCursor })
-  viewStateRef.current = { page, pageSize, hasMore, nextCursor }
   const isAdvancingPageRef = useRef(false)
   const existingUsersHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const prevPageButtonRef = useRef<HTMLButtonElement>(null)
