@@ -605,9 +605,16 @@ describe('Dashboard page', () => {
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
 
-    api.put = (async (url: string, body: { status: string }) => {
+    api.put = (async (
+      url: string,
+      body: unknown,
+      config?: { params?: { status?: string } }
+    ) => {
       assert.equal(url, '/orders/1048')
-      currentStatus = body.status
+      assert.equal(body, null)
+      const nextStatus = config?.params?.status
+      assert.ok(nextStatus, 'Expected status query param')
+      currentStatus = nextStatus
       return {
         data: {
           id: 1048,
@@ -669,6 +676,14 @@ describe('Dashboard page', () => {
         await flushPromises()
       })
       assert.equal(summaryCalls, 1)
+
+      // Complete status via modal -> sends status=completed as query param and reconciles in place
+      await act(async () => {
+        await modal.props.onUpdateStatus(1048, 'completed')
+        await flushPromises()
+      })
+      assert.equal(summaryCalls, 1)
+      assert.match(getText(renderer.root), /Completed/)
 
       // Cancel via modal -> reconciles status and totalSales in place with zero summary refetches
       await act(async () => {
@@ -1056,15 +1071,24 @@ describe('Dashboard page', () => {
       throw new Error(`Unexpected GET ${url}`)
     }) as unknown as typeof api.get
 
-    api.put = (async () => ({
-      data: {
-        id: 3001,
-        status: 'in_progress',
-        created_at: '2026-12-10T15:00:00Z',
-        total_price: 10.0,
-        items: [],
-      },
-    })) as unknown as typeof api.put
+    api.put = (async (
+      url: string,
+      body: unknown,
+      config?: { params?: { status?: string } }
+    ) => {
+      assert.equal(url, '/orders/3001')
+      assert.equal(body, null)
+      assert.equal(config?.params?.status, 'in_progress')
+      return {
+        data: {
+          id: 3001,
+          status: config?.params?.status,
+          created_at: '2026-12-10T15:00:00Z',
+          total_price: 10.0,
+          items: [],
+        },
+      }
+    }) as unknown as typeof api.put
 
     let renderer!: TestRenderer.ReactTestRenderer
     try {

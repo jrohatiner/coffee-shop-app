@@ -1,4 +1,3 @@
-import axios from 'axios'
 import { useRouter } from 'next/router'
 import React, {
   createContext,
@@ -17,7 +16,7 @@ import {
   resetSessionExpiredRedirectState,
   triggerSessionExpiredRedirect,
 } from '../lib/authRedirect'
-import { unrefTimer, type UserOut } from '../types/api'
+import { getApiErrorStatus, unrefTimer, type UserOut } from '../types/api'
 
 const MAX_TIMEOUT_MS = 0x7fffffff
 
@@ -155,20 +154,6 @@ export const setAuthToken = (token: string | null): Decoded | null => {
   return decoded
 }
 
-const getErrorStatus = (err: unknown): number | undefined => {
-  if (axios.isAxiosError(err)) {
-    return err.response?.status
-  }
-  if (err && typeof err === 'object' && 'response' in err) {
-    const response = (err as { response?: unknown }).response
-    if (response && typeof response === 'object' && 'status' in response) {
-      const status = (response as { status?: unknown }).status
-      if (typeof status === 'number') return status
-    }
-  }
-  return undefined
-}
-
 export const resolveLegacyTokenClaims = (
   rawToken: string
 ): Promise<Decoded | null> => {
@@ -197,7 +182,7 @@ export const resolveLegacyTokenClaims = (
       return enriched
     })
     .catch((err: unknown) => {
-      if (getErrorStatus(err) === 401) {
+      if (getApiErrorStatus(err) === 401) {
         if (storeToken === rawToken || readStorageToken() === rawToken) {
           clearAuthToken()
         }

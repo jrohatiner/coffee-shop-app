@@ -1,4 +1,6 @@
 import {
+  extractFiniteTotalPrice,
+  extractOrderId,
   extractOrderStockDelta,
   formatCurrency,
   formatOrderStatus,
@@ -408,6 +410,89 @@ describe('orderState reconciliation', () => {
       { page: 1, pageSize: 20, statusFilter: 'in_progress' }
     )
     expect(duplicate).toBe(inserted)
+  })
+
+  it('diverges on missing status: reconcileUpdatedOrder is a no-op while reconcileCancelledOrder defaults to cancelled', () => {
+    const base: OrderSummary[] = [
+      {
+        id: 30,
+        status: 'pending',
+        created_at: '2026-01-01T10:30:00Z',
+        total_price: 9.5,
+      },
+    ]
+
+    expect(reconcileUpdatedOrder(base, { id: 30 })).toBe(base)
+    expect(reconcileUpdatedOrder(base, { id: 30, status: '' })).toBe(base)
+    expect(
+      reconcileUpdatedOrder(base, { id: Number.NaN, status: 'completed' })
+    ).toBe(base)
+
+    const cancelledMissingStatus = reconcileCancelledOrder(base, { id: 30 })
+    expect(cancelledMissingStatus).toEqual([
+      {
+        id: 30,
+        status: 'cancelled',
+        created_at: '2026-01-01T10:30:00Z',
+        total_price: 9.5,
+      },
+    ])
+
+    const cancelledEmptyStatus = reconcileCancelledOrder(base, {
+      order_id: 30,
+      status: '',
+    })
+    expect(cancelledEmptyStatus[0].status).toBe('cancelled')
+
+    expect(
+      reconcileCancelledOrder(base, { id: Number.POSITIVE_INFINITY })
+    ).toBe(base)
+  })
+})
+
+describe('payload extraction helpers', () => {
+  it('extractOrderId resolves id before order_id by default and supports preferOrderId', () => {
+    expect(extractOrderId({ id: 10, order_id: 20 })).toBe(10)
+    expect(
+      extractOrderId({ id: 10, order_id: 20 }, { preferOrderId: true })
+    ).toBe(20)
+    expect(extractOrderId({ order_id: 20 })).toBe(20)
+    expect(extractOrderId({ id: 10 }, { preferOrderId: true })).toBe(10)
+    expect(extractOrderId({ id: 0 })).toBe(0)
+  })
+
+  it('extractOrderId validates finite numbers and falls back across invalid primary values', () => {
+    expect(extractOrderId({ id: Number.NaN, order_id: 42 })).toBe(42)
+    expect(extractOrderId({ id: Number.POSITIVE_INFINITY, order_id: 42 })).toBe(
+      42
+    )
+    expect(
+      extractOrderId(
+        { id: 42, order_id: Number.NEGATIVE_INFINITY },
+        { preferOrderId: true }
+      )
+    ).toBe(42)
+    expect(extractOrderId({ id: '10', order_id: '20' })).toBeNull()
+    expect(extractOrderId({ id: Number.NaN })).toBeNull()
+    expect(extractOrderId(null)).toBeNull()
+    expect(extractOrderId(undefined)).toBeNull()
+    expect(extractOrderId('123')).toBeNull()
+    expect(extractOrderId([1, 2, 3])).toBeNull()
+    expect(extractOrderId({})).toBeNull()
+  })
+
+  it('extractFiniteTotalPrice returns finite numbers and undefined otherwise', () => {
+    expect(extractFiniteTotalPrice({ total_price: 0 })).toBe(0)
+    expect(extractFiniteTotalPrice({ total_price: 12.5 })).toBe(12.5)
+    expect(extractFiniteTotalPrice({ total_price: Number.NaN })).toBeUndefined()
+    expect(
+      extractFiniteTotalPrice({ total_price: Number.POSITIVE_INFINITY })
+    ).toBeUndefined()
+    expect(
+      extractFiniteTotalPrice({ total_price: Number.NEGATIVE_INFINITY })
+    ).toBeUndefined()
+    expect(extractFiniteTotalPrice({ total_price: '12.5' })).toBeUndefined()
+    expect(extractFiniteTotalPrice({})).toBeUndefined()
   })
 })
 
