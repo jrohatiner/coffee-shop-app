@@ -133,6 +133,8 @@ jobs:
     name: Frontend Checks & Unit Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      artifact_name: frontend-out-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: Checkout repository
@@ -319,7 +321,7 @@ jobs:
       - name: Download verified static export
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: frontend-out-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.frontend-checks-and-unit-tests.outputs.artifact_name }}
           path: frontend/out
 
       - name: Run Playwright E2E suite
