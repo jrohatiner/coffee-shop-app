@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
+import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
@@ -16,6 +17,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement, TextClause
+from sqlalchemy.sql.selectable import Select
 
 from app import database, models, schemas
 
@@ -38,6 +40,8 @@ ROLLUP_UPSERT_BATCH_SIZE = 200
 OUTBOX_EVENT_ORDER_DELTA = "order_delta"
 OUTBOX_EVENT_PRICE_CHANGE = "price_change"
 OUTBOX_BATCH_SIZE = 200
+PRODUCT_QUANTITY_QUERY_CHUNK_SIZE = 400
+_PRICE_DELTA_ZERO_TOLERANCE = 1e-12
 ROLLUP_WORKER_POLL_INTERVAL_SECONDS = 2.0
 ROLLUP_WORKER_COALESCE_DELAY_SECONDS = 0.05
 ROLLUP_ADVISORY_LOCK_KEY = 628318530717958647
@@ -614,38 +618,33 @@ def has_pending_outbox_events(db: Session) -> bool:
     return db.scalar(select(models.SalesRollupOutbox.id).limit(1)) is not None
 
 
-def _compute_product_daily_quantities(
-    db: Session,
+def _build_products_daily_quantities_stmt(
+    dialect_name: str,
     *,
-    product_id: int,
+    product_ids: Sequence[int],
     after_event_id: int,
-) -> list[tuple[Any, int]]:
-    """Compute daily active quantities for a product at a specific outbox position.
-
-    Uses a single snapshot-consistent SQL query combining current non-cancelled
-    orders with the inverse of any subsequent (id > after_event_id) order_delta
-    outbox events, ensuring exact totals even when creates, cancels, and price
-    changes interleave before the worker drains.
-    """
-    dialect_name = db.get_bind().dialect.name
+) -> Select[tuple[int | None, Any, int]]:
+    """Build a grouped UNION ALL query for daily active product quantities."""
     active_day_col = bucket_expression(dialect_name, "daily").label("day_bucket")
     active_q = (
         select(
+            models.OrderItem.product_id.label("product_id"),
             active_day_col,
             func.coalesce(func.sum(models.OrderItem.quantity), 0).label("qty"),
         )
         .select_from(models.OrderItem)
         .join(models.Order, models.Order.id == models.OrderItem.order_id)
         .where(
-            models.OrderItem.product_id == product_id,
+            models.OrderItem.product_id.in_(product_ids),
             models.Order.status != schemas.OrderStatus.CANCELLED.value,
         )
-        .group_by(active_day_col)
+        .group_by(models.OrderItem.product_id, active_day_col)
     )
 
     future_day_col = bucket_expression(dialect_name, "daily").label("day_bucket")
     future_q = (
         select(
+            models.OrderItem.product_id.label("product_id"),
             future_day_col,
             (
                 -func.coalesce(
@@ -666,19 +665,95 @@ def _compute_product_daily_quantities(
         .where(
             models.SalesRollupOutbox.id > after_event_id,
             models.SalesRollupOutbox.event_type == OUTBOX_EVENT_ORDER_DELTA,
-            models.OrderItem.product_id == product_id,
+            models.OrderItem.product_id.in_(product_ids),
         )
-        .group_by(future_day_col)
+        .group_by(models.OrderItem.product_id, future_day_col)
     )
 
     combined = union_all(active_q, future_q).subquery()
     total_qty = func.coalesce(func.sum(combined.c.qty), 0)
-    rows = db.execute(
-        select(combined.c.day_bucket, total_qty)
-        .group_by(combined.c.day_bucket)
+    return (
+        select(combined.c.product_id, combined.c.day_bucket, total_qty)
+        .group_by(combined.c.product_id, combined.c.day_bucket)
         .having(total_qty != 0)
-    ).all()
-    return [(row[0], int(row[1] or 0)) for row in rows]
+    )
+
+
+def _compute_products_daily_quantities(
+    db: Session,
+    *,
+    product_ids: Sequence[int],
+    after_event_id: int,
+    chunk_size: int = PRODUCT_QUANTITY_QUERY_CHUNK_SIZE,
+) -> dict[int, list[tuple[Any, int]]]:
+    """Compute daily active quantities for multiple products at an outbox position.
+
+    Uses a single snapshot-consistent grouped UNION ALL query per chunk combining
+    current non-cancelled orders with the inverse of any subsequent
+    (id > after_event_id) order_delta outbox events, ensuring exact totals even
+    when creates, cancels, and price changes interleave before the worker drains.
+    """
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    unique_product_ids = sorted(set(product_ids))
+    if not unique_product_ids:
+        return {}
+
+    dialect_name = db.get_bind().dialect.name
+    by_product: dict[int, list[tuple[Any, int]]] = {}
+    for start in range(0, len(unique_product_ids), chunk_size):
+        chunk = unique_product_ids[start : start + chunk_size]
+        stmt = _build_products_daily_quantities_stmt(
+            dialect_name,
+            product_ids=chunk,
+            after_event_id=after_event_id,
+        )
+        for product_id, day_bucket, raw_qty in db.execute(stmt).all():
+            if product_id is None:
+                continue
+            qty = int(raw_qty or 0)
+            if qty == 0:
+                continue
+            by_product.setdefault(int(product_id), []).append((day_bucket, qty))
+    return by_product
+
+
+def _fetch_order_item_quantities(
+    db: Session,
+    *,
+    order_ids: Sequence[int],
+    product_ids: Sequence[int],
+    chunk_size: int = PRODUCT_QUANTITY_QUERY_CHUNK_SIZE,
+) -> dict[tuple[int, int], int]:
+    """Fetch summed (order_id, product_id) -> quantity for in-batch order events."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    unique_order_ids = sorted(set(order_ids))
+    unique_product_ids = sorted(set(product_ids))
+    if not unique_order_ids or not unique_product_ids:
+        return {}
+
+    quantities: dict[tuple[int, int], int] = {}
+    for o_start in range(0, len(unique_order_ids), chunk_size):
+        order_chunk = unique_order_ids[o_start : o_start + chunk_size]
+        for p_start in range(0, len(unique_product_ids), chunk_size):
+            product_chunk = unique_product_ids[p_start : p_start + chunk_size]
+            rows = db.execute(
+                select(
+                    models.OrderItem.order_id,
+                    models.OrderItem.product_id,
+                    models.OrderItem.quantity,
+                ).where(
+                    models.OrderItem.order_id.in_(order_chunk),
+                    models.OrderItem.product_id.in_(product_chunk),
+                )
+            ).all()
+            for order_id, product_id, qty in rows:
+                if product_id is None or not qty:
+                    continue
+                key = (int(order_id), int(product_id))
+                quantities[key] = quantities.get(key, 0) + int(qty)
+    return quantities
 
 
 def _apply_coalesced_bucket_deltas(
@@ -788,6 +863,9 @@ def process_outbox_batch(
             return len(events)
 
     bucket_deltas: dict[tuple[str, datetime], tuple[float, int]] = {}
+    running_price_deltas: dict[int, float] = {}
+    interleaved_order_events: list[tuple[int, datetime, int, dict[int, float]]] = []
+
     for ev in events:
         if ev.event_type == OUTBOX_EVENT_ORDER_DELTA:
             if ev.order_created_at is None:
@@ -796,25 +874,91 @@ def process_outbox_batch(
             c_delta = int(ev.order_count_delta)
             if s_delta == 0.0 and c_delta == 0:
                 continue
-            for key in compute_bucket_starts(ev.order_created_at):
+            event_buckets = compute_bucket_starts(ev.order_created_at)
+            for key in event_buckets:
                 prev_sales, prev_count = bucket_deltas.get(key, (0.0, 0))
                 bucket_deltas[key] = (prev_sales + s_delta, prev_count + c_delta)
+            if ev.order_id is not None and c_delta != 0 and running_price_deltas:
+                active_prefix = {
+                    pid: delta
+                    for pid, delta in running_price_deltas.items()
+                    if not math.isclose(delta, 0.0, abs_tol=_PRICE_DELTA_ZERO_TOLERANCE)
+                }
+                if active_prefix:
+                    interleaved_order_events.append(
+                        (
+                            int(ev.order_id),
+                            event_buckets[0][1],
+                            c_delta,
+                            active_prefix,
+                        )
+                    )
         elif ev.event_type == OUTBOX_EVENT_PRICE_CHANGE:
             if ev.product_id is None or ev.price_delta == 0.0:
                 continue
-            affected_days = _compute_product_daily_quantities(
-                db,
-                product_id=ev.product_id,
-                after_event_id=ev.id,
+            pid = int(ev.product_id)
+            running_price_deltas[pid] = running_price_deltas.get(pid, 0.0) + float(
+                ev.price_delta
             )
+
+    net_price_deltas = {
+        pid: delta
+        for pid, delta in running_price_deltas.items()
+        if not math.isclose(delta, 0.0, abs_tol=_PRICE_DELTA_ZERO_TOLERANCE)
+    }
+
+    price_day_deltas: dict[datetime, float] = {}
+    if net_price_deltas:
+        daily_quantities = _compute_products_daily_quantities(
+            db,
+            product_ids=list(net_price_deltas.keys()),
+            after_event_id=event_ids[-1],
+        )
+        for product_id, affected_days in daily_quantities.items():
+            net_delta = net_price_deltas[product_id]
             for day_bucket, quantity in affected_days:
                 if quantity == 0:
                     continue
                 day_start = normalize_bucket_start(day_bucket)
-                day_delta = float(quantity) * float(ev.price_delta)
-                for key in compute_bucket_starts(day_start):
-                    prev_sales, prev_count = bucket_deltas.get(key, (0.0, 0))
-                    bucket_deltas[key] = (prev_sales + day_delta, prev_count)
+                price_day_deltas[day_start] = (
+                    price_day_deltas.get(day_start, 0.0) + float(quantity) * net_delta
+                )
+
+    if interleaved_order_events:
+        interleaved_order_ids = [
+            order_id for order_id, _, _, _ in interleaved_order_events
+        ]
+        interleaved_product_ids = [
+            pid
+            for _, _, _, active_prefix in interleaved_order_events
+            for pid in active_prefix
+        ]
+        order_item_quantities = _fetch_order_item_quantities(
+            db,
+            order_ids=interleaved_order_ids,
+            product_ids=interleaved_product_ids,
+        )
+        for (
+            order_id,
+            day_start,
+            order_count_delta,
+            active_prefix,
+        ) in interleaved_order_events:
+            for product_id, earlier_price_delta in active_prefix.items():
+                quantity = order_item_quantities.get((order_id, product_id), 0)
+                if quantity == 0:
+                    continue
+                price_day_deltas[day_start] = (
+                    price_day_deltas.get(day_start, 0.0)
+                    - float(quantity * order_count_delta) * earlier_price_delta
+                )
+
+    for day_start, day_delta in price_day_deltas.items():
+        if math.isclose(day_delta, 0.0, abs_tol=_PRICE_DELTA_ZERO_TOLERANCE):
+            continue
+        for key in compute_bucket_starts(day_start):
+            prev_sales, prev_count = bucket_deltas.get(key, (0.0, 0))
+            bucket_deltas[key] = (prev_sales + day_delta, prev_count)
 
     _apply_coalesced_bucket_deltas(db, bucket_deltas)
     db.execute(
