@@ -983,6 +983,137 @@ def test_deploy_frontend_workflow_retry_safe_artifact_promotion():
         assert name == "${{ needs.verify.outputs.artifact_name }}"
 
 
+def test_deploy_frontend_workflow_pr_verification_and_hardening():
+    if not DEPLOY_FRONTEND_WORKFLOW_PATH.exists():
+        pytest.skip("deploy-frontend.yml excluded from standalone container context")
+    cfg = yaml.safe_load(DEPLOY_FRONTEND_WORKFLOW_PATH.read_text())
+    assert isinstance(cfg, dict)
+    assert cfg.get("permissions") == {"contents": "read"}
+
+    triggers = cfg.get("on") or cfg.get(True)
+    assert isinstance(triggers, dict)
+    assert "pull_request" in triggers
+    pr_trigger = triggers["pull_request"] or {}
+    assert isinstance(pr_trigger, dict)
+    assert pr_trigger.get("branches") == ["main"]
+    assert "paths" not in pr_trigger
+    assert "push" in triggers
+    assert "workflow_dispatch" in triggers
+
+    concurrency = cfg.get("concurrency")
+    assert isinstance(concurrency, dict)
+    expected_group = (
+        "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+    )
+    assert concurrency.get("group") == expected_group
+    assert (
+        concurrency.get("cancel-in-progress")
+        == "${{ github.event_name == 'pull_request' }}"
+    )
+
+    jobs = cfg.get("jobs", {})
+    assert "verify" in jobs and "verify-css" in jobs and "deploy" in jobs
+    for readonly_job_name in ("verify", "verify-css"):
+        readonly_job = jobs[readonly_job_name]
+        assert "permissions" not in readonly_job or readonly_job["permissions"] == {
+            "contents": "read"
+        }
+
+    deploy_job = jobs["deploy"]
+    deploy_needs = _normalize_job_needs(deploy_job.get("needs"))
+    assert set(deploy_needs) == {"verify", "verify-css"}
+    deploy_if = str(deploy_job.get("if", ""))
+    assert "github.event_name == 'push'" in deploy_if
+    assert "github.event_name == 'workflow_dispatch'" in deploy_if
+    assert "refs/heads/main" in deploy_if
+    assert deploy_job.get("permissions") == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+
+    build_steps = [
+        step
+        for step in jobs["verify"].get("steps", [])
+        if step.get("name")
+        == "Build static export, audit bundle URLs, and generate SHA-256 manifest"
+    ]
+    assert len(build_steps) == 1
+    build_step = build_steps[0]
+    build_env = build_step.get("env", {})
+    assert isinstance(build_env, dict)
+    assert build_env.get("EVENT_NAME") == "${{ github.event_name }}"
+
+    build_run = str(build_step.get("run", ""))
+    expected_guard = (
+        'if [ "$EVENT_NAME" != "pull_request" ] '
+        '&& [ -z "${CONFIGURED_API_URL:-}" ]; then'
+    )
+    assert expected_guard in build_run
+    assert 'export NEXT_PUBLIC_API_URL="${CONFIGURED_API_URL:-/}"' in build_run
+    assert "http://localhost:8000" in build_run
+
+    # Behavioral check: verify the URL validation prologue from the build step.
+    prologue, sep, _ = build_run.partition("\nnpm run build")
+    assert sep, "Expected 'npm run build' in verify build step"
+    probe_script = f'{prologue}\nprintf "%s\\n" "$NEXT_PUBLIC_API_URL"\n'
+
+    pr_empty = subprocess.run(
+        ["bash", "-c", probe_script],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "EVENT_NAME": "pull_request",
+            "CONFIGURED_API_URL": "",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pr_empty.returncode == 0, pr_empty.stderr
+    assert pr_empty.stdout.strip() == "/"
+
+    pr_localhost = subprocess.run(
+        ["bash", "-c", probe_script],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "EVENT_NAME": "pull_request",
+            "CONFIGURED_API_URL": "http://localhost:8000",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pr_localhost.returncode != 0
+
+    for release_event in ("push", "workflow_dispatch"):
+        missing_url = subprocess.run(
+            ["bash", "-c", probe_script],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "EVENT_NAME": release_event,
+                "CONFIGURED_API_URL": "",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert missing_url.returncode != 0
+
+        valid_url = subprocess.run(
+            ["bash", "-c", probe_script],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "EVENT_NAME": release_event,
+                "CONFIGURED_API_URL": "https://coffee-backend.example.com",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert valid_url.returncode == 0, valid_url.stderr
+        assert valid_url.stdout.strip() == "https://coffee-backend.example.com"
+
+
 @pytest.mark.parametrize(
     "prod_marker", [{"K_SERVICE": "coffee-backend"}, {"APP_ENV": "production"}]
 )
