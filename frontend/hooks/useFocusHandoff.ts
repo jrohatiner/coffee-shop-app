@@ -101,7 +101,7 @@ function resolveCandidateElement(
   return candidate
 }
 
-function resolveFocusableDestination(
+export function resolveFocusableDestination(
   target: FocusHandoffTarget,
   doc: Document
 ): HTMLElement | null {

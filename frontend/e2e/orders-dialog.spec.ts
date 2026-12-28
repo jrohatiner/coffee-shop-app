@@ -132,11 +132,17 @@ async function setupOrdersPage(
         return
       }
 
+      const requestUrl = new URL(route.request().url())
+      const statusParam = requestUrl.searchParams.get('status')
+      const filteredOrders = statusParam
+        ? currentOrders.filter((o) => o.status === statusParam)
+        : currentOrders
+
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         headers: { 'x-has-more': 'false' },
-        body: JSON.stringify(currentOrders),
+        body: JSON.stringify(filteredOrders),
       })
     }
   )
@@ -148,13 +154,27 @@ async function setupOrdersPage(
         await route.fallback()
         return
       }
-      const orderId = Number(route.request().url().split('/').pop())
+      const requestUrl = new URL(route.request().url())
+      const orderId = Number(requestUrl.pathname.split('/').pop())
       const found = currentOrders.find((o) => o.id === orderId)
       if (!found) {
         await route.fulfill({
           status: 404,
           contentType: 'application/json',
           body: JSON.stringify({ detail: 'Order not found' }),
+        })
+        return
+      }
+      if (route.request().method() === 'PUT') {
+        const nextStatus = requestUrl.searchParams.get('status') ?? found.status
+        const updated: MockOrder = { ...found, status: nextStatus }
+        currentOrders = currentOrders.map((o) =>
+          o.id === orderId ? updated : o
+        )
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(updated),
         })
         return
       }
@@ -468,5 +488,112 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     expect(metrics.closeButtonGap).toBe(12)
     expect(metrics.closeButtonWidth).toBeGreaterThan(0)
     expect(metrics.closeButtonWidth).toBeLessThan(metrics.cardInnerWidth)
+  })
+
+  test('preserves keyboard focus across OrderDetailModal Start, Complete, and Cancel transitions', async ({
+    page,
+  }) => {
+    await setupOrdersPage(page)
+
+    // Open Order #101 (pending)
+    const row101 = page.locator('tbody tr', { hasText: '101' })
+    await row101.getByRole('button', { name: 'View' }).click()
+
+    const dialog101 = page.getByRole('dialog', { name: 'Order #101' })
+    await expect(dialog101).toBeVisible()
+
+    // Activate Start via keyboard -> focus moves to Complete
+    const startBtn = dialog101.getByRole('button', { name: 'Start order #101' })
+    await startBtn.focus()
+    await page.keyboard.press('Enter')
+
+    const completeBtn = dialog101.getByRole('button', {
+      name: 'Complete order #101',
+    })
+    await expect(completeBtn).toBeVisible()
+    await expect(completeBtn).toBeFocused()
+
+    // Activate Complete via keyboard -> focus moves to Close
+    await page.keyboard.press('Enter')
+    const closeBtn101 = dialog101.getByRole('button', { name: 'Close' })
+    await expect(closeBtn101).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(dialog101).toHaveCount(0)
+
+    // Open Order #102 (in_progress) and activate Cancel -> focus moves to Close
+    const row102 = page.locator('tbody tr', { hasText: '102' })
+    await row102.getByRole('button', { name: 'View' }).click()
+
+    const dialog102 = page.getByRole('dialog', { name: 'Order #102' })
+    await expect(dialog102).toBeVisible()
+
+    const cancelBtn = dialog102.getByRole('button', {
+      name: 'Cancel order #102',
+    })
+    await cancelBtn.focus()
+    await page.keyboard.press('Enter')
+
+    const closeBtn102 = dialog102.getByRole('button', { name: 'Close' })
+    await expect(closeBtn102).toBeFocused()
+  })
+
+  test('moves focus to an adjacent row or #orders-heading when a status filter removes the viewed row', async ({
+    page,
+  }) => {
+    const pendingOrders: MockOrder[] = [
+      {
+        id: 201,
+        status: 'pending',
+        created_at: '2026-11-18T10:30:00.000Z',
+        items: [{ id: 1, quantity: 1, product: { name: 'Espresso' } }],
+      },
+      {
+        id: 202,
+        status: 'pending',
+        created_at: '2026-11-18T10:20:00.000Z',
+        items: [{ id: 2, quantity: 1, product: { name: 'Cappuccino' } }],
+      },
+      {
+        id: 203,
+        status: 'pending',
+        created_at: '2026-11-18T10:10:00.000Z',
+        items: [{ id: 3, quantity: 1, product: { name: 'Cold Brew' } }],
+      },
+    ]
+    await setupOrdersPage(page, pendingOrders)
+
+    await page.locator('#orders-status-filter').selectOption('pending')
+    await expect(page.locator('tbody tr')).toHaveCount(3)
+
+    // 1. Start first row (#201) -> filtered out -> focus moves to next row (#202) View button
+    await page.getByRole('button', { name: 'View order #201' }).click()
+    const dialog201 = page.getByRole('dialog', { name: 'Order #201' })
+    await expect(dialog201).toBeVisible()
+    await dialog201.getByRole('button', { name: 'Start order #201' }).focus()
+    await page.keyboard.press('Enter')
+
+    await expect(dialog201).toHaveCount(0)
+    const view202 = page.getByRole('button', { name: 'View order #202' })
+    await expect(view202).toBeFocused()
+
+    // 2. Cancel last row (#203) -> filtered out -> focus moves to previous row (#202) View button
+    await page.getByRole('button', { name: 'View order #203' }).click()
+    const dialog203 = page.getByRole('dialog', { name: 'Order #203' })
+    await expect(dialog203).toBeVisible()
+    await dialog203.getByRole('button', { name: 'Cancel order #203' }).focus()
+    await page.keyboard.press('Enter')
+
+    await expect(dialog203).toHaveCount(0)
+    await expect(view202).toBeFocused()
+
+    // 3. Start final remaining row (#202) -> filtered out -> focus moves to #orders-heading
+    await view202.click()
+    const dialog202 = page.getByRole('dialog', { name: 'Order #202' })
+    await expect(dialog202).toBeVisible()
+    await dialog202.getByRole('button', { name: 'Start order #202' }).focus()
+    await page.keyboard.press('Enter')
+
+    await expect(dialog202).toHaveCount(0)
+    await expect(page.locator('#orders-heading')).toBeFocused()
   })
 })

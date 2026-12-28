@@ -1,4 +1,8 @@
 import React, { useEffect, useRef } from 'react'
+import {
+  FocusHandoffTarget,
+  resolveFocusableDestination,
+} from '../../hooks/useFocusHandoff'
 
 export type DialogProps = {
   open: boolean
@@ -6,6 +10,7 @@ export type DialogProps = {
   children: React.ReactNode
   closeOnEscape?: boolean
   closeOnBackdropClick?: boolean
+  fallbackFocusTarget?: FocusHandoffTarget
   'aria-labelledby'?: string
   'aria-label'?: string
   'aria-describedby'?: string
@@ -17,6 +22,7 @@ export const Dialog = ({
   children,
   closeOnEscape = true,
   closeOnBackdropClick = true,
+  fallbackFocusTarget,
   'aria-labelledby': ariaLabelledBy,
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
@@ -24,13 +30,18 @@ export const Dialog = ({
   const dialogRef = useRef<HTMLDialogElement>(null)
   const isProgrammaticCloseRef = useRef(false)
   const pendingCloseFromCancelRef = useRef(false)
+  const fallbackFocusTargetRef = useRef<FocusHandoffTarget | undefined>(
+    fallbackFocusTarget
+  )
+  fallbackFocusTargetRef.current = fallbackFocusTarget
 
   useEffect(() => {
     if (!open) return
     const dialog = dialogRef.current
     if (!dialog) return
 
-    const previousActiveElement = document.activeElement
+    const doc = dialog.ownerDocument ?? document
+    const previousActiveElement = doc.activeElement
     pendingCloseFromCancelRef.current = false
 
     if (!dialog.open && typeof dialog.showModal === 'function') {
@@ -48,6 +59,25 @@ export const Dialog = ({
         previousActiveElement.isConnected
       ) {
         previousActiveElement.focus()
+        return
+      }
+
+      const fallbackTarget = fallbackFocusTargetRef.current
+      if (!fallbackTarget) return
+
+      const active = doc.activeElement
+      const hasExternalConnectedFocus =
+        active instanceof HTMLElement &&
+        active !== doc.body &&
+        active !== doc.documentElement &&
+        active.isConnected &&
+        !dialog.contains(active)
+
+      if (hasExternalConnectedFocus) return
+
+      const fallbackEl = resolveFocusableDestination(fallbackTarget, doc)
+      if (fallbackEl) {
+        fallbackEl.focus()
       }
     }
   }, [open])

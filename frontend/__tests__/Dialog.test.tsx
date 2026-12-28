@@ -243,4 +243,164 @@ describe('Dialog component', () => {
       unmount()
     }
   })
+
+  it('focuses fallbackFocusTarget when the previously focused opener disconnects before close', () => {
+    const onOpenChange = jest.fn()
+    const { container, document, rerender, unmount } = render(
+      <div>
+        <button id="opener" type="button">
+          Trigger
+        </button>
+        <button id="fallback" type="button">
+          Fallback
+        </button>
+        <Dialog
+          open={false}
+          onOpenChange={onOpenChange}
+          fallbackFocusTarget="#fallback"
+          aria-label="Fallback focus test"
+        >
+          <button type="button">Dialog Action</button>
+        </Dialog>
+      </div>
+    )
+
+    try {
+      const opener = container.querySelector('#opener')
+      const fallback = container.querySelector('#fallback')
+      assert.ok(opener)
+      assert.ok(fallback)
+      opener.focus()
+      assert.equal(document.activeElement, opener)
+
+      rerender(
+        <div>
+          <button id="opener" type="button">
+            Trigger
+          </button>
+          <button id="fallback" type="button">
+            Fallback
+          </button>
+          <Dialog
+            open={true}
+            onOpenChange={onOpenChange}
+            fallbackFocusTarget="#fallback"
+            aria-label="Fallback focus test"
+          >
+            <button type="button">Dialog Action</button>
+          </Dialog>
+        </div>
+      )
+
+      const dialog = container.querySelector('dialog')
+      assert.ok(dialog)
+      const dialogButton = dialog.querySelector('button')
+      assert.ok(dialogButton)
+      dialogButton.focus()
+
+      // Disconnect the opener and close the dialog simultaneously
+      rerender(
+        <div>
+          {null}
+          <button id="fallback" type="button">
+            Fallback
+          </button>
+          <Dialog
+            open={false}
+            onOpenChange={onOpenChange}
+            fallbackFocusTarget="#fallback"
+            aria-label="Fallback focus test"
+          >
+            <button type="button">Dialog Action</button>
+          </Dialog>
+        </div>
+      )
+
+      assert.equal(document.activeElement, fallback)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('does not steal focus with fallbackFocusTarget if focus is already on an external connected control', () => {
+    const onOpenChange = jest.fn()
+    const { container, document, rerender, unmount } = render(
+      <div>
+        <button id="opener" type="button">
+          Trigger
+        </button>
+        <button id="external" type="button">
+          External
+        </button>
+        <button id="fallback" type="button">
+          Fallback
+        </button>
+        <Dialog
+          open={false}
+          onOpenChange={onOpenChange}
+          fallbackFocusTarget="#fallback"
+          aria-label="External focus test"
+        >
+          <button type="button">Dialog Action</button>
+        </Dialog>
+      </div>
+    )
+
+    try {
+      const opener = container.querySelector('#opener')
+      const external = container.querySelector('#external')
+      assert.ok(opener)
+      assert.ok(external)
+      opener.focus()
+
+      rerender(
+        <div>
+          <button id="opener" type="button">
+            Trigger
+          </button>
+          <button id="external" type="button">
+            External
+          </button>
+          <button id="fallback" type="button">
+            Fallback
+          </button>
+          <Dialog
+            open={true}
+            onOpenChange={onOpenChange}
+            fallbackFocusTarget="#fallback"
+            aria-label="External focus test"
+          >
+            <button type="button">Dialog Action</button>
+          </Dialog>
+        </div>
+      )
+
+      external.focus()
+      assert.equal(document.activeElement, external)
+
+      rerender(
+        <div>
+          {null}
+          <button id="external" type="button">
+            External
+          </button>
+          <button id="fallback" type="button">
+            Fallback
+          </button>
+          <Dialog
+            open={false}
+            onOpenChange={onOpenChange}
+            fallbackFocusTarget="#fallback"
+            aria-label="External focus test"
+          >
+            <button type="button">Dialog Action</button>
+          </Dialog>
+        </div>
+      )
+
+      assert.equal(document.activeElement, external)
+    } finally {
+      unmount()
+    }
+  })
 })
