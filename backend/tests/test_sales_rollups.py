@@ -1042,3 +1042,467 @@ def test_apply_multi_bucket_sales_deltas_orm_fallback(rollup_env, monkeypatch):
         assert missing.active_order_count == 0
     finally:
         db.close()
+
+
+def _count_outbox_drain_queries(
+    engine: Any,
+    session_factory: sessionmaker[Session],
+    *,
+    batch_size: int = sales_rollups.OUTBOX_BATCH_SIZE,
+) -> tuple[int, list[str], list[str]]:
+    """Drain the outbox and return (processed, union_all_stmts, order_item_selects)."""
+    executed_statements: list[str] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _params: Any,
+        _ctx: Any,
+        _executemany: bool,
+    ) -> None:
+        executed_statements.append(statement)
+
+    try:
+        processed = sales_rollups.flush_sales_rollup_outbox(
+            session_factory, batch_size=batch_size
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_sql)
+
+    union_all_stmts = [
+        stmt for stmt in executed_statements if "UNION ALL" in stmt.upper()
+    ]
+    order_item_selects = [
+        stmt
+        for stmt in executed_statements
+        if "SELECT" in stmt.upper() and "order_items" in stmt.lower()
+    ]
+    return processed, union_all_stmts, order_item_selects
+
+
+def test_twenty_same_product_price_edits_coalesce_to_single_history_scan(rollup_env):
+    engine, SessionLocal, client = rollup_env
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="Pour Over", price=4.00, stock=200)
+        db.add_all([mgr, prod])
+        db.flush()
+
+        base = datetime(2026, 9, 25, 9, 0, 0, tzinfo=UTC)
+        for day_offset in range(5):
+            order = models.Order(
+                status="completed",
+                created_at=base + timedelta(days=day_offset),
+            )
+            db.add(order)
+            db.flush()
+            db.add(
+                models.OrderItem(
+                    order_id=order.id,
+                    product_id=prod.id,
+                    quantity=day_offset + 1,
+                )
+            )
+        cancelled = models.Order(
+            status="cancelled", created_at=base + timedelta(days=6)
+        )
+        db.add(cancelled)
+        db.flush()
+        db.add(models.OrderItem(order_id=cancelled.id, product_id=prod.id, quantity=9))
+
+        db.commit()
+        prod_id = prod.id
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+    for step in range(1, 21):
+        new_price = round(4.00 + step * 0.15, 2)
+        resp = client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Pour Over", "price": new_price, "stock": 200},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+
+    processed, union_all_stmts, order_item_selects = _count_outbox_drain_queries(
+        engine, SessionLocal
+    )
+    assert processed == 20
+    assert len(union_all_stmts) == 1, (
+        f"Expected 1 UNION ALL history scan, got {len(union_all_stmts)}"
+    )
+    assert len(order_item_selects) == 1
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+
+def test_twenty_distinct_product_price_edits_batch_into_single_grouped_scan(rollup_env):
+    engine, SessionLocal, client = rollup_env
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        products = [
+            models.Product(name=f"Menu Item {idx}", price=3.00 + idx * 0.25, stock=100)
+            for idx in range(1, 21)
+        ]
+        db.add(mgr)
+        db.add_all(products)
+        db.flush()
+
+        base = datetime(2026, 10, 1, 8, 0, 0, tzinfo=UTC)
+        for idx, prod in enumerate(products):
+            order = models.Order(
+                status="completed",
+                created_at=base + timedelta(days=idx % 7, hours=idx % 5),
+            )
+            db.add(order)
+            db.flush()
+            db.add(
+                models.OrderItem(
+                    order_id=order.id,
+                    product_id=prod.id,
+                    quantity=(idx % 4) + 1,
+                )
+            )
+        db.commit()
+        product_specs = [(p.id, p.name, p.price) for p in products]
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+    for pid, name, old_price in product_specs:
+        resp = client.put(
+            f"/inventory/{pid}",
+            json={"name": name, "price": round(old_price + 0.75, 2), "stock": 100},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+
+    processed, union_all_stmts, order_item_selects = _count_outbox_drain_queries(
+        engine, SessionLocal
+    )
+    assert processed == 20
+    assert len(union_all_stmts) == 1, (
+        f"Expected 1 grouped UNION ALL scan for 20 products, got {len(union_all_stmts)}"
+    )
+    assert "GROUP BY" in union_all_stmts[0].upper()
+    assert len(order_item_selects) == 1
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+
+@pytest.mark.parametrize("batch_size", [sales_rollups.OUTBOX_BATCH_SIZE, 2])
+def test_interleaved_price_changes_and_order_deltas_preserve_exact_totals(
+    rollup_env, batch_size
+):
+    engine, SessionLocal, client = rollup_env
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        espresso = models.Product(name="Espresso", price=3.00, stock=100)
+        latte = models.Product(name="Latte", price=4.50, stock=100)
+        db.add_all([mgr, espresso, latte])
+        db.flush()
+
+        # Historical active order on an earlier day before the interleaved burst
+        hist_order = models.Order(
+            status="completed",
+            created_at=datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+        )
+        db.add(hist_order)
+        db.flush()
+        db.add_all(
+            [
+                models.OrderItem(
+                    order_id=hist_order.id, product_id=espresso.id, quantity=2
+                ),
+                models.OrderItem(
+                    order_id=hist_order.id, product_id=latte.id, quantity=1
+                ),
+            ]
+        )
+        db.commit()
+        espresso_id, latte_id = espresso.id, latte.id
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+
+    # Interleaved sequence before draining:
+    # 1. price_change (Espresso 3.00 -> 4.25, +1.25)
+    assert (
+        client.put(
+            f"/inventory/{espresso_id}",
+            json={"name": "Espresso", "price": 4.25, "stock": 100},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    # 2. order_delta create (Order A: 3x Espresso @ 4.25 + 2x Latte @ 4.50)
+    r_a = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [
+                {"product_id": espresso_id, "quantity": 3},
+                {"product_id": latte_id, "quantity": 2},
+            ],
+        },
+        headers=headers,
+    )
+    assert r_a.status_code == 200
+    order_a_id = r_a.json()["id"]
+
+    # 3. price_change (Espresso 4.25 -> 5.00, +0.75; Latte 4.50 -> 5.25, +0.75)
+    assert (
+        client.put(
+            f"/inventory/{espresso_id}",
+            json={"name": "Espresso", "price": 5.00, "stock": 97},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            f"/inventory/{latte_id}",
+            json={"name": "Latte", "price": 5.25, "stock": 98},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    # 4. order_delta cancel (Cancel Order A @ new prices) + create Order B
+    assert (
+        client.post(f"/orders/{order_a_id}/cancel", headers=headers).status_code == 200
+    )
+    r_b = client.post(
+        "/orders/",
+        json={
+            "status": "pending",
+            "items": [{"product_id": espresso_id, "quantity": 4}],
+        },
+        headers=headers,
+    )
+    assert r_b.status_code == 200
+
+    # 5. price_change (Espresso 5.00 -> 4.50, -0.50)
+    assert (
+        client.put(
+            f"/inventory/{espresso_id}",
+            json={"name": "Espresso", "price": 4.50, "stock": 96},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    processed, union_all_stmts, order_item_selects = _count_outbox_drain_queries(
+        engine, SessionLocal, batch_size=batch_size
+    )
+    assert processed == 7
+    if batch_size >= processed:
+        assert len(union_all_stmts) == 1
+        # 1 batched UNION ALL + 1 targeted order_items lookup for interleaved orders
+        assert len(order_item_selects) == 2
+
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+
+def test_reverting_price_edits_skip_history_scan_with_and_without_interleaved_order(
+    rollup_env,
+):
+    engine, SessionLocal, client = rollup_env
+    db = SessionLocal()
+    try:
+        mgr = models.User(
+            username="rollup_mgr",
+            hashed_password=auth.get_password_hash("pw"),
+            is_manager=True,
+        )
+        prod = models.Product(name="Macchiato", price=4.00, stock=100)
+        db.add_all([mgr, prod])
+        db.flush()
+
+        hist = models.Order(
+            status="completed",
+            created_at=datetime(2026, 9, 29, 12, 0, 0, tzinfo=UTC),
+        )
+        db.add(hist)
+        db.flush()
+        db.add(models.OrderItem(order_id=hist.id, product_id=prod.id, quantity=3))
+        db.commit()
+        prod_id = prod.id
+        sales_rollups.backfill_sales_reports(db)
+        db.commit()
+    finally:
+        db.close()
+
+    headers = _manager_headers()
+
+    # Case 1: +1.00 then -1.00 without interleaved order -> 0 history scans, 0 lookups
+    assert (
+        client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Macchiato", "price": 5.00, "stock": 100},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Macchiato", "price": 4.00, "stock": 100},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    processed, union_all_stmts, order_item_selects = _count_outbox_drain_queries(
+        engine, SessionLocal
+    )
+    assert processed == 2
+    assert union_all_stmts == []
+    assert order_item_selects == []
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+    # Case 2: +1.00 -> order create -> -1.00 -> 0 UNION ALL scans, 1 targeted lookup
+    assert (
+        client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Macchiato", "price": 5.00, "stock": 100},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/orders/",
+            json={
+                "status": "pending",
+                "items": [{"product_id": prod_id, "quantity": 2}],
+            },
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            f"/inventory/{prod_id}",
+            json={"name": "Macchiato", "price": 4.00, "stock": 98},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    processed, union_all_stmts, order_item_selects = _count_outbox_drain_queries(
+        engine, SessionLocal
+    )
+    assert processed == 3
+    assert union_all_stmts == []
+    assert len(order_item_selects) == 1
+    _assert_endpoints_match_live(client, SessionLocal, headers)
+
+
+def test_batched_products_daily_quantities_sql_dialects_indexes_and_chunking(
+    rollup_env,
+):
+    engine, SessionLocal, _ = rollup_env
+
+    # Verify SQLite and PostgreSQL dialect compilation
+    for dialect_name, dialect_obj in (
+        ("sqlite", sqlite.dialect()),
+        ("postgresql", postgresql.dialect()),
+    ):
+        stmt = sales_rollups._build_products_daily_quantities_stmt(
+            dialect_name, product_ids=[1, 2, 3], after_event_id=42
+        )
+        compiled_sql = str(
+            stmt.compile(dialect=dialect_obj, compile_kwargs={"literal_binds": True})
+        )
+        assert "UNION ALL" in compiled_sql.upper()
+        assert "GROUP BY" in compiled_sql.upper()
+        assert "IN (1, 2, 3)" in compiled_sql
+
+    # Verify SQLite EXPLAIN QUERY PLAN uses expected covering/outbox indexes
+    sqlite_stmt = sales_rollups._build_products_daily_quantities_stmt(
+        "sqlite", product_ids=[1, 2, 3], after_event_id=42
+    )
+    compiled_sqlite = sqlite_stmt.compile(
+        dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
+    )
+    with engine.connect() as conn:
+        plan_rows = conn.execute(
+            text(f"EXPLAIN QUERY PLAN {compiled_sqlite}")
+        ).fetchall()
+    plan_text = " | ".join(str(row[-1]) for row in plan_rows)
+    assert "ix_order_items_product_id_order_id_quantity" in plan_text, plan_text
+    assert "ix_sales_rollup_outbox_event_type_id" in plan_text, plan_text
+
+    # Verify chunking splits IN (...) clauses when exceeding chunk_size
+    db = SessionLocal()
+    try:
+        products = [
+            models.Product(name=f"Chunked {idx}", price=2.50, stock=50)
+            for idx in range(5)
+        ]
+        db.add_all(products)
+        db.flush()
+        order = models.Order(
+            status="completed",
+            created_at=datetime(2026, 10, 10, 10, 0, 0, tzinfo=UTC),
+        )
+        db.add(order)
+        db.flush()
+        for idx, prod in enumerate(products, start=1):
+            db.add(
+                models.OrderItem(order_id=order.id, product_id=prod.id, quantity=idx)
+            )
+        db.commit()
+
+        product_ids = [p.id for p in products]
+        union_queries: list[str] = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _count_unions(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _params: Any,
+            _ctx: Any,
+            _executemany: bool,
+        ) -> None:
+            if "UNION ALL" in statement.upper():
+                union_queries.append(statement)
+
+        try:
+            chunked_result = sales_rollups._compute_products_daily_quantities(
+                db, product_ids=product_ids, after_event_id=0, chunk_size=2
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", _count_unions)
+
+        assert len(union_queries) == math.ceil(len(product_ids) / 2)
+        unchunked_result = sales_rollups._compute_products_daily_quantities(
+            db, product_ids=product_ids, after_event_id=0
+        )
+        assert chunked_result == unchunked_result
+    finally:
+        db.close()
