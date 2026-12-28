@@ -431,14 +431,6 @@ def test_explain_query_plan_uses_sales_reports_index_without_scanning_orders(tmp
                 assert "order_items" not in pg_sql.lower()
 
         # Confirm multi-row batch upsert SQL compiles cleanly for PostgreSQL
-        pg_upsert = str(
-            sales_rollups._BATCH_UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
-        )
-        assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_upsert
-        for idx in range(4):
-            assert f"%(report_type_{idx})s" in pg_upsert
-            assert f"%(created_at_{idx})s" in pg_upsert
-
         pg_multi_bucket_upsert = str(
             sales_rollups._build_per_row_batch_upsert_sql(4).compile(
                 dialect=postgresql.dialect()
@@ -623,22 +615,19 @@ def test_multi_day_price_update_reconciles_all_affected_buckets(rollup_env):
 
 
 def test_batch_sales_delta_upsert_compiles_for_sqlite_and_postgresql():
-    batch_stmt = sales_rollups._build_batch_sales_delta_upsert_sql(3)
+    batch_stmt = sales_rollups._build_per_row_batch_upsert_sql(3)
     for dialect in (sqlite.dialect(), postgresql.dialect()):
         compiled = batch_stmt.compile(dialect=dialect)
         compiled_sql = str(compiled)
         assert "INSERT INTO sales_reports" in compiled_sql
         assert "ON CONFLICT (report_type, created_at) DO UPDATE" in compiled_sql
         assert "excluded.total_sales" in compiled_sql
+        assert "excluded.active_order_count" in compiled_sql
         for idx in range(3):
             assert f"report_type_{idx}" in compiled.params
             assert f"created_at_{idx}" in compiled.params
             assert f"sales_delta_{idx}" in compiled.params
-
-    pg_single = str(
-        sales_rollups._BATCH_UPSERT_ROLLUP_SQL.compile(dialect=postgresql.dialect())
-    )
-    assert "ON CONFLICT (report_type, created_at) DO UPDATE" in pg_single
+            assert f"count_delta_{idx}" in compiled.params
 
 
 def test_price_update_aggregates_daily_in_sql_and_batches_rollup_upserts(
@@ -807,7 +796,7 @@ def test_price_update_aggregates_daily_in_sql_and_batches_rollup_upserts(
     _assert_endpoints_match_live(client, SessionLocal, headers)
 
 
-def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(rollup_env):
+def test_apply_coalesced_bucket_deltas_chunks_in_deterministic_lock_order(rollup_env):
     engine, SessionLocal, _ = rollup_env
     db = SessionLocal()
     try:
@@ -830,18 +819,19 @@ def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(roll
         db.commit()
 
         # Deliberately pass unsorted buckets plus a zero-delta entry
-        bucket_deltas: dict[tuple[str, datetime], float] = {
+        bucket_deltas: dict[tuple[str, datetime], tuple[float, int]] = {
             (sales_rollups.LIFETIME_REPORT_TYPE, sales_rollups.LIFETIME_BUCKET_START): (
-                5.0
+                5.0,
+                0,
             ),
-            ("monthly", datetime(2026, 10, 1, tzinfo=UTC)): 2.0,
-            ("monthly", datetime(2026, 9, 1, tzinfo=UTC)): 3.0,
-            ("weekly", datetime(2026, 9, 28, tzinfo=UTC)): 5.0,
-            ("daily", day_starts[4]): 1.0,
-            ("daily", day_starts[0]): 1.0,
-            ("daily", day_starts[2]): 0.0,  # zero delta must be skipped
-            ("daily", day_starts[1]): 1.0,
-            ("daily", day_starts[3]): 1.0,
+            ("monthly", datetime(2026, 10, 1, tzinfo=UTC)): (2.0, 0),
+            ("monthly", datetime(2026, 9, 1, tzinfo=UTC)): (3.0, 0),
+            ("weekly", datetime(2026, 9, 28, tzinfo=UTC)): (5.0, 0),
+            ("daily", day_starts[4]): (1.0, 0),
+            ("daily", day_starts[0]): (1.0, 0),
+            ("daily", day_starts[2]): (0.0, 0),  # zero delta must be skipped
+            ("daily", day_starts[1]): (1.0, 0),
+            ("daily", day_starts[3]): (1.0, 0),
         }
 
         upsert_calls: list[tuple[str, Any]] = []
@@ -859,7 +849,7 @@ def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(roll
                 upsert_calls.append((statement, parameters))
 
         try:
-            sales_rollups.apply_multi_bucket_sales_deltas(
+            sales_rollups._apply_coalesced_bucket_deltas(
                 db, bucket_deltas, batch_size=3
             )
             db.commit()
@@ -885,7 +875,7 @@ def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(roll
                     )
                     idx += 1
             else:
-                for pos in range(0, len(params), 3):
+                for pos in range(0, len(params), 4):
                     observed_order.append(
                         (
                             params[pos],
@@ -894,7 +884,11 @@ def test_apply_multi_bucket_sales_deltas_chunks_in_deterministic_lock_order(roll
                     )
 
         expected_order = sorted(
-            (key for key, delta in bucket_deltas.items() if delta != 0.0),
+            (
+                key
+                for key, (sales_delta, count_delta) in bucket_deltas.items()
+                if sales_delta != 0.0 or count_delta != 0
+            ),
             key=lambda key: (sales_rollups.ROLLUP_TYPE_RANK[key[0]], key[1]),
         )
         assert observed_order == expected_order
@@ -930,7 +924,7 @@ def test_app_main_imports_cleanly(tmp_path):
     assert res.returncode == 0, f"Importing app.main failed: {res.stderr}"
 
 
-def test_apply_multi_bucket_sales_deltas_orm_fallback(rollup_env, monkeypatch):
+def test_apply_coalesced_bucket_deltas_orm_fallback(rollup_env, monkeypatch):
     engine, SessionLocal, _ = rollup_env
     db = SessionLocal()
     try:
@@ -953,16 +947,17 @@ def test_apply_multi_bucket_sales_deltas_orm_fallback(rollup_env, monkeypatch):
         db.commit()
 
         missing_day = datetime(2026, 10, 5, tzinfo=UTC)
-        bucket_deltas: dict[tuple[str, datetime], float] = {
+        bucket_deltas: dict[tuple[str, datetime], tuple[float, int]] = {
             (sales_rollups.LIFETIME_REPORT_TYPE, sales_rollups.LIFETIME_BUCKET_START): (
-                3.0
+                3.0,
+                0,
             ),
-            ("monthly", datetime(2026, 9, 1, tzinfo=UTC)): 3.0,
-            ("weekly", datetime(2026, 9, 28, tzinfo=UTC)): 3.0,
-            ("daily", day_starts[2]): 1.5,
-            ("daily", day_starts[0]): 1.5,
-            ("daily", day_starts[1]): 0.0,  # zero delta must be skipped
-            ("daily", missing_day): 2.0,  # missing bucket with order_count_delta=0
+            ("monthly", datetime(2026, 9, 1, tzinfo=UTC)): (3.0, 0),
+            ("weekly", datetime(2026, 9, 28, tzinfo=UTC)): (3.0, 0),
+            ("daily", day_starts[2]): (1.5, 0),
+            ("daily", day_starts[0]): (1.5, 0),
+            ("daily", day_starts[1]): (0.0, 0),  # zero delta must be skipped
+            ("daily", missing_day): (2.0, 0),  # missing bucket with order_count_delta=0
         }
 
         observed_calls: list[tuple[str, datetime, float, int]] = []
@@ -989,11 +984,15 @@ def test_apply_multi_bucket_sales_deltas_orm_fallback(rollup_env, monkeypatch):
         monkeypatch.setattr(engine.dialect, "name", "mysql")
         monkeypatch.setattr(sales_rollups, "_upsert_rollup_bucket_orm", _spy_upsert_orm)
 
-        sales_rollups.apply_multi_bucket_sales_deltas(db, bucket_deltas)
+        sales_rollups._apply_coalesced_bucket_deltas(db, bucket_deltas)
         db.commit()
 
         expected_order = sorted(
-            (key for key, delta in bucket_deltas.items() if delta != 0.0),
+            (
+                key
+                for key, (sales_delta, count_delta) in bucket_deltas.items()
+                if sales_delta != 0.0 or count_delta != 0
+            ),
             key=lambda key: (sales_rollups.ROLLUP_TYPE_RANK[key[0]], key[1]),
         )
         assert [(rt, bs) for rt, bs, _, _ in observed_calls] == expected_order
