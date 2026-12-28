@@ -1527,6 +1527,11 @@ def test_verify_release_configs_script_passes_on_repo():
         ("remove_socket_url_env", "NEXT_PUBLIC_SOCKET_URL"),
         ("remove_lint_tokens_leaf", "lint:tokens"),
         ("remove_test_unit_leaf", "test:unit"),
+        ("add_ci_push_paths_filter", "paths"),
+        ("add_ci_pr_paths_filter", "paths"),
+        ("rename_ci_gate_display_name", "CI Gate"),
+        ("remove_ci_gate_if_always", "always()"),
+        ("omit_ci_gate_upstream_need", "frontend-e2e"),
     ],
 )
 def test_verify_release_configs_script_rejects_broken_configs(
@@ -1573,6 +1578,33 @@ def test_verify_release_configs_script_rejects_broken_configs(
             "npm run typecheck && npm run lint:all && npm run format:check"
         )
         pkg_path.write_text(json.dumps(pkg, indent=2))
+    elif mutation == "add_ci_push_paths_filter":
+        ci_path = tmp_path / ".github" / "workflows" / "ci.yml"
+        ci_path.write_text(
+            ci_path.read_text().replace(
+                "  push:\n    branches:\n      - main\n",
+                "  push:\n    branches:\n      - main\n"
+                "    paths:\n      - 'backend/**'\n",
+            )
+        )
+    elif mutation == "add_ci_pr_paths_filter":
+        ci_path = tmp_path / ".github" / "workflows" / "ci.yml"
+        ci_path.write_text(
+            ci_path.read_text().replace(
+                "  pull_request:\n    branches:\n      - main\n",
+                "  pull_request:\n    branches:\n      - main\n"
+                "    paths:\n      - 'frontend/**'\n",
+            )
+        )
+    elif mutation == "rename_ci_gate_display_name":
+        ci_path = tmp_path / ".github" / "workflows" / "ci.yml"
+        ci_path.write_text(ci_path.read_text().replace("name: CI Gate", "name: Gate"))
+    elif mutation == "remove_ci_gate_if_always":
+        ci_path = tmp_path / ".github" / "workflows" / "ci.yml"
+        ci_path.write_text(ci_path.read_text().replace("    if: always()\n", ""))
+    elif mutation == "omit_ci_gate_upstream_need":
+        ci_path = tmp_path / ".github" / "workflows" / "ci.yml"
+        ci_path.write_text(ci_path.read_text().replace("      - frontend-e2e\n", ""))
 
     res = subprocess.run(
         [
@@ -1588,6 +1620,142 @@ def test_verify_release_configs_script_rejects_broken_configs(
     )
     assert res.returncode != 0
     assert expected_error_fragment in res.stderr
+
+
+def test_main_ruleset_definition_and_sync_script(monkeypatch: pytest.MonkeyPatch):
+    ruleset_path = REPO_ROOT / ".github" / "rulesets" / "main-protection.json"
+    sync_script_path = REPO_ROOT / "scripts" / "sync_main_ruleset.py"
+    if not ruleset_path.exists() or not sync_script_path.exists():
+        pytest.skip("ruleset config or sync script excluded from container context")
+
+    ruleset = json.loads(ruleset_path.read_text(encoding="utf-8"))
+    assert ruleset["target"] == "branch"
+    assert ruleset["enforcement"] == "active"
+    assert ruleset["conditions"]["ref_name"]["include"] == ["refs/heads/main"]
+    rules_by_type = {rule["type"]: rule for rule in ruleset["rules"]}
+    required_rule_types = {
+        "deletion",
+        "non_fast_forward",
+        "pull_request",
+        "required_status_checks",
+    }
+    assert required_rule_types <= set(rules_by_type)
+    status_params = rules_by_type["required_status_checks"]["parameters"]
+    assert status_params["strict_required_status_checks_policy"] is True
+    assert {"context": "CI Gate"} in status_params["required_status_checks"]
+
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("sync_main_ruleset", sync_script_path)
+    assert spec is not None and spec.loader is not None
+    sync_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync_mod)
+
+    calls: list[tuple[str, str]] = []
+    live_state: dict[str, object] = {"ruleset": None}
+
+    def fake_github_request(method: str, url: str, token: str | None, payload=None):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/rulesets"):
+            current = live_state["ruleset"]
+            return [{"id": 101, "name": ruleset["name"]}] if current else []
+        if method == "GET" and url.endswith("/rulesets/101"):
+            return live_state["ruleset"]
+        if method == "POST" and url.endswith("/rulesets"):
+            created = {**payload, "id": 101}
+            live_state["ruleset"] = created
+            return created
+        if method == "PUT" and url.endswith("/rulesets/101"):
+            updated = {**payload, "id": 101}
+            live_state["ruleset"] = updated
+            return updated
+        raise AssertionError(f"Unexpected request: {method} {url}")
+
+    monkeypatch.setattr(sync_mod, "github_request", fake_github_request)
+
+    # Check fails when ruleset is missing
+    assert (
+        sync_mod.sync_ruleset(
+            mode="check",
+            repo="jrohatiner/coffee-shop-app",
+            ruleset_file=ruleset_path,
+            api_base="https://api.github.com",
+            token="test-token",
+        )
+        == 1
+    )
+
+    # Apply creates the ruleset
+    assert (
+        sync_mod.sync_ruleset(
+            mode="apply",
+            repo="jrohatiner/coffee-shop-app",
+            ruleset_file=ruleset_path,
+            api_base="https://api.github.com",
+            token="test-token",
+        )
+        == 0
+    )
+    assert (
+        "POST",
+        "https://api.github.com/repos/jrohatiner/coffee-shop-app/rulesets",
+    ) in calls
+
+    # Check passes once applied
+    assert (
+        sync_mod.sync_ruleset(
+            mode="check",
+            repo="jrohatiner/coffee-shop-app",
+            ruleset_file=ruleset_path,
+            api_base="https://api.github.com",
+            token="test-token",
+        )
+        == 0
+    )
+
+    # Second apply is idempotent (no PUT/POST)
+    calls.clear()
+    assert (
+        sync_mod.sync_ruleset(
+            mode="apply",
+            repo="jrohatiner/coffee-shop-app",
+            ruleset_file=ruleset_path,
+            api_base="https://api.github.com",
+            token="test-token",
+        )
+        == 0
+    )
+    assert all(method == "GET" for method, _ in calls)
+
+    # Drift triggers check failure and PUT on apply
+    drifted = json.loads(json.dumps(live_state["ruleset"]))
+    drifted["enforcement"] = "disabled"
+    live_state["ruleset"] = drifted
+    assert (
+        sync_mod.sync_ruleset(
+            mode="check",
+            repo="jrohatiner/coffee-shop-app",
+            ruleset_file=ruleset_path,
+            api_base="https://api.github.com",
+            token="test-token",
+        )
+        == 1
+    )
+    calls.clear()
+    assert (
+        sync_mod.sync_ruleset(
+            mode="apply",
+            repo="jrohatiner/coffee-shop-app",
+            ruleset_file=ruleset_path,
+            api_base="https://api.github.com",
+            token="test-token",
+        )
+        == 0
+    )
+    assert (
+        "PUT",
+        "https://api.github.com/repos/jrohatiner/coffee-shop-app/rulesets/101",
+    ) in calls
 
 
 def test_deploy_backend_workflow_invokes_shared_release_verifier():
