@@ -126,6 +126,8 @@ const testGlobal = globalThis as unknown as TestGlobal
 
 describe('Orders page', () => {
   const originalApiGet = api.get
+  const originalApiPut = api.put
+  const originalApiPost = api.post
   const originalToLocaleString = Date.prototype.toLocaleString
 
   beforeEach(() => {
@@ -139,6 +141,8 @@ describe('Orders page', () => {
 
   afterEach(() => {
     api.get = originalApiGet
+    api.put = originalApiPut
+    api.post = originalApiPost
     Date.prototype.toLocaleString = originalToLocaleString
   })
 
@@ -411,6 +415,328 @@ describe('Orders page', () => {
       assert.equal(tableRowRenderSpy.mock.calls.length, 2)
       assert.equal(tableRowHeaderRenderSpy.mock.calls.length, 1)
       assert.equal(tableCellRenderSpy.mock.calls.length, 4)
+    } finally {
+      renderer?.unmount()
+    }
+  })
+
+  it('keeps OrderDetailModal open with updated status when starting, completing, or cancelling under an active status filter and never reopens after close', async () => {
+    const orderStore = [
+      {
+        id: 301,
+        status: 'pending',
+        created_at: '2026-11-18T18:15:00Z',
+        total_price: 7.0,
+        items: [
+          {
+            id: 1,
+            product_id: 10,
+            quantity: 2,
+            subtotal: 7.0,
+            product: { id: 10, name: 'Espresso', price: 3.5 },
+          },
+        ],
+      },
+      {
+        id: 302,
+        status: 'pending',
+        created_at: '2026-11-18T18:20:00Z',
+        total_price: 5.25,
+        items: [
+          {
+            id: 2,
+            product_id: 20,
+            quantity: 1,
+            subtotal: 5.25,
+            product: { id: 20, name: 'Oat Latte', price: 5.25 },
+          },
+        ],
+      },
+    ]
+
+    api.get = (async (
+      url: string,
+      config?: { params?: { status?: string } }
+    ) => {
+      if (url === '/orders/') {
+        const status = config?.params?.status
+        const filtered = status
+          ? orderStore.filter((o) => o.status === status)
+          : [...orderStore]
+        return { data: filtered }
+      }
+      if (url === '/orders/301') return { data: { ...orderStore[0] } }
+      if (url === '/orders/302') return { data: { ...orderStore[1] } }
+      if (url === '/inventory/') return { data: [] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async (
+      url: string,
+      _body: unknown,
+      config?: { params?: { status?: string } }
+    ) => {
+      const id = Number(url.replace('/orders/', ''))
+      const target = orderStore.find((o) => o.id === id)
+      assert.ok(target, `Expected order ${id}`)
+      const nextStatus = config?.params?.status
+      assert.ok(nextStatus, 'Expected status query param')
+      target.status = nextStatus
+      return { data: { ...target } }
+    }) as unknown as typeof api.put
+
+    api.post = (async (url: string) => {
+      const match = /^\/orders\/(\d+)\/cancel$/.exec(url)
+      assert.ok(match, `Unexpected POST ${url}`)
+      const id = Number(match[1])
+      const target = orderStore.find((o) => o.id === id)
+      assert.ok(target, `Expected order ${id}`)
+      target.status = 'cancelled'
+      return { data: { id: target.id, status: 'cancelled' } }
+    }) as unknown as typeof api.post
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(<Orders />)
+        await flushPromises()
+      })
+
+      const getStatusFilterSelect = () =>
+        renderer.root.find(
+          (n) => n.type === 'select' && n.props.id === 'orders-status-filter'
+        )
+
+      // Activate the "pending" status filter
+      await act(async () => {
+        getStatusFilterSelect().props.onChange({ target: { value: 'pending' } })
+        await flushPromises()
+      })
+
+      // Open OrderDetailModal for pending order #301
+      const viewOrder301Btn = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b) === 'View order #301')
+      assert.ok(viewOrder301Btn, 'Expected View button for order #301')
+
+      await act(async () => {
+        viewOrder301Btn.props.onClick()
+        await flushPromises()
+      })
+
+      let modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.id, 301)
+      assert.equal(modal.props.order.status, 'pending')
+
+      // Start order #301 -> leaves filtered "pending" table, but modal stays open as in_progress
+      await act(async () => {
+        await modal.props.onUpdateStatus(301, 'in_progress')
+        await flushPromises()
+      })
+
+      assert.equal(
+        renderer.root
+          .findAllByType('button')
+          .some((b) => getText(b) === 'View order #301'),
+        false,
+        'Expected order #301 row to be removed from pending table'
+      )
+      modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.id, 301)
+      assert.equal(modal.props.order.status, 'in_progress')
+
+      // Complete order #301 from the still-open modal -> modal stays open as completed
+      await act(async () => {
+        await modal.props.onUpdateStatus(301, 'completed')
+        await flushPromises()
+      })
+
+      modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.id, 301)
+      assert.equal(modal.props.order.status, 'completed')
+
+      // Close modal -> clears selection state cleanly
+      await act(async () => {
+        modal.props.onClose()
+      })
+      assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
+
+      // Switch filter to "completed" (where #301 is visible again) -> closed modal must NOT reopen
+      await act(async () => {
+        getStatusFilterSelect().props.onChange({
+          target: { value: 'completed' },
+        })
+        await flushPromises()
+      })
+      assert.equal(
+        renderer.root
+          .findAllByType('button')
+          .some((b) => getText(b) === 'View order #301'),
+        true,
+        'Expected order #301 to appear under completed filter'
+      )
+      assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
+
+      // Switch back to "pending" filter, open #302, and cancel it from the modal
+      await act(async () => {
+        getStatusFilterSelect().props.onChange({ target: { value: 'pending' } })
+        await flushPromises()
+      })
+
+      const viewOrder302Btn = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b) === 'View order #302')
+      assert.ok(viewOrder302Btn, 'Expected View button for order #302')
+
+      await act(async () => {
+        viewOrder302Btn.props.onClick()
+        await flushPromises()
+      })
+
+      modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.id, 302)
+
+      await act(async () => {
+        await modal.props.onCancel(302)
+        await flushPromises()
+      })
+
+      assert.equal(
+        renderer.root
+          .findAllByType('button')
+          .some((b) => getText(b) === 'View order #302'),
+        false,
+        'Expected order #302 row to be removed from pending table after cancel'
+      )
+      modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.id, 302)
+      assert.equal(modal.props.order.status, 'cancelled')
+
+      // Close modal and clear filter -> modal must NOT reopen
+      await act(async () => {
+        modal.props.onClose()
+      })
+      assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
+
+      await act(async () => {
+        getStatusFilterSelect().props.onChange({ target: { value: '' } })
+        await flushPromises()
+      })
+      assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
+    } finally {
+      renderer?.unmount()
+    }
+  })
+
+  it('syncs selectedOrderSnapshot on remote Socket.IO order_updated and order_cancelled events for a filtered modal order', async () => {
+    const orderStore = [
+      {
+        id: 401,
+        status: 'pending',
+        created_at: '2026-11-18T19:00:00Z',
+        total_price: 8.5,
+        items: [],
+      },
+    ]
+
+    api.get = (async (
+      url: string,
+      config?: { params?: { status?: string } }
+    ) => {
+      if (url === '/orders/') {
+        const status = config?.params?.status
+        const filtered = status
+          ? orderStore.filter((o) => o.status === status)
+          : [...orderStore]
+        return { data: filtered }
+      }
+      if (url === '/orders/401') return { data: { ...orderStore[0] } }
+      if (url === '/inventory/') return { data: [] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(<Orders />)
+        await flushPromises()
+      })
+
+      const getStatusFilterSelect = () =>
+        renderer.root.find(
+          (n) => n.type === 'select' && n.props.id === 'orders-status-filter'
+        )
+
+      // Filter by pending and open order #401
+      await act(async () => {
+        getStatusFilterSelect().props.onChange({ target: { value: 'pending' } })
+        await flushPromises()
+      })
+
+      const viewOrder401Btn = renderer.root
+        .findAllByType('button')
+        .find((b) => getText(b) === 'View order #401')
+      assert.ok(viewOrder401Btn, 'Expected View button for order #401')
+
+      await act(async () => {
+        viewOrder401Btn.props.onClick()
+        await flushPromises()
+      })
+
+      // Remote order_updated moves #401 to in_progress -> removed from pending table, modal stays open and updates
+      orderStore[0].status = 'in_progress'
+      await act(async () => {
+        for (const fn of socketListeners['order_updated'] || []) {
+          fn({ id: 401, status: 'in_progress' })
+        }
+        await flushPromises()
+      })
+
+      assert.equal(
+        renderer.root
+          .findAllByType('button')
+          .some((b) => getText(b) === 'View order #401'),
+        false
+      )
+      let modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.id, 401)
+      assert.equal(modal.props.order.status, 'in_progress')
+
+      // Second remote order_updated while #401 is already filtered out -> snapshot still syncs
+      orderStore[0].status = 'completed'
+      await act(async () => {
+        for (const fn of socketListeners['order_updated'] || []) {
+          fn({ order_id: 401, status: 'completed' })
+        }
+        await flushPromises()
+      })
+
+      modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.status, 'completed')
+
+      // Remote order_cancelled while #401 is filtered out -> snapshot updates to cancelled
+      orderStore[0].status = 'cancelled'
+      await act(async () => {
+        for (const fn of socketListeners['order_cancelled'] || []) {
+          fn({ order_id: 401 })
+        }
+        await flushPromises()
+      })
+
+      modal = renderer.root.findByType(OrderDetailModal)
+      assert.equal(modal.props.order.status, 'cancelled')
+
+      // Close modal and switch to All statuses -> closed modal does not reopen
+      await act(async () => {
+        modal.props.onClose()
+      })
+      assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
+
+      await act(async () => {
+        getStatusFilterSelect().props.onChange({ target: { value: '' } })
+        await flushPromises()
+      })
+      assert.equal(renderer.root.findAllByType(OrderDetailModal).length, 0)
     } finally {
       renderer?.unmount()
     }
