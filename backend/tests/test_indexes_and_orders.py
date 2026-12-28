@@ -87,38 +87,50 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
         "sales_rollup_outbox",
     }
 
-    order_indexes = inspector.get_indexes("orders")
-    order_index_cols = {tuple(idx["column_names"]) for idx in order_indexes}
-    order_index_by_name = {
-        idx["name"]: tuple(idx["column_names"]) for idx in order_indexes
+    expected_indexes_by_table: dict[str, dict[str, tuple[str, ...]]] = {
+        "users": {
+            "ix_users_username": ("username",),
+        },
+        "products": {
+            "ix_products_name": ("name",),
+            "ix_products_name_id": ("name", "id"),
+        },
+        "orders": {
+            "ix_orders_created_at_id": ("created_at", "id"),
+            "ix_orders_status_created_at_id": ("status", "created_at", "id"),
+            "ix_orders_user_id_created_at_id": ("user_id", "created_at", "id"),
+            "ix_orders_user_id_status_created_at_id": (
+                "user_id",
+                "status",
+                "created_at",
+                "id",
+            ),
+        },
+        "order_items": {
+            "ix_order_items_order_id": ("order_id",),
+            "ix_order_items_product_id_order_id_quantity": (
+                "product_id",
+                "order_id",
+                "quantity",
+            ),
+        },
+        "sales_reports": {
+            "ix_sales_reports_report_type_created_at": ("report_type", "created_at"),
+        },
+        "sales_rollup_outbox": {
+            "ix_sales_rollup_outbox_event_type_id": ("event_type", "id"),
+        },
     }
-    assert ("user_id",) in order_index_cols
-    assert ("created_at",) in order_index_cols
-    assert ("created_at", "id") in order_index_cols
-    assert ("status", "created_at") in order_index_cols
-    assert ("status", "created_at", "id") in order_index_cols
-    assert ("user_id", "created_at", "id") in order_index_cols
-    assert ("user_id", "status", "created_at", "id") in order_index_cols
-    assert order_index_by_name["ix_orders_created_at_id"] == ("created_at", "id")
-    assert order_index_by_name["ix_orders_status_created_at_id"] == (
-        "status",
-        "created_at",
-        "id",
-    )
-    assert order_index_by_name["ix_orders_user_id_created_at_id"] == (
-        "user_id",
-        "created_at",
-        "id",
-    )
-    assert order_index_by_name["ix_orders_user_id_status_created_at_id"] == (
-        "user_id",
-        "status",
-        "created_at",
-        "id",
-    )
-
-    order_item_index_cols = {
-        tuple(idx["column_names"]) for idx in inspector.get_indexes("order_items")
+    retired_legacy_indexes = {
+        "ix_users_id",
+        "ix_products_id",
+        "ix_orders_id",
+        "ix_orders_created_at",
+        "ix_orders_status_created_at",
+        "ix_orders_user_id",
+        "ix_order_items_id",
+        "ix_order_items_product_id",
+        "ix_sales_reports_id",
     }
     assert ("order_id",) not in order_item_index_cols
     assert ("order_id", "product_id", "quantity") in order_item_index_cols
@@ -192,16 +204,39 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                     "VALUES (1, 1, 'completed', '2026-05-01 10:00:00.000000')"
                 )
             )
+            # Seed legacy redundant primary-key and prefix indexes
+            conn.execute(text("CREATE INDEX ix_users_id ON users (id)"))
+            conn.execute(text("CREATE INDEX ix_products_id ON products (id)"))
+            conn.execute(text("CREATE INDEX ix_orders_id ON orders (id)"))
+            conn.execute(
+                text("CREATE INDEX ix_orders_created_at ON orders (created_at)")
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX ix_orders_status_created_at "
+                    "ON orders (status, created_at)"
+                )
+            )
+            conn.execute(text("CREATE INDEX ix_orders_user_id ON orders (user_id)"))
+            conn.execute(text("CREATE INDEX ix_order_items_id ON order_items (id)"))
+            conn.execute(
+                text(
+                    "CREATE INDEX ix_order_items_product_id ON order_items (product_id)"
+                )
+            )
 
         # Base.metadata.create_all alone skips indexes on pre-existing tables
         Base.metadata.create_all(bind=legacy_engine)
+        with legacy_engine.begin() as conn:
+            conn.execute(text("CREATE INDEX ix_sales_reports_id ON sales_reports (id)"))
         before_orders = {
-            tuple(idx["column_names"])
-            for idx in inspect(legacy_engine).get_indexes("orders")
+            idx["name"] for idx in inspect(legacy_engine).get_indexes("orders")
         }
-        assert ("status", "created_at") not in before_orders
-        assert ("user_id", "created_at", "id") not in before_orders
-        assert ("user_id", "status", "created_at", "id") not in before_orders
+        assert "ix_orders_status_created_at" in before_orders
+        assert "ix_orders_created_at_id" not in before_orders
+        assert "ix_orders_status_created_at_id" not in before_orders
+        assert "ix_orders_user_id_created_at_id" not in before_orders
+        assert "ix_orders_user_id_status_created_at_id" not in before_orders
 
         backfill_checkouts: list[int] = []
         backfill_statements: list[str] = []
@@ -224,7 +259,33 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
                 .upper()
                 .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
             ]
-            assert len(created_ddl) == 17
+            dropped_ddl = [
+                stmt
+                for stmt in backfill_statements
+                if stmt.lstrip().upper().startswith("DROP INDEX")
+            ]
+            assert len(created_ddl) == 9
+            assert len(dropped_ddl) == 9
+
+            # Composite supersets are created before legacy prefix indexes are dropped
+            def _stmt_pos(needle: str) -> int:
+                for pos, stmt in enumerate(backfill_statements):
+                    if needle in stmt:
+                        return pos
+                raise AssertionError(f"Expected statement containing {needle!r}")
+
+            assert _stmt_pos("CREATE INDEX ix_orders_created_at_id") < _stmt_pos(
+                "DROP INDEX IF EXISTS ix_orders_created_at"
+            )
+            assert _stmt_pos("CREATE INDEX ix_orders_status_created_at_id") < _stmt_pos(
+                "DROP INDEX IF EXISTS ix_orders_status_created_at"
+            )
+            assert _stmt_pos(
+                "CREATE INDEX ix_orders_user_id_created_at_id"
+            ) < _stmt_pos("DROP INDEX IF EXISTS ix_orders_user_id")
+            assert _stmt_pos(
+                "CREATE INDEX ix_order_items_product_id_order_id_quantity"
+            ) < _stmt_pos("DROP INDEX IF EXISTS ix_order_items_product_id")
 
             backfill_checkouts.clear()
             backfill_statements.clear()
@@ -234,18 +295,33 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
             assert not any(
                 stmt.lstrip()
                 .upper()
-                .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))
+                .startswith(("CREATE INDEX", "CREATE UNIQUE INDEX", "DROP INDEX"))
                 for stmt in backfill_statements
             )
         finally:
             event.remove(legacy_engine, "checkout", _on_checkout)
             event.remove(legacy_engine, "before_cursor_execute", _on_execute)
         inspector = inspect(legacy_engine)
-        assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} >= {
-            ("user_id",),
-            ("created_at",),
+        retired_legacy_indexes = {
+            "ix_users_id",
+            "ix_products_id",
+            "ix_orders_id",
+            "ix_orders_created_at",
+            "ix_orders_status_created_at",
+            "ix_orders_user_id",
+            "ix_order_items_id",
+            "ix_order_items_product_id",
+            "ix_sales_reports_id",
+        }
+        all_reflected_names = {
+            idx["name"]
+            for table_name in Base.metadata.tables
+            for idx in inspector.get_indexes(table_name)
+        }
+        assert retired_legacy_indexes.isdisjoint(all_reflected_names)
+        assert len(all_reflected_names) == 11
+        assert {tuple(i["column_names"]) for i in inspector.get_indexes("orders")} == {
             ("created_at", "id"),
-            ("status", "created_at"),
             ("status", "created_at", "id"),
             ("user_id", "created_at", "id"),
             ("user_id", "status", "created_at", "id"),
@@ -284,12 +360,12 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
         ):
             statements.append(statement)
 
-        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 27 queries
+        # 1. Standalone ensure_indexes(bind_engine=Engine) -> 1 checkout, 18 queries
         ensure_indexes(bind_engine=warm_engine)
         assert len(checkouts) == 1
-        assert len(statements) == 27
+        assert len(statements) == 18
         assert not any(
-            stmt.lstrip().upper().startswith("CREATE") for stmt in statements
+            stmt.lstrip().upper().startswith(("CREATE", "DROP")) for stmt in statements
         )
 
         # 2. Shared startup transaction (create_all + ensure_indexes) -> 1 checkout
@@ -300,9 +376,9 @@ def test_warm_startup_and_ensure_indexes_use_single_checkout_and_batched_reflect
             ensure_indexes(bind_engine=conn)
 
         assert len(checkouts) == 1
-        assert len(statements) == 33
+        assert len(statements) == 24
         assert not any(
-            stmt.lstrip().upper().startswith("CREATE") for stmt in statements
+            stmt.lstrip().upper().startswith(("CREATE", "DROP")) for stmt in statements
         )
 
 
