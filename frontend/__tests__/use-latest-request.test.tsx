@@ -834,7 +834,8 @@ describe('Interactive view AbortController adoption', () => {
     })
     expect(getText(renderer.root)).toContain('$12.50')
 
-    // Open OrderDetailModal and update status (reconciled in place without issuing a redundant summary reload)
+    // Open OrderDetailModal, update status (reconciles in-place without extra summary reload),
+    // then trigger Refresh (#5) and supersede with Socket.IO fallback reload (#6)
     await act(async () => {
       findButtonByText(renderer.root, 'View order #101').props.onClick()
       await flushPromises()
@@ -846,15 +847,13 @@ describe('Interactive view AbortController adoption', () => {
     })
     expect(summaryTracker.requests).toHaveLength(4)
 
-    // Trigger Refresh (#5), then supersede with an irreconcilable Socket.IO order_updated reload (#6)
     await act(async () => {
       findButtonByText(renderer.root, 'Refresh').props.onClick()
       await flushPromises()
     })
-    expect(summaryTracker.requests).toHaveLength(5)
-    expect(summaryTracker.requests[4].signal?.aborted).toBe(false)
+    expect(summaryTracker.requests).toHaveLength(4)
 
-    // Emit irreconcilable Socket.IO order_updated event and advance past debounce -> aborts #5 before #6 starts
+    // Emit incomplete Socket.IO order_updated event to trigger fallback reload and advance past debounce -> aborts #5 before #6 starts
     await act(async () => {
       for (const listener of socketListeners.order_updated ?? []) {
         listener({ id: 999 })

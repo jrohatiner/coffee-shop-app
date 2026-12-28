@@ -251,7 +251,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     await expect(closeButton).toBeFocused()
     await expect(closeButton).toHaveClass(/hover:bg-surface-hover/)
 
-    // Verify p-0 on <dialog> and backdrop:bg-surface-backdrop (~30% black) on ::backdrop
+    // Verify p-0 on <dialog> and backdrop:bg-surface-backdrop (30% black) on ::backdrop
     const styles = await dialog.evaluate((el) => {
       const dialogStyle = window.getComputedStyle(el)
       const backdropStyle = window.getComputedStyle(el, '::backdrop')
@@ -261,9 +261,15 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
       }
     })
     expect(styles.padding).toBe('0px')
-    expect(styles.backdropBg).toMatch(
-      /^(?:rgba\(0,\s*0,\s*0,\s*0\.3\d*\)|color\(srgb\s+0\s+0\s+0\s*\/\s*0\.3\d*\))$/
+    const rgbaMatch = styles.backdropBg.match(
+      /^rgba\(\s*0,\s*0,\s*0,\s*([0-9.]+)\s*\)$/
     )
+    const srgbMatch = styles.backdropBg.match(
+      /^color\(srgb\s+0\s+0\s+0\s*\/\s*([0-9.]+)\)$/
+    )
+    const backdropAlpha = Number(rgbaMatch?.[1] ?? srgbMatch?.[1])
+    expect(rgbaMatch || srgbMatch).toBeTruthy()
+    expect(backdropAlpha).toBeCloseTo(0.3, 2)
   })
 
   test('traps Tab and Shift+Tab focus within the open modal and prevents focusing background controls', async ({

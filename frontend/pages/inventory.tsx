@@ -118,6 +118,9 @@ export const CreateProductForm = memo(function CreateProductForm({
         setPriceError(undefined)
         setStockError(undefined)
       } catch (e: unknown) {
+        if (getApiErrorStatus(e) === 401) {
+          return
+        }
         const detail = getApiErrorDetail(e, 'Failed to create')
         setCreateError(detail)
         toast({
@@ -869,11 +872,14 @@ export default function Inventory() {
           await load()
         }
         return true
-      } catch {
+      } catch (err: unknown) {
         stockEcho.disarm(stockEchoToken)
+        if (getApiErrorStatus(err) === 401) {
+          return false
+        }
         toast({
           title: 'Error',
-          description: 'Failed to save',
+          description: getApiErrorDetail(err, 'Failed to save'),
           variant: 'destructive',
         })
         return false
@@ -941,6 +947,9 @@ export default function Inventory() {
         handoff.cancel()
         setPendingDeleteProduct(null)
         stockEcho.disarm(stockEchoToken)
+        if (getApiErrorStatus(e) === 401) {
+          return
+        }
         toast({
           title: 'Error',
           description: getApiErrorDetail(e, 'Failed to delete'),

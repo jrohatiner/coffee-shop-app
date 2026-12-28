@@ -1,12 +1,12 @@
+from sqlalchemy import select
+
 from app import models
 from tests.harness import auth_headers, create_user
 
 
 def _create_order_for_user(db_session, user: models.User) -> models.Order:
-    product = (
-        db_session.query(models.Product)
-        .filter(models.Product.name == "Espresso")
-        .first()
+    product = db_session.scalar(
+        select(models.Product).where(models.Product.name == "Espresso")
     )
     if not product:
         product = models.Product(name="Espresso", price=3.5, stock=20)

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from pydantic import TypeAdapter
 from pydantic.warnings import PydanticDeprecatedSince20
+from sqlalchemy import delete, select
 
 from app import auth, models, schemas
 from app.routers.orders import _serialize_order
@@ -76,7 +77,7 @@ def test_routers_do_not_retain_legacy_v1_calls_or_shims():
 
 def test_orm_validation_parity_and_projected_row_summaries(db_session):
     ts = datetime(2026, 11, 18, 12, 0, 0, 123456, tzinfo=UTC)
-    user = db_session.query(models.User).filter_by(username="manager").first()
+    user = db_session.scalar(select(models.User).filter_by(username="manager"))
     assert user is not None
 
     espresso = models.Product(name="V2 Espresso", price=3.25, stock=50)
@@ -144,13 +145,11 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
         }
 
         # Parity with test_orders.py projected SQLAlchemy Row tuple serialization
-        rows = (
-            db_session.query(
-                models.Order.id, models.Order.status, models.Order.created_at
+        rows = db_session.execute(
+            select(models.Order.id, models.Order.status, models.Order.created_at).where(
+                models.Order.id == order.id
             )
-            .filter(models.Order.id == order.id)
-            .all()
-        )
+        ).all()
         assert len(rows) == 1
 
         summary_single = schemas.OrderSummaryOut.model_validate(rows[0])
@@ -234,16 +233,14 @@ def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
 
             # Delete one Product row directly so OrderItem.product resolves to None
             # via ON DELETE SET NULL (parity with test_order_mutations.py)
-            db_session.query(models.Product).filter(
-                models.Product.id == p2["id"]
-            ).delete()
+            db_session.execute(
+                delete(models.Product).where(models.Product.id == p2["id"])
+            )
             db_session.commit()
             db_session.expire_all()
 
-            orm_order = (
-                db_session.query(models.Order)
-                .filter(models.Order.id == order_id)
-                .first()
+            orm_order = db_session.scalar(
+                select(models.Order).where(models.Order.id == order_id)
             )
             assert orm_order is not None
             serialized_fallback = _serialize_order(orm_order)

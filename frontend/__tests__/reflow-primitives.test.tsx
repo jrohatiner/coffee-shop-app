@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import React, { memo } from 'react'
 import {
   Table,
@@ -182,6 +184,97 @@ describe('Reflow UI primitives', () => {
     assert.ok(cell.className.includes('table-reflow-cell'))
     assert.ok(cell.className.includes('table-reflow-cell-labeled'))
     assert.ok(!cell.className.includes('sm:'))
+  })
+
+  it('TableRowHeader and TableCell map align="right" to table-reflow-cell-end when stacked and text-right when unstacked, switching cleanly on toggle', () => {
+    const renderAlignedTable = (stackOnMobile: boolean) => (
+      <Table caption="Summary" hideCaption stackOnMobile={stackOnMobile}>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Metric</TableHead>
+            <TableHead className="text-right">Value</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <TableRow>
+            <TableRowHeader mobileLabel="Metric" align="right">
+              Sales
+            </TableRowHeader>
+            <TableCell mobileLabel="Value" align="right">
+              $42.00
+            </TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    )
+
+    const { container, rerender, unmount } = render(renderAlignedTable(true))
+    try {
+      const stackedBody = container.querySelector('tbody')
+      assert.ok(stackedBody)
+      const stackedHeader = stackedBody.querySelector('th')
+      const stackedCell = stackedBody.querySelector('td')
+      assert.ok(stackedHeader)
+      assert.ok(stackedCell)
+      assert.ok(stackedHeader.className.includes('table-reflow-cell-end'))
+      assert.ok(!stackedHeader.className.includes('text-right'))
+      assert.ok(!stackedHeader.className.includes('text-left'))
+      assert.equal(stackedHeader.getAttribute('align'), null)
+      assert.ok(stackedCell.className.includes('table-reflow-cell-end'))
+      assert.ok(!stackedCell.className.includes('text-right'))
+      assert.equal(stackedCell.getAttribute('align'), null)
+
+      rerender(renderAlignedTable(false))
+      const standardBody = container.querySelector('tbody')
+      assert.ok(standardBody)
+      const standardHeader = standardBody.querySelector('th')
+      const standardCell = standardBody.querySelector('td')
+      assert.ok(standardHeader)
+      assert.ok(standardCell)
+      assert.ok(standardHeader.className.includes('text-right'))
+      assert.ok(!standardHeader.className.includes('table-reflow-cell-end'))
+      assert.ok(!standardHeader.className.includes('text-left'))
+      assert.ok(standardCell.className.includes('text-right'))
+      assert.ok(!standardCell.className.includes('table-reflow-cell-end'))
+
+      rerender(renderAlignedTable(true))
+      const restoredBody = container.querySelector('tbody')
+      assert.ok(restoredBody)
+      const restoredHeader = restoredBody.querySelector('th')
+      const restoredCell = restoredBody.querySelector('td')
+      assert.ok(restoredHeader)
+      assert.ok(restoredCell)
+      assert.ok(restoredHeader.className.includes('table-reflow-cell-end'))
+      assert.ok(!restoredHeader.className.includes('text-right'))
+      assert.ok(restoredCell.className.includes('table-reflow-cell-end'))
+      assert.ok(!restoredCell.className.includes('text-right'))
+    } finally {
+      unmount()
+    }
+  })
+
+  it('reports.tsx and dashboard.tsx stackOnMobile tables omit viewport sm: and divide-y classes', () => {
+    for (const pageFile of ['reports.tsx', 'dashboard.tsx']) {
+      const source = fs.readFileSync(
+        path.resolve(__dirname, '..', 'pages', pageFile),
+        'utf8'
+      )
+      const tableMatch = source.match(/<Table[\s\S]*?<\/Table>/)
+      assert.ok(tableMatch, `Expected <Table> block in ${pageFile}`)
+      const tableMarkup = tableMatch[0]
+      assert.ok(
+        tableMarkup.includes('stackOnMobile'),
+        `Expected stackOnMobile in ${pageFile}`
+      )
+      assert.ok(
+        !/\bsm:/.test(tableMarkup),
+        `Expected no sm: classes inside <Table> in ${pageFile}`
+      )
+      assert.ok(
+        !/\bdivide-y\b/.test(tableMarkup),
+        `Expected no divide-y class inside <Table> in ${pageFile}`
+      )
+    }
   })
 
   it('Table without stackOnMobile omits container-query wrapper and preserves standard table DOM', () => {

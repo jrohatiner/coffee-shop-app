@@ -898,6 +898,78 @@ describe('Staff pages state isolation and row memoization', () => {
 
       renderer.unmount()
     })
+
+    test('save surfaces API error detail, falls back to "Failed to save", and keeps unsaved row draft on failure', async () => {
+      const initialProducts = makeProducts()
+      mockApi.get.mockResolvedValue({ data: initialProducts })
+
+      let renderer!: TestRenderer.ReactTestRenderer
+      await act(async () => {
+        renderer = TestRenderer.create(<Inventory />)
+        await flushPromises()
+      })
+
+      const firstRow = findAllMemo(renderer.root, ProductRow)[0]
+      const [nameInput, priceInput] = firstRow.findAllByType('input')
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: 'Latte' } })
+        priceInput.props.onChange({ target: { value: '3.75' } })
+      })
+
+      mockToast.mockClear()
+      mockApi.put.mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: { detail: 'Product name already exists' },
+        },
+      })
+
+      const saveBtn = findButtonByText(firstRow, 'Save')
+      await act(async () => {
+        await saveBtn.props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockToast).toHaveBeenCalledWith({
+        title: 'Error',
+        description: 'Product name already exists',
+        variant: 'destructive',
+      })
+
+      // Unsaved row draft is preserved after failed save
+      const afterApiErrorInputs = findAllMemo(
+        renderer.root,
+        ProductRow
+      )[0].findAllByType('input')
+      expect(afterApiErrorInputs[0].props.value).toBe('Latte')
+      expect(afterApiErrorInputs[1].props.value).toBe('3.75')
+
+      // Missing detail falls back to "Failed to save" and still preserves draft
+      mockToast.mockClear()
+      mockApi.put.mockRejectedValueOnce(new Error('Network down'))
+      await act(async () => {
+        await findButtonByText(
+          findAllMemo(renderer.root, ProductRow)[0],
+          'Save'
+        ).props.onClick()
+        await flushPromises()
+      })
+
+      expect(mockToast).toHaveBeenCalledWith({
+        title: 'Error',
+        description: 'Failed to save',
+        variant: 'destructive',
+      })
+      const afterFallbackInputs = findAllMemo(
+        renderer.root,
+        ProductRow
+      )[0].findAllByType('input')
+      expect(afterFallbackInputs[0].props.value).toBe('Latte')
+      expect(afterFallbackInputs[1].props.value).toBe('3.75')
+
+      renderer.unmount()
+    })
   })
 
   describe('Users page', () => {
@@ -2444,7 +2516,10 @@ describe('Staff pages state isolation and row memoization', () => {
           ? (mockNodes.get('heading') ?? null)
           : null
 
-      const globalWithDoc = globalThis as unknown as {
+      const globalWithDoc = globalThis as Omit<
+        typeof globalThis,
+        'document'
+      > & {
         document?: unknown
       }
       const prevDocument = globalWithDoc.document

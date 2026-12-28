@@ -18,6 +18,14 @@ logger = logging.getLogger(__name__)
 # Deterministic 64-bit PostgreSQL advisory lock key for serialized schema bootstrap.
 DB_BOOTSTRAP_ADVISORY_LOCK_KEY = 4_850_171_590_624_363_586
 PRODUCTS_TRGM_INDEX_NAME = "ix_products_name_trgm"
+SUPERSEDED_INDEXES_BY_TABLE: dict[str, tuple[tuple[str, str], ...]] = {
+    "order_items": (
+        (
+            "ix_order_items_order_id",
+            "ix_order_items_order_id_product_id_quantity",
+        ),
+    ),
+}
 
 
 def should_auto_init_db() -> bool:
@@ -124,6 +132,22 @@ def ensure_indexes_on_connection(
                     "name": index.name,
                     "unique": bool(index.unique),
                 }
+
+        for superseded_name, replacement_name in SUPERSEDED_INDEXES_BY_TABLE.get(
+            table.name, ()
+        ):
+            if (
+                superseded_name in existing_indexes
+                and replacement_name in existing_indexes
+            ):
+                preparer = conn.dialect.identifier_preparer
+                qualified_index = (
+                    f"{preparer.quote(table.schema)}.{preparer.quote(superseded_name)}"
+                    if table.schema is not None
+                    else preparer.quote(superseded_name)
+                )
+                conn.execute(text(f"DROP INDEX IF EXISTS {qualified_index}"))
+                existing_indexes.pop(superseded_name, None)
 
     return resolved_tables_by_schema, resolved_indexes_by_table
 

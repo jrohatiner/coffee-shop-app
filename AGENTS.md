@@ -140,10 +140,13 @@ Whenever a branch merges `main` (`git merge main`) and resolves any conflict—e
    - `cd frontend && npm run typecheck && npm run lint:all && npm run format:check && npm run test:unit`
    - `cd frontend && NEXT_PUBLIC_API_URL=/ NEXT_TELEMETRY_DISABLED=1 npm run build`
    - `cd frontend && npm run test:e2e`
-3. **GitHub Branch Protection & Merge Queue (`main`)**:
+3. **GitHub Repository Ruleset & Branch Protection (`main`)**:
    - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main` (with no `paths:` filters).
-   - Three active CI check jobs (`Backend Static Analysis & Tests` / `backend-static-and-tests`, `Frontend Checks & Unit Tests` / `frontend-checks-and-unit-tests`, and `Frontend Playwright E2E` / `frontend-e2e`) feed into the terminal `CI Gate` (`ci-gate`) aggregator job, which runs with `if: always()` and passes only when all three upstream jobs succeed.
-   - Repository branch protection on `main` should require the `CI Gate` status check (covering all three upstream CI jobs without check-name drift) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
+   - Three active CI check jobs (`Backend Static Analysis & Tests` / `backend-static-and-tests`, `Frontend Checks & Unit Tests` / `frontend-checks-and-unit-tests`, and `Frontend Playwright E2E` / `frontend-e2e`) feed into the terminal `CI Gate` (`ci-gate`) aggregator job, which runs with `if: always()` and passes only when all three upstream jobs succeed (`scripts/verify_release_configs.py` enforces these trigger and aggregator invariants on every pull request).
+   - Because `jrohatiner/coffee-shop-app` is a personal (`User`-owned) public repository where GitHub Merge Queue is unavailable (Merge Queue requires an organization repository), `main` protection is enforced as code via GitHub Repository Rulesets in `.github/rulesets/main-protection.json` (requiring pull requests, deletion and non-fast-forward protection, and the `CI Gate` status check with `strict_required_status_checks_policy: true`). The `merge_group:` trigger in `.github/workflows/ci.yml` is retained for future organization migration.
+   - Audit or apply the live ruleset manually with repository administration credentials outside standard CI workflows (keeping CI tokens read-only):
+     - `python scripts/sync_main_ruleset.py --check`
+     - `python scripts/sync_main_ruleset.py --apply`
 
 ### 1. Backend Setup, Static Analysis & `.gitignore` Verification
 

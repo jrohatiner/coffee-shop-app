@@ -1,3 +1,5 @@
+from sqlalchemy import func, select
+
 from app import auth, models
 
 
@@ -8,7 +10,9 @@ def _manager_headers() -> dict[str, str]:
 
 def test_inventory_post_rejects_invalid_schema_bounds_with_422(client, db_session):
     headers = _manager_headers()
-    initial_count = db_session.query(models.Product).count()
+    initial_count = db_session.execute(
+        select(func.count()).select_from(models.Product)
+    ).scalar_one()
 
     cases = [
         ({"name": "", "price": 4.5, "stock": 10}, "name"),
@@ -24,7 +28,12 @@ def test_inventory_post_rejects_invalid_schema_bounds_with_422(client, db_sessio
         assert any(expected_field in err.get("loc", []) for err in detail)
 
     # No invalid rows were written to the database
-    assert db_session.query(models.Product).count() == initial_count
+    assert (
+        db_session.execute(
+            select(func.count()).select_from(models.Product)
+        ).scalar_one()
+        == initial_count
+    )
 
 
 def test_inventory_put_rejects_invalid_schema_bounds_with_422(client, db_session):
@@ -51,8 +60,8 @@ def test_inventory_put_rejects_invalid_schema_bounds_with_422(client, db_session
         assert any(expected_field in err.get("loc", []) for err in detail)
 
     db_session.expire_all()
-    product = (
-        db_session.query(models.Product).filter(models.Product.id == product_id).first()
+    product = db_session.scalar(
+        select(models.Product).where(models.Product.id == product_id)
     )
     assert product is not None
     assert product.name == "Schema Bound Espresso"
@@ -95,8 +104,8 @@ def test_orders_post_rejects_non_positive_quantity_with_422(client, db_session):
         assert any("quantity" in err.get("loc", []) for err in detail)
 
     db_session.expire_all()
-    product = (
-        db_session.query(models.Product).filter(models.Product.id == product_id).first()
+    product = db_session.scalar(
+        select(models.Product).where(models.Product.id == product_id)
     )
     assert product is not None
     assert product.stock == 10
