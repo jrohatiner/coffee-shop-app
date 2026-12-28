@@ -29,6 +29,7 @@ export interface UseCursorPaginationResult extends CursorPaginationSnapshot {
   ) => ParsedPaginationHeaders
   clearPageMeta: () => void
   setHasMore: (hasMore: boolean) => void
+  clearNextCursor: () => void
   reset: () => void
   rewindPage: (options?: RewindPageOptions) => boolean
   advancePage: (cursor?: string | null) => boolean
@@ -91,6 +92,14 @@ export function useCursorPagination(): UseCursorPaginationResult {
       hasMore: value,
     }
     setHasMoreState(value)
+  }, [])
+
+  const clearNextCursor = useCallback(() => {
+    stateRef.current = {
+      ...stateRef.current,
+      nextCursor: null,
+    }
+    setNextCursorState(null)
   }, [])
 
   const reset = useCallback(() => {
@@ -158,6 +167,7 @@ export function useCursorPagination(): UseCursorPaginationResult {
       applyHeaders,
       clearPageMeta,
       setHasMore,
+      clearNextCursor,
       reset,
       rewindPage,
       advancePage,
@@ -171,6 +181,7 @@ export function useCursorPagination(): UseCursorPaginationResult {
       applyHeaders,
       clearPageMeta,
       setHasMore,
+      clearNextCursor,
       reset,
       rewindPage,
       advancePage,
