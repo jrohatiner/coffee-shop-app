@@ -532,7 +532,9 @@ export default function Dashboard() {
         updateEcho.reserve(id)
       }
       try {
-        const res = await api.put<OrderDetail>(`/orders/${id}`, { status })
+        const res = await api.put<OrderDetail>(`/orders/${id}`, null, {
+          params: { status },
+        })
         const updated = res?.data ?? null
         const updatePayload =
           isPlainObject(updated) && extractOrderId(updated) !== null
