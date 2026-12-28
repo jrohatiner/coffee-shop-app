@@ -2,8 +2,8 @@ import asyncio
 import json
 import os
 import socket
-import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -18,6 +18,7 @@ import pytest  # noqa: E402
 import uvicorn  # noqa: E402
 import websockets  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 from sqlalchemy.pool import QueuePool  # noqa: E402
 
 from tests.harness import (  # noqa: E402
@@ -28,11 +29,12 @@ from tests.harness import (  # noqa: E402
     reset_test_database,
 )
 
-_WS_MEMORY_URI = "file:coffee_ws_test?mode=memory&cache=shared"
-_WS_ANCHOR_CONN: sqlite3.Connection | None = None
+_WS_TEMP_DIR: tempfile.TemporaryDirectory[str] | None = None
+_WS_SQLITE_URL: str | None = None
 if get_configured_database_url() is None:
-    _WS_ANCHOR_CONN = sqlite3.connect(_WS_MEMORY_URI, uri=True, check_same_thread=False)
-    os.environ.setdefault("DATABASE_URL", f"sqlite:///{_WS_MEMORY_URI}&uri=true")
+    _WS_TEMP_DIR = tempfile.TemporaryDirectory(prefix="coffee_ws_test_")
+    _WS_SQLITE_URL = f"sqlite:///{Path(_WS_TEMP_DIR.name) / 'ws_test.db'}"
+    os.environ.setdefault("DATABASE_URL", _WS_SQLITE_URL)
 os.environ.setdefault("JWT_SECRET", "test_jwt_secret")
 
 from app import auth, database, models  # noqa: E402
@@ -41,15 +43,30 @@ from app.main import app  # noqa: E402
 
 test_engine = (
     build_test_engine(
-        f"sqlite:///{_WS_MEMORY_URI}&uri=true",
-        sqlite_connect_args={"uri": True},
+        _WS_SQLITE_URL,
+        sqlite_connect_args={"timeout": 30.0},
         poolclass=QueuePool,
         pool_size=20,
         max_overflow=20,
     )
-    if get_configured_database_url() is None
+    if _WS_SQLITE_URL is not None
     else build_test_engine("sqlite://")
 )
+if test_engine.dialect.name == "sqlite":
+
+    @event.listens_for(test_engine, "connect")
+    def _configure_ws_sqlite_wal(
+        dbapi_connection: Any, _connection_record: Any
+    ) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+        finally:
+            cursor.close()
+
+
 _MANAGER_HASH = auth.get_password_hash("manager123")
 
 
@@ -57,8 +74,8 @@ _MANAGER_HASH = auth.get_password_hash("manager123")
 def _dispose_ws_test_engine():
     yield
     test_engine.dispose()
-    if _WS_ANCHOR_CONN is not None:
-        _WS_ANCHOR_CONN.close()
+    if _WS_TEMP_DIR is not None:
+        _WS_TEMP_DIR.cleanup()
 
 
 @pytest.fixture(autouse=True)

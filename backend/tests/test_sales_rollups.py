@@ -1449,10 +1449,11 @@ def test_batched_products_daily_quantities_sql_dialects_indexes_and_chunking(
     compiled_sqlite = sqlite_stmt.compile(
         dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
     )
-    with engine.connect() as conn:
-        plan_rows = conn.execute(
-            text(f"EXPLAIN QUERY PLAN {compiled_sqlite}")
-        ).fetchall()
+    with isolated_sqlite_env() as (sqlite_engine, _):
+        with sqlite_engine.connect() as conn:
+            plan_rows = conn.execute(
+                text(f"EXPLAIN QUERY PLAN {compiled_sqlite}")
+            ).fetchall()
     plan_text = " | ".join(str(row[-1]) for row in plan_rows)
     assert "ix_order_items_product_id_order_id_quantity" in plan_text, plan_text
     assert "ix_sales_rollup_outbox_event_type_id" in plan_text, plan_text
