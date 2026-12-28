@@ -142,8 +142,8 @@ Whenever a branch merges `main` (`git merge main`) and resolves any conflict—e
    - `cd frontend && npm run test:e2e`
 3. **GitHub Branch Protection & Merge Queue (`main`)**:
    - `.github/workflows/ci.yml` defines a `merge_group:` trigger alongside `push` and `pull_request` on `main` (with no `paths:` filters).
-   - Four active CI check jobs (`Backend Static Analysis & Tests` / `backend-static-and-tests`, `Frontend CSS Lint` / `frontend-css-lint`, `Frontend Checks & Unit Tests` / `frontend-checks-and-unit-tests`, and `Frontend Playwright E2E` / `frontend-e2e`) feed into the terminal `CI Gate` (`ci-gate`) aggregator job, which runs with `if: always()` and passes only when all four upstream jobs succeed.
-   - Repository branch protection on `main` should require the `CI Gate` status check (covering all four upstream CI jobs without check-name drift) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
+   - Three active CI check jobs (`Backend Static Analysis & Tests` / `backend-static-and-tests`, `Frontend Checks & Unit Tests` / `frontend-checks-and-unit-tests`, and `Frontend Playwright E2E` / `frontend-e2e`) feed into the terminal `CI Gate` (`ci-gate`) aggregator job, which runs with `if: always()` and passes only when all three upstream jobs succeed.
+   - Repository branch protection on `main` should require the `CI Gate` status check (covering all three upstream CI jobs without check-name drift) and require branches to be up to date before merging (or enable GitHub Merge Queue) so every merge is verified against the exact post-merge commit.
 
 ### 1. Backend Setup, Static Analysis & `.gitignore` Verification
 

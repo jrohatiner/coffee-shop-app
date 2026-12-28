@@ -792,7 +792,6 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert "preflight" not in jobs
     assert list(jobs.keys()) == [
         "backend-static-and-tests",
-        "frontend-css-lint",
         "frontend-checks-and-unit-tests",
         "frontend-e2e",
         "ci-gate",

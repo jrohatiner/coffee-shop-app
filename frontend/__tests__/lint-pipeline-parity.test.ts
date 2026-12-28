@@ -59,23 +59,18 @@ function countOccurrences(commands: string[], pattern: RegExp): number {
   return commands.filter((cmd) => pattern.test(cmd)).length
 }
 
-function extractYamlSection(
-  yamlText: string,
-  startMarker: string,
-  endMarker?: string
-): string {
-  const startIndex = yamlText.indexOf(startMarker)
-  assert.notEqual(
-    startIndex,
-    -1,
-    `Expected marker "${startMarker}" to exist in YAML`
+function assertSingleLintPass(
+  workflowText: string,
+  scripts: Record<string, string>
+): void {
+  const leafCommands = expandNpmRunCommands(workflowText, scripts)
+  assert.equal(countOccurrences(leafCommands, /\bnext lint\b/), 1)
+  assert.equal(countOccurrences(leafCommands, /\bstylelint\b/), 1)
+  assert.equal(
+    countOccurrences(leafCommands, /scripts\/lint-tsx-tokens\.cjs/),
+    1
   )
-  const endIndex = endMarker
-    ? yamlText.indexOf(endMarker, startIndex + startMarker.length)
-    : -1
-  return endIndex === -1
-    ? yamlText.slice(startIndex)
-    : yamlText.slice(startIndex, endIndex)
+  assert.equal(countOccurrences(leafCommands, /\bprettier --check\b/), 1)
 }
 
 describe('frontend lint script unification and pipeline parity', () => {
@@ -98,55 +93,30 @@ describe('frontend lint script unification and pipeline parity', () => {
     )
   })
 
-  it('invokes ESLint, Stylelint, lint:tokens, and format:check once in frontend/cloudbuild.yaml before build and deploy', () => {
+  it('invokes ESLint, Stylelint, lint:tokens, and format:check once across all steps in frontend/cloudbuild.yaml before build', () => {
     const scripts = loadFrontendScripts()
     const cloudbuild = readText('frontend/cloudbuild.yaml')
-    const buildSection = extractYamlSection(
-      cloudbuild,
-      "- id: 'build-static-export'",
-      "- id: 'deploy-firebase-hosting'"
-    )
 
     assert.ok(
-      buildSection.includes('npm run check'),
+      cloudbuild.includes('npm run check'),
       'frontend/cloudbuild.yaml must invoke npm run check'
     )
     assert.ok(
-      buildSection.indexOf('npm run check') <
-        buildSection.indexOf('npm run build'),
+      cloudbuild.indexOf('npm run check') < cloudbuild.indexOf('npm run build'),
       'frontend/cloudbuild.yaml must run npm run check before npm run build'
     )
 
-    const leafCommands = expandNpmRunCommands(buildSection, scripts)
-    assert.equal(countOccurrences(leafCommands, /\bnext lint\b/), 1)
-    assert.equal(countOccurrences(leafCommands, /\bstylelint\b/), 1)
-    assert.equal(
-      countOccurrences(leafCommands, /scripts\/lint-tsx-tokens\.cjs/),
-      1
-    )
-    assert.equal(countOccurrences(leafCommands, /\bprettier --check\b/), 1)
+    assertSingleLintPass(cloudbuild, scripts)
   })
 
-  it('invokes ESLint, Stylelint, lint:tokens, and format:check once in .github/workflows/ci.yml', () => {
+  it('invokes ESLint, Stylelint, lint:tokens, and format:check once across all jobs in .github/workflows/ci.yml', () => {
     const scripts = loadFrontendScripts()
     const ciWorkflow = readText('.github/workflows/ci.yml')
-    const frontendJob = extractYamlSection(
-      ciWorkflow,
-      '  frontend-checks-and-unit-tests:',
-      '  frontend-e2e:'
-    )
 
-    const leafCommands = expandNpmRunCommands(frontendJob, scripts)
-    assert.equal(countOccurrences(leafCommands, /\bnext lint\b/), 1)
-    assert.equal(countOccurrences(leafCommands, /\bstylelint\b/), 1)
-    assert.equal(
-      countOccurrences(leafCommands, /scripts\/lint-tsx-tokens\.cjs/),
-      1
-    )
-    assert.equal(countOccurrences(leafCommands, /\bprettier --check\b/), 1)
+    assertSingleLintPass(ciWorkflow, scripts)
   })
 
-  it('invokes ESLint, Stylelint, lint:tokens, and format:check once in .github/workflows/deploy-frontend.yml', () => {
+  it('invokes ESLint, Stylelint, lint:tokens, and format:check once across all jobs in .github/workflows/deploy-frontend.yml', () => {
     const scripts = loadFrontendScripts()
     const deployWorkflow = readText('.github/workflows/deploy-frontend.yml')
     const verifyJob = extractYamlSection(
