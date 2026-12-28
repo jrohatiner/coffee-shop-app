@@ -16,6 +16,7 @@ DOCKERIGNORE_PATH = BACKEND_DIR / ".dockerignore"
 ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
 AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
+PRE_COMMIT_CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DEPLOY_BACKEND_WORKFLOW_PATH = (
     REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml"
@@ -588,6 +589,10 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
     assert "pull_request" in triggers
     assert "paths" not in (triggers["pull_request"] or {})
     assert "push" in triggers
+    push_paths = (triggers["push"] or {}).get("paths") or []
+    assert "backend/**" in push_paths
+    assert "scripts/**" in push_paths
+    assert ".github/workflows/deploy-backend.yml" in push_paths
     assert "workflow_dispatch" in triggers
 
     jobs = cfg.get("jobs", {})
@@ -811,7 +816,18 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     )
     assert schema_idx > install_idx
     schema_run = str(backend_steps[schema_idx].get("run", ""))
-    assert "python -m compileall -q backend" in schema_run
+    assert "python -m compileall -q backend scripts" in schema_run
+
+    static_step = next(
+        step for step in backend_steps if "ruff check" in str(step.get("run", ""))
+    )
+    static_run = str(static_step.get("run", ""))
+    assert "ruff check --config backend/pyproject.toml backend scripts" in static_run
+    assert (
+        "ruff format --check --config backend/pyproject.toml backend scripts"
+        in static_run
+    )
+    assert "mypy --config-file backend/pyproject.toml backend scripts" in static_run
 
 
 def _normalize_job_needs(raw_needs: object) -> list[str]:
@@ -1374,3 +1390,31 @@ def test_deploy_backend_workflow_invokes_shared_release_verifier():
     assert run_script.index("check-jsonschema") < run_script.index(
         "python scripts/verify_release_configs.py"
     )
+
+
+def test_pre_commit_python_hooks_cover_backend_and_scripts():
+    if not PRE_COMMIT_CONFIG_PATH.exists():
+        pytest.skip(
+            ".pre-commit-config.yaml excluded from standalone container context"
+        )
+
+    cfg = yaml.safe_load(PRE_COMMIT_CONFIG_PATH.read_text())
+    assert isinstance(cfg, dict)
+
+    hooks_by_id: dict[str, dict[str, object]] = {}
+    for repo in cfg.get("repos", []):
+        for hook in repo.get("hooks", []):
+            hook_id = hook.get("id")
+            if isinstance(hook_id, str):
+                hooks_by_id[hook_id] = hook
+
+    for hook_id in ("ruff", "ruff-format", "mypy"):
+        assert hook_id in hooks_by_id, f"Missing pre-commit hook {hook_id!r}"
+        files_pattern = str(hooks_by_id[hook_id].get("files", ""))
+        assert files_pattern == "^(backend|scripts)/", (
+            f"Pre-commit hook {hook_id!r} must cover backend/ and scripts/, "
+            f"got {files_pattern!r}"
+        )
+        assert re.search(files_pattern, "backend/app/main.py") is not None
+        assert re.search(files_pattern, "scripts/verify_release_configs.py") is not None
+        assert re.search(files_pattern, "frontend/pages/index.tsx") is None

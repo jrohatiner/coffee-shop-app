@@ -97,12 +97,12 @@ pre-commit run --all-files
 
 Note: `.pre-commit-config.yaml` pins `mirrors-mypy` `additional_dependencies` (`bcrypt`, `fastapi`, `pydantic`, `sqlalchemy`) to match the locked versions in `backend/requirements.txt`; keep them in sync whenever `backend/requirements.txt` is recompiled.
 
-### Python Lint, Format, and Type Checking (`backend/`)
+### Python Lint, Format, and Type Checking (`backend/`, `scripts/`)
 
 ```bash
-ruff check --config backend/pyproject.toml backend
-ruff format --check --config backend/pyproject.toml backend
-mypy --config-file backend/pyproject.toml backend
+ruff check --config backend/pyproject.toml backend scripts
+ruff format --check --config backend/pyproject.toml backend scripts
+mypy --config-file backend/pyproject.toml backend scripts
 ```
 
 ### Frontend TypeScript, ESLint, and Prettier (`frontend/`)
@@ -131,10 +131,10 @@ Run all commands below from the repository root (`coffee-shop-app/`) before open
 Whenever a branch merges `main` (`git merge main`) and resolves any conflict—even if only one side appears affected—you **must** re-run full backend and frontend verification locally before pushing:
 
 1. **Backend**:
-   - `python -m compileall -q backend/app backend/tests`
-   - `ruff check --config backend/pyproject.toml backend`
-   - `ruff format --check --config backend/pyproject.toml backend`
-   - `mypy --config-file backend/pyproject.toml backend`
+   - `python -m compileall -q backend scripts`
+   - `ruff check --config backend/pyproject.toml backend scripts`
+   - `ruff format --check --config backend/pyproject.toml backend scripts`
+   - `mypy --config-file backend/pyproject.toml backend scripts`
    - `cd backend && JWT_SECRET="local-dev-jwt-secret-key-12345" python -c "import app.main" && PYTHONPATH=. python -m pytest -v`
 2. **Frontend**:
    - `cd frontend && npm run typecheck && npm run lint:all && npm run format:check && npm run test:unit`
@@ -159,9 +159,9 @@ python -m pip install --upgrade pip
 pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt
 
 cd ..
-ruff check --config backend/pyproject.toml backend
-ruff format --check --config backend/pyproject.toml backend
-mypy --config-file backend/pyproject.toml backend
+ruff check --config backend/pyproject.toml backend scripts
+ruff format --check --config backend/pyproject.toml backend scripts
+mypy --config-file backend/pyproject.toml backend scripts
 ```
 
 ### 2. Backend Smoke Checks (SQLite Default & PostgreSQL)
