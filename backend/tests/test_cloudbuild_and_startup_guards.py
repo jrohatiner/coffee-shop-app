@@ -1027,16 +1027,15 @@ def test_deploy_frontend_workflow_pr_verification_and_hardening():
     )
 
     jobs = cfg.get("jobs", {})
-    assert "verify" in jobs and "verify-css" in jobs and "deploy" in jobs
-    for readonly_job_name in ("verify", "verify-css"):
-        readonly_job = jobs[readonly_job_name]
-        assert "permissions" not in readonly_job or readonly_job["permissions"] == {
-            "contents": "read"
-        }
+    assert "verify" in jobs and "verify-css" not in jobs and "deploy" in jobs
+    readonly_job = jobs["verify"]
+    assert "permissions" not in readonly_job or readonly_job["permissions"] == {
+        "contents": "read"
+    }
 
     deploy_job = jobs["deploy"]
     deploy_needs = _normalize_job_needs(deploy_job.get("needs"))
-    assert set(deploy_needs) == {"verify", "verify-css"}
+    assert set(deploy_needs) == {"verify"}
     deploy_if = str(deploy_job.get("if", ""))
     assert "github.event_name == 'push'" in deploy_if
     assert "github.event_name == 'workflow_dispatch'" in deploy_if
