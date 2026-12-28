@@ -1,6 +1,7 @@
 import { useRouter } from 'next/router'
 import React, { useEffect, useState } from 'react'
 import { SocketConnectionStatus, useSocketStatus } from '../hooks/useSocket'
+import { unrefTimer } from '../types/api'
 
 export type LiveSyncBannerProps = {
   onRefresh: () => void | Promise<unknown>
@@ -10,17 +11,6 @@ export type LiveSyncBannerProps = {
 }
 
 const DEFAULT_INITIAL_GRACE_MS = 2000
-
-const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
-  if (
-    timer &&
-    typeof timer === 'object' &&
-    'unref' in timer &&
-    typeof (timer as { unref?: unknown }).unref === 'function'
-  ) {
-    ;(timer as { unref: () => void }).unref()
-  }
-}
 
 const getStatusMessage = (status: SocketConnectionStatus): string => {
   if (status === 'auth_error') {
