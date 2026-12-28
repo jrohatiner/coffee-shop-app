@@ -9,8 +9,6 @@ export interface ToastInput {
   duration?: number
 }
 
-export type ToastOptions = ToastInput
-
 export interface ToastItem {
   id: string
   title: string
