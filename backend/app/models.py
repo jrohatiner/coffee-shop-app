@@ -46,7 +46,7 @@ class _UTCDateTime(TypeDecorator[datetime]):
 class User(Base):
     __tablename__ = "users"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String, unique=True, index=True)
     hashed_password: Mapped[str] = mapped_column(String)
     is_manager: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -56,7 +56,7 @@ class Product(Base):
     __tablename__ = "products"
     __table_args__ = (Index("ix_products_name_id", "name", "id"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, unique=True, index=True)
     price: Mapped[float] = mapped_column(Float)
     stock: Mapped[int] = mapped_column(Integer)
@@ -66,7 +66,6 @@ class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
         Index("ix_orders_created_at_id", "created_at", "id"),
-        Index("ix_orders_status_created_at", "status", "created_at"),
         Index("ix_orders_status_created_at_id", "status", "created_at", "id"),
         Index("ix_orders_user_id_created_at_id", "user_id", "created_at", "id"),
         Index(
@@ -78,14 +77,12 @@ class Order(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.id"), index=True, nullable=True
+        Integer, ForeignKey("users.id"), nullable=True
     )
     status: Mapped[str] = mapped_column(String, default="pending")
-    created_at: Mapped[datetime] = mapped_column(
-        _UTCDateTime, default=_utc_now, index=True
-    )
+    created_at: Mapped[datetime] = mapped_column(_UTCDateTime, default=_utc_now)
     user: Mapped[User | None] = relationship("User")
     items: Mapped[list[OrderItem]] = relationship(
         "OrderItem", back_populates="order", cascade="all, delete-orphan"
@@ -103,12 +100,11 @@ class OrderItem(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     order_id: Mapped[int] = mapped_column(Integer, ForeignKey("orders.id"), index=True)
     product_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("products.id", ondelete="SET NULL"),
-        index=True,
         nullable=True,
     )
     quantity: Mapped[int] = mapped_column(Integer)
@@ -126,7 +122,7 @@ class SalesReport(Base):
             unique=True,
         ),
     )
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     report_type: Mapped[str] = mapped_column(String)  # daily/weekly/monthly/lifetime
     total_sales: Mapped[float] = mapped_column(Float)
     active_order_count: Mapped[int] = mapped_column(

@@ -265,6 +265,53 @@ def test_ensure_postgres_trgm_index_rejects_transactional_connection():
         db_bootstrap._ensure_postgres_trgm_index_autocommit(mock_conn)
 
 
+def test_ensure_indexes_drops_legacy_indexes_with_postgres_schema_quoting():
+    from sqlalchemy import Column, Integer, MetaData, Table
+    from sqlalchemy.dialects import postgresql
+
+    pg_dialect = postgresql.dialect()
+    executed_sql: list[str] = []
+
+    mock_conn = MagicMock()
+    mock_conn.dialect = pg_dialect
+    mock_conn.execute.side_effect = lambda stmt, *_a, **_kw: executed_sql.append(
+        str(stmt)
+    )
+
+    custom_meta = MetaData(schema="CoffeeShop")
+    Table("orders", custom_meta, Column("id", Integer, primary_key=True))
+
+    mock_inspector = MagicMock()
+    mock_inspector.get_table_names.return_value = ["orders"]
+    mock_inspector.get_indexes.return_value = [
+        {"name": "ix_orders_id", "unique": False},
+        {"name": "ix_orders_created_at", "unique": False},
+    ]
+
+    with patch.object(Base, "metadata", custom_meta):
+        _, existing_by_table = db_bootstrap.ensure_indexes_on_connection(
+            mock_conn,
+            inspector=mock_inspector,
+        )
+
+    assert executed_sql == [
+        'DROP INDEX IF EXISTS "CoffeeShop".ix_orders_id',
+        'DROP INDEX IF EXISTS "CoffeeShop".ix_orders_created_at',
+    ]
+    assert existing_by_table[("CoffeeShop", "orders")] == {}
+
+    # Subsequent pass with updated in-memory index map emits zero DROP statements
+    executed_sql.clear()
+    with patch.object(Base, "metadata", custom_meta):
+        db_bootstrap.ensure_indexes_on_connection(
+            mock_conn,
+            inspector=mock_inspector,
+            tables_by_schema={"CoffeeShop": {"orders"}},
+            existing_indexes_by_table=existing_by_table,
+        )
+    assert executed_sql == []
+
+
 def test_lifespan_auto_init_db_disabled_in_production_and_opt_in_locally(monkeypatch):
     # Disabled in production even if AUTO_INIT_DB=true
     monkeypatch.setenv("APP_ENV", "production")
