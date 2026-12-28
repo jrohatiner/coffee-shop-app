@@ -438,9 +438,6 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
           socketRef.current = null
         }
         clearActiveSocket(s)
-        if (socketRef.current === s) {
-          socketRef.current = null
-        }
         setSocket((prev) => (prev === s ? null : prev))
       }
     }
