@@ -32,8 +32,42 @@ jest.mock('next/router', () => ({
   }),
 }))
 
+const socketListeners = new Map<string, Set<(payload: unknown) => void>>()
+const mockSocket = {
+  connected: true,
+  on: (event: string, listener: (payload: unknown) => void) => {
+    if (!socketListeners.has(event)) {
+      socketListeners.set(event, new Set())
+    }
+    socketListeners.get(event)!.add(listener)
+  },
+  off: (event: string, listener: (payload: unknown) => void) => {
+    socketListeners.get(event)?.delete(listener)
+  },
+}
+
+const emitSocketEvent = (event: string, payload: unknown) => {
+  socketListeners.get(event)?.forEach((listener) => listener(payload))
+}
+
 jest.mock('../hooks/useSocket', () => ({
-  useSocket: () => null,
+  detachSocketListener: (
+    socket: typeof mockSocket,
+    event: string,
+    listener: (payload: unknown) => void
+  ) => {
+    socket.off(event, listener)
+  },
+  useSocket: (
+    onReady?: (socket: typeof mockSocket) => (() => void) | void,
+    enabled = true
+  ) => {
+    React.useEffect(() => {
+      if (!enabled || !onReady) return
+      return onReady(mockSocket)
+    }, [enabled, onReady])
+    return enabled ? mockSocket : null
+  },
   useSocketStatus: () => ({
     status: 'connected' as const,
     reconnectNow: jest.fn(),
@@ -74,6 +108,7 @@ const findButtonByText = (
 describe('Cursor-stack pagination on Orders and Reports pages', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    socketListeners.clear()
   })
 
   test('Orders navigates 3 pages forward and back using cursor stack and resets on filter or page size changes', async () => {
@@ -434,6 +469,537 @@ describe('Cursor-stack pagination on Orders and Reports pages', () => {
     })
     expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
       true
+    )
+
+    renderer.unmount()
+  })
+
+  test('Orders reloads page 1 and advances after a live insert on a single full page', async () => {
+    const makeOrders = (startId: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const id = startId - idx
+        return {
+          id,
+          status: 'pending',
+          created_at: `2026-11-18T12:${String(59 - idx).padStart(2, '0')}:00Z`,
+        }
+      })
+
+    const initialPage1 = makeOrders(20, 20)
+    const refreshedPage1 = [
+      { id: 21, status: 'pending', created_at: '2026-11-18T13:00:00Z' },
+      ...initialPage1.slice(0, 19),
+    ]
+    const displacedOrder = initialPage1[19]
+
+    let rootFetchCount = 0
+    mockApi.get.mockImplementation(
+      (url: string, cfg?: { params?: { limit?: number; cursor?: string } }) => {
+        if (url === '/inventory/') {
+          return Promise.resolve({ data: [] })
+        }
+        if (url === '/orders/') {
+          const cursor = cfg?.params?.cursor
+          if (!cursor) {
+            rootFetchCount += 1
+            if (rootFetchCount === 1) {
+              return Promise.resolve({
+                data: initialPage1,
+                headers: { 'x-has-more': 'false' },
+              })
+            }
+            return Promise.resolve({
+              data: refreshedPage1,
+              headers: {
+                'x-has-more': 'true',
+                'x-next-cursor': 'cursor-after-2',
+              },
+            })
+          }
+          if (cursor === 'cursor-after-2') {
+            return Promise.resolve({
+              data: [displacedOrder],
+              headers: { 'x-has-more': 'false' },
+            })
+          }
+        }
+        return Promise.resolve({ data: [] })
+      }
+    )
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Orders />)
+      await flushPromises()
+    })
+
+    expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+
+    // Live order arrives on full page 1 -> enables Next with null nextCursor
+    await act(async () => {
+      emitSocketEvent('new_order', {
+        id: 21,
+        status: 'pending',
+        created_at: '2026-11-18T13:00:00Z',
+      })
+    })
+    expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(false)
+
+    // Clicking Next reloads page 1 to obtain a server cursor, then advances to page 2
+    await act(async () => {
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+
+    const orderCalls = mockApi.get.mock.calls.filter(
+      ([url]) => url === '/orders/'
+    )
+    expect(orderCalls).toHaveLength(3)
+    expect(orderCalls[1][1]).toEqual({
+      params: { limit: 20 },
+      signal: expect.any(AbortSignal),
+    })
+    expect(orderCalls[2][1]).toEqual({
+      params: { limit: 20, cursor: 'cursor-after-2' },
+      signal: expect.any(AbortSignal),
+    })
+    expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+    expect(findButtonByText(renderer.root, 'Previous').props.disabled).toBe(
+      false
+    )
+
+    renderer.unmount()
+  })
+
+  test('Orders clears stale nextCursor on multi-page live insert so displaced order is not skipped', async () => {
+    const makeOrders = (startId: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const id = startId - idx
+        return {
+          id,
+          status: 'pending',
+          created_at: `2026-11-18T12:${String(59 - idx).padStart(2, '0')}:00Z`,
+        }
+      })
+
+    const initialPage1 = makeOrders(25, 20) // ids 25..6
+    const refreshedPage1 = [
+      { id: 26, status: 'pending', created_at: '2026-11-18T13:00:00Z' },
+      ...initialPage1.slice(0, 19), // ids 25..7
+    ]
+    const displacedOrder = initialPage1[19] // id 6
+
+    let rootFetchCount = 0
+    mockApi.get.mockImplementation(
+      (url: string, cfg?: { params?: { limit?: number; cursor?: string } }) => {
+        if (url === '/inventory/') {
+          return Promise.resolve({ data: [] })
+        }
+        if (url === '/orders/') {
+          const cursor = cfg?.params?.cursor
+          if (!cursor) {
+            rootFetchCount += 1
+            if (rootFetchCount === 1) {
+              return Promise.resolve({
+                data: initialPage1,
+                headers: {
+                  'x-has-more': 'true',
+                  'x-next-cursor': 'cursor-stale-after-6',
+                },
+              })
+            }
+            return Promise.resolve({
+              data: refreshedPage1,
+              headers: {
+                'x-has-more': 'true',
+                'x-next-cursor': 'cursor-fresh-after-7',
+              },
+            })
+          }
+          if (cursor === 'cursor-fresh-after-7') {
+            return Promise.resolve({
+              data: [
+                displacedOrder,
+                {
+                  id: 5,
+                  status: 'pending',
+                  created_at: '2026-11-18T11:00:00Z',
+                },
+              ],
+              headers: { 'x-has-more': 'false' },
+            })
+          }
+        }
+        return Promise.resolve({ data: [] })
+      }
+    )
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Orders />)
+      await flushPromises()
+    })
+
+    // Live insert trims id 6 off page 1 and invalidates cursor-stale-after-6
+    await act(async () => {
+      emitSocketEvent('new_order', {
+        id: 26,
+        status: 'pending',
+        created_at: '2026-11-18T13:00:00Z',
+      })
+    })
+
+    await act(async () => {
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+
+    const orderCalls = mockApi.get.mock.calls.filter(
+      ([url]) => url === '/orders/'
+    )
+    expect(orderCalls).toHaveLength(3)
+    expect(
+      orderCalls.some(
+        ([, cfg]) => cfg?.params?.cursor === 'cursor-stale-after-6'
+      )
+    ).toBe(false)
+    expect(orderCalls[1][1]).toEqual({
+      params: { limit: 20 },
+      signal: expect.any(AbortSignal),
+    })
+    expect(orderCalls[2][1]).toEqual({
+      params: { limit: 20, cursor: 'cursor-fresh-after-7' },
+      signal: expect.any(AbortSignal),
+    })
+
+    renderer.unmount()
+  })
+
+  test('Orders clears stale nextCursor when order_updated or order_cancelled displaces page-1 tail', async () => {
+    const makeOrders = (startId: number, count: number, status: string) =>
+      Array.from({ length: count }, (_, idx) => {
+        const id = startId - idx
+        return {
+          id,
+          status,
+          created_at: `2026-11-18T12:${String(59 - idx).padStart(2, '0')}:00Z`,
+        }
+      })
+
+    const completedPage1 = makeOrders(20, 20, 'completed')
+    const cancelledPage1 = makeOrders(20, 20, 'cancelled')
+    let completedRootFetches = 0
+    let cancelledRootFetches = 0
+
+    mockApi.get.mockImplementation(
+      (
+        url: string,
+        cfg?: { params?: { limit?: number; cursor?: string; status?: string } }
+      ) => {
+        if (url === '/inventory/') {
+          return Promise.resolve({ data: [] })
+        }
+        if (url === '/orders/') {
+          const status = cfg?.params?.status
+          const cursor = cfg?.params?.cursor
+          if (status === 'completed') {
+            if (!cursor) {
+              completedRootFetches += 1
+              return Promise.resolve({
+                data: completedPage1,
+                headers: {
+                  'x-has-more': 'true',
+                  'x-next-cursor':
+                    completedRootFetches === 1
+                      ? 'cursor-completed-stale'
+                      : 'cursor-completed-fresh',
+                },
+              })
+            }
+            return Promise.resolve({
+              data: [completedPage1[19]],
+              headers: { 'x-has-more': 'false' },
+            })
+          }
+          if (status === 'cancelled') {
+            if (!cursor) {
+              cancelledRootFetches += 1
+              return Promise.resolve({
+                data: cancelledPage1,
+                headers: {
+                  'x-has-more': 'true',
+                  'x-next-cursor':
+                    cancelledRootFetches === 1
+                      ? 'cursor-cancelled-stale'
+                      : 'cursor-cancelled-fresh',
+                },
+              })
+            }
+            return Promise.resolve({
+              data: [cancelledPage1[19]],
+              headers: { 'x-has-more': 'false' },
+            })
+          }
+          return Promise.resolve({
+            data: [],
+            headers: { 'x-has-more': 'false' },
+          })
+        }
+        return Promise.resolve({ data: [] })
+      }
+    )
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Orders />)
+      await flushPromises()
+    })
+
+    const statusSelect = renderer.root.findByProps({
+      id: 'orders-status-filter',
+    })
+
+    // Filter to completed orders
+    await act(async () => {
+      statusSelect.props.onChange({ target: { value: 'completed' } })
+      await flushPromises()
+    })
+
+    // Remote order transitions into completed and displaces page-1 tail
+    await act(async () => {
+      emitSocketEvent('order_updated', {
+        id: 99,
+        status: 'completed',
+        created_at: '2026-11-18T13:00:00Z',
+      })
+    })
+
+    await act(async () => {
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+
+    expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
+      params: {
+        limit: 20,
+        status: 'completed',
+        cursor: 'cursor-completed-fresh',
+      },
+      signal: expect.any(AbortSignal),
+    })
+
+    // Filter to cancelled orders
+    await act(async () => {
+      statusSelect.props.onChange({ target: { value: 'cancelled' } })
+      await flushPromises()
+    })
+
+    // Remote order transitions into cancelled and displaces page-1 tail
+    await act(async () => {
+      emitSocketEvent('order_cancelled', {
+        id: 100,
+        status: 'cancelled',
+        created_at: '2026-11-18T13:05:00Z',
+      })
+    })
+
+    await act(async () => {
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+
+    expect(mockApi.get).toHaveBeenLastCalledWith('/orders/', {
+      params: {
+        limit: 20,
+        status: 'cancelled',
+        cursor: 'cursor-cancelled-fresh',
+      },
+      signal: expect.any(AbortSignal),
+    })
+
+    renderer.unmount()
+  })
+
+  test('Orders guards Next reloads against overlapping clicks, errors, filter resets, and hasMore=false', async () => {
+    const initialPage1 = Array.from({ length: 20 }, (_, idx) => ({
+      id: 20 - idx,
+      status: 'pending',
+      created_at: `2026-11-18T12:${String(59 - idx).padStart(2, '0')}:00Z`,
+    }))
+
+    type DeferredResponse = {
+      resolve: (value: unknown) => void
+      reject: (reason?: unknown) => void
+    }
+    let pendingReload: DeferredResponse | null = null
+    let scenario: 'overlap' | 'error' | 'cancel' | 'no-more' = 'overlap'
+
+    mockApi.get.mockImplementation(
+      (
+        url: string,
+        cfg?: {
+          params?: { limit?: number; cursor?: string; status?: string }
+          signal?: AbortSignal
+        }
+      ) => {
+        if (url === '/inventory/') {
+          return Promise.resolve({ data: [] })
+        }
+        if (url === '/orders/') {
+          if (cfg?.params?.status === 'completed') {
+            return Promise.resolve({
+              data: [
+                {
+                  id: 50,
+                  status: 'completed',
+                  created_at: '2026-11-18T14:00:00Z',
+                },
+              ],
+              headers: {
+                'x-has-more': 'true',
+                'x-next-cursor': 'cursor-completed-p2',
+              },
+            })
+          }
+          if (cfg?.params?.cursor) {
+            return Promise.resolve({
+              data: [initialPage1[19]],
+              headers: { 'x-has-more': 'false' },
+            })
+          }
+          if (scenario === 'overlap' && pendingReload === null) {
+            // Initial load
+            return Promise.resolve({
+              data: initialPage1,
+              headers: { 'x-has-more': 'false' },
+            })
+          }
+          if (scenario === 'error') {
+            return Promise.reject(new Error('Network error'))
+          }
+          if (scenario === 'no-more') {
+            return Promise.resolve({
+              data: initialPage1,
+              headers: { 'x-has-more': 'false' },
+            })
+          }
+          return new Promise((resolve, reject) => {
+            pendingReload = { resolve, reject }
+            cfg?.signal?.addEventListener('abort', () => {
+              const err = new Error('canceled')
+              err.name = 'CanceledError'
+              reject(err)
+            })
+          })
+        }
+        return Promise.resolve({ data: [] })
+      }
+    )
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<Orders />)
+      await flushPromises()
+    })
+
+    // 1. Overlapping clicks while reload is in flight only trigger one reload
+    await act(async () => {
+      emitSocketEvent('new_order', {
+        id: 21,
+        status: 'pending',
+        created_at: '2026-11-18T13:00:00Z',
+      })
+    })
+    scenario = 'cancel'
+    let firstClick!: Promise<void>
+    await act(async () => {
+      firstClick = findButtonByText(renderer.root, 'Next').props.onClick()
+      // Second rapid click while reload is still in flight
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+    })
+
+    const callsBeforeFilterReset = mockApi.get.mock.calls.filter(
+      ([url]) => url === '/orders/'
+    )
+    expect(callsBeforeFilterReset).toHaveLength(2)
+
+    // 2. Changing status filter aborts in-flight reload; even though the new filter
+    // resolves with hasMore=true and a cursor, the aborted Next click must NOT advance
+    const statusSelect = renderer.root.findByProps({
+      id: 'orders-status-filter',
+    })
+    await act(async () => {
+      statusSelect.props.onChange({ target: { value: 'completed' } })
+      await firstClick
+      await flushPromises()
+    })
+
+    const callsAfterFilterReset = mockApi.get.mock.calls.filter(
+      ([url]) => url === '/orders/'
+    )
+    expect(
+      callsAfterFilterReset.some(
+        ([, cfg]) => cfg?.params?.cursor === 'cursor-completed-p2'
+      )
+    ).toBe(false)
+
+    // 3. Reload returning hasMore=false skips advancing and disables Next
+    scenario = 'overlap'
+    pendingReload = null
+    await act(async () => {
+      statusSelect.props.onChange({ target: { value: '' } })
+      await flushPromises()
+    })
+    await act(async () => {
+      emitSocketEvent('new_order', {
+        id: 22,
+        status: 'pending',
+        created_at: '2026-11-18T13:10:00Z',
+      })
+    })
+    scenario = 'no-more'
+    const countBeforeNoMore = mockApi.get.mock.calls.filter(
+      ([url]) => url === '/orders/'
+    ).length
+    await act(async () => {
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+    const callsAfterNoMore = mockApi.get.mock.calls.filter(
+      ([url]) => url === '/orders/'
+    )
+    expect(callsAfterNoMore).toHaveLength(countBeforeNoMore + 1)
+    expect(findButtonByText(renderer.root, 'Next').props.disabled).toBe(true)
+
+    // 4. Reload failing skips advancing
+    scenario = 'overlap'
+    pendingReload = null
+    const dateInput = renderer.root.findByProps({ id: 'orders-date-filter' })
+    await act(async () => {
+      dateInput.props.onChange({ target: { value: '2026-11-18' } })
+      await flushPromises()
+    })
+    await act(async () => {
+      emitSocketEvent('new_order', {
+        id: 23,
+        status: 'pending',
+        created_at: '2026-11-18T13:20:00Z',
+      })
+    })
+    scenario = 'error'
+    const countBeforeError = mockApi.get.mock.calls.filter(
+      ([url]) => url === '/orders/'
+    ).length
+    await act(async () => {
+      await findButtonByText(renderer.root, 'Next').props.onClick()
+      await flushPromises()
+    })
+    const callsAfterError = mockApi.get.mock.calls.filter(
+      ([url]) => url === '/orders/'
+    )
+    expect(callsAfterError).toHaveLength(countBeforeError + 1)
+    expect(callsAfterError[callsAfterError.length - 1][1]?.params?.cursor).toBe(
+      undefined
     )
 
     renderer.unmount()

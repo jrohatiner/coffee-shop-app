@@ -241,16 +241,14 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
       }
     })
     expect(styles.padding).toBe('0px')
-    const backdropAlphaMatch = styles.backdropBg.match(
-      /^(?:rgba\(0,\s*0,\s*0,\s*([\d.]+)\)|color\(srgb\s+0\s+0\s+0\s*\/\s*([\d.]+)\))$/
+    const rgbaMatch = styles.backdropBg.match(
+      /^rgba\(\s*0,\s*0,\s*0,\s*([0-9.]+)\s*\)$/
     )
-    expect(
-      backdropAlphaMatch,
-      `Unexpected ::backdrop backgroundColor: ${styles.backdropBg}`
-    ).not.toBeNull()
-    const backdropAlpha = Number(
-      backdropAlphaMatch![1] ?? backdropAlphaMatch![2]
+    const srgbMatch = styles.backdropBg.match(
+      /^color\(srgb\s+0\s+0\s+0\s*\/\s*([0-9.]+)\)$/
     )
+    const backdropAlpha = Number(rgbaMatch?.[1] ?? srgbMatch?.[1])
+    expect(rgbaMatch || srgbMatch).toBeTruthy()
     expect(backdropAlpha).toBeCloseTo(0.3, 2)
   })
 
