@@ -25,6 +25,7 @@ from .db_bootstrap import (
 )
 from .routers import auth as auth_router
 from .routers import dashboard, inventory, orders, reports, users
+from .sales_rollups import start_rollup_worker, stop_rollup_worker
 from .websockets import (
     init_websockets,
     start_broadcast_worker,

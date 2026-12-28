@@ -2444,7 +2444,7 @@ describe('Staff pages state isolation and row memoization', () => {
           ? (mockNodes.get('heading') ?? null)
           : null
 
-      const globalWithDoc = globalThis as typeof globalThis & {
+      const globalWithDoc = globalThis as unknown as {
         document?: unknown
       }
       const prevDocument = globalWithDoc.document
