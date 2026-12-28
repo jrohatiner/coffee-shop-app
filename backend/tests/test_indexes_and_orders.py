@@ -38,6 +38,7 @@ from sqlalchemy import (  # noqa: E402
     String,
     Table,
     event,
+    func,
     inspect,
     select,
     text,
@@ -119,7 +120,8 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
     order_item_index_cols = {
         tuple(idx["column_names"]) for idx in inspector.get_indexes("order_items")
     }
-    assert ("order_id",) in order_item_index_cols
+    assert ("order_id",) not in order_item_index_cols
+    assert ("order_id", "product_id", "quantity") in order_item_index_cols
     assert ("product_id",) in order_item_index_cols
     assert ("product_id", "order_id", "quantity") in order_item_index_cols
 
@@ -251,7 +253,7 @@ def test_existing_database_receives_missing_indexes_on_startup(tmp_path):
         assert {
             tuple(i["column_names"]) for i in inspector.get_indexes("order_items")
         } >= {
-            ("order_id",),
+            ("order_id", "product_id", "quantity"),
             ("product_id",),
             ("product_id", "order_id", "quantity"),
         }
@@ -489,11 +491,45 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
             start_dt = datetime.combine(target_day, time.min)
             next_day_dt = start_dt + timedelta(days=1)
 
+            total_price_subquery = (
+                select(
+                    func.coalesce(
+                        func.sum(models.OrderItem.quantity * models.Product.price),
+                        0.0,
+                    )
+                )
+                .select_from(models.OrderItem)
+                .join(models.Product, models.Product.id == models.OrderItem.product_id)
+                .where(models.OrderItem.order_id == models.Order.id)
+                .correlate(models.Order)
+                .scalar_subquery()
+            )
+
             queries = {
                 "dashboard_recent_orders": (
                     db.query(models.Order)
                     .order_by(models.Order.created_at.desc())
                     .limit(10)
+                ),
+                "dashboard_recent_orders_with_total_price": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                        total_price_subquery.label("total_price"),
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .limit(10)
+                ),
+                "orders_list_with_total_price": (
+                    select(
+                        models.Order.id,
+                        models.Order.status,
+                        models.Order.created_at,
+                        total_price_subquery.label("total_price"),
+                    )
+                    .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+                    .limit(101)
                 ),
                 "orders_by_status": (
                     db.query(models.Order).filter(models.Order.status == "pending")
@@ -582,10 +618,18 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
 
             expected_index = {
                 "dashboard_recent_orders": "ix_orders_created_at",
+                "dashboard_recent_orders_with_total_price": (
+                    "ix_order_items_order_id_product_id_quantity"
+                ),
+                "orders_list_with_total_price": (
+                    "ix_order_items_order_id_product_id_quantity"
+                ),
                 "orders_by_status": "ix_orders_status_created_at",
                 "orders_by_date_range": "ix_orders_created_at",
                 "orders_by_status_and_date_range": "ix_orders_status_created_at",
-                "order_items_by_order_id": "ix_order_items_order_id",
+                "order_items_by_order_id": (
+                    "ix_order_items_order_id_product_id_quantity"
+                ),
                 "inventory_order_items_by_product_id": "ix_order_items_product_id",
                 "users_fk_orders_by_user_id": "ix_orders_user_id",
                 "staff_orders_unfiltered": "ix_orders_user_id_created_at_id",
@@ -596,6 +640,8 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
                 ),
             }
             covering_required = {
+                "dashboard_recent_orders_with_total_price",
+                "orders_list_with_total_price",
                 "staff_orders_by_status",
                 "staff_orders_by_status_and_date_range",
             }
@@ -615,8 +661,11 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
                         "USING INDEX" in details or "USING COVERING INDEX" in details
                     ), f"{name} did not use an index: {details}"
                     if name in covering_required:
-                        assert "USING COVERING INDEX" in details, (
-                            f"{name} did not use a covering index: {details}"
+                        assert (
+                            f"USING COVERING INDEX {expected_index[name]}" in details
+                        ), (
+                            f"{name} did not use covering index "
+                            f"{expected_index[name]}: {details}"
                         )
                     assert expected_index[name] in details, (
                         f"{name} expected {expected_index[name]}, got: {details}"

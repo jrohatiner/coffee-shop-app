@@ -96,6 +96,12 @@ class OrderItem(Base):
     __tablename__ = "order_items"
     __table_args__ = (
         Index(
+            "ix_order_items_order_id_product_id_quantity",
+            "order_id",
+            "product_id",
+            "quantity",
+        ),
+        Index(
             "ix_order_items_product_id_order_id_quantity",
             "product_id",
             "order_id",
@@ -104,7 +110,7 @@ class OrderItem(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    order_id: Mapped[int] = mapped_column(Integer, ForeignKey("orders.id"), index=True)
+    order_id: Mapped[int] = mapped_column(Integer, ForeignKey("orders.id"))
     product_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("products.id", ondelete="SET NULL"),

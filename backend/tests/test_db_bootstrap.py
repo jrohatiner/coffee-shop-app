@@ -176,6 +176,79 @@ def test_bootstrap_second_pass_executes_zero_ddl_and_single_inspector_pass(tmp_p
         assert sales_reports_index_lookups == ["sales_reports"]
 
 
+def test_bootstrap_upgrades_order_items_index_to_covering_composite_idempotently(
+    tmp_path,
+):
+    with isolated_sqlite_env(
+        f"sqlite:///{tmp_path / 'upgrade_order_items_index.db'}",
+        init_schema=False,
+    ) as (eng, _):
+        # Simulate an existing database with the legacy single-column index
+        with eng.begin() as conn:
+            Base.metadata.create_all(bind=conn)
+            conn.execute(text("DROP INDEX ix_order_items_order_id_product_id_quantity"))
+            conn.execute(
+                text("CREATE INDEX ix_order_items_order_id ON order_items (order_id)")
+            )
+
+        statements: list[str] = []
+        event.listen(
+            eng,
+            "before_cursor_execute",
+            lambda _c, _cur, stmt, *_a: statements.append(stmt),
+        )
+
+        db_bootstrap.bootstrap_database(eng)
+
+        ddl_statements = [
+            stmt
+            for stmt in statements
+            if stmt.lstrip().upper().startswith(("CREATE", "ALTER", "DROP"))
+        ]
+        create_positions = [
+            idx
+            for idx, stmt in enumerate(ddl_statements)
+            if "CREATE INDEX" in stmt.upper()
+            and "ix_order_items_order_id_product_id_quantity" in stmt
+        ]
+        drop_positions = [
+            idx
+            for idx, stmt in enumerate(ddl_statements)
+            if "DROP INDEX" in stmt.upper() and "ix_order_items_order_id" in stmt
+        ]
+        assert len(create_positions) == 1, f"Expected 1 CREATE INDEX: {ddl_statements}"
+        assert len(drop_positions) == 1, f"Expected 1 DROP INDEX: {ddl_statements}"
+        assert create_positions[0] < drop_positions[0], (
+            f"Replacement index must be created before dropping legacy index: "
+            f"{ddl_statements}"
+        )
+
+        inspector = inspect(eng)
+        order_items_indexes = {
+            idx["name"]: idx["column_names"]
+            for idx in inspector.get_indexes("order_items")
+            if idx.get("name") is not None
+        }
+        assert "ix_order_items_order_id" not in order_items_indexes
+        assert order_items_indexes["ix_order_items_order_id_product_id_quantity"] == [
+            "order_id",
+            "product_id",
+            "quantity",
+        ]
+
+        # Repeated bootstrap run must execute zero DDL
+        statements.clear()
+        db_bootstrap.bootstrap_database(eng)
+        second_pass_ddl = [
+            stmt
+            for stmt in statements
+            if stmt.lstrip().upper().startswith(("CREATE", "ALTER", "DROP"))
+        ]
+        assert second_pass_ddl == [], (
+            f"Unexpected DDL on second pass after upgrade: {second_pass_ddl}"
+        )
+
+
 def test_bootstrap_postgres_uses_advisory_lock_and_autocommit_concurrent_index(caplog):
     executed_autocommit_sql: list[tuple[str, dict[str, Any] | None]] = []
 
