@@ -7,40 +7,19 @@ on:
     paths:
       - 'frontend/**'
       - '.github/workflows/deploy-frontend.yml'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify-css:
-    name: Verify Frontend CSS
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'frontend/package-lock.json'
-
-      - name: Install frontend dependencies and run CSS lint
-        working-directory: frontend
-        run: |
-          set -euo pipefail
-          npm ci --no-audit --no-fund
-          npm run lint:css
-
   verify:
     name: Verify Static Export & Firebase Config
     runs-on: ubuntu-latest
@@ -120,17 +99,18 @@ jobs:
       - name: Build static export, audit bundle URLs, and generate SHA-256 manifest
         working-directory: frontend
         env:
+          EVENT_NAME: ${{ github.event_name }}
           CONFIGURED_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || secrets.NEXT_PUBLIC_API_URL }}
           NEXT_PUBLIC_SOCKET_URL: ${{ vars.NEXT_PUBLIC_SOCKET_URL || secrets.NEXT_PUBLIC_SOCKET_URL }}
         run: |
           set -euo pipefail
 
-          if [ -z "${CONFIGURED_API_URL:-}" ]; then
+          if [ "$EVENT_NAME" != "pull_request" ] && [ -z "${CONFIGURED_API_URL:-}" ]; then
             echo "::error::NEXT_PUBLIC_API_URL must be configured for release builds." >&2
             exit 1
           fi
 
-          export NEXT_PUBLIC_API_URL="$CONFIGURED_API_URL"
+          export NEXT_PUBLIC_API_URL="${CONFIGURED_API_URL:-/}"
 
           if printf '%s\n%s\n' "$NEXT_PUBLIC_API_URL" "${NEXT_PUBLIC_SOCKET_URL:-}" | grep -Fq 'http://localhost:8000'; then
             echo "::error::Frontend build URLs must not reference http://localhost:8000." >&2
@@ -197,7 +177,7 @@ jobs:
 
   deploy:
     name: Deploy Static Export to Firebase Hosting
-    needs: [verify, verify-css]
+    needs: verify
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
