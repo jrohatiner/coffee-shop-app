@@ -698,56 +698,57 @@ export default function Dashboard() {
               >
                 <TableHeader className="bg-surface-page border-b">
                   <TableRow>
-                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary">
+                    <TableHead className="px-6 py-3 text-xs font-semibold text-ink-secondary">
                       ID
                     </TableHead>
-                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary">
+                    <TableHead className="px-6 py-3 text-xs font-semibold text-ink-secondary">
                       Status
                     </TableHead>
-                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary">
+                    <TableHead className="px-6 py-3 text-xs font-semibold text-ink-secondary">
                       Created
                     </TableHead>
-                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary">
+                    <TableHead className="px-6 py-3 text-xs font-semibold text-ink-secondary">
                       Total
                     </TableHead>
-                    <TableHead className="px-4 sm:px-6 py-3 text-xs font-semibold text-ink-secondary sm:text-right">
+                    <TableHead className="px-6 py-3 text-xs font-semibold text-ink-secondary text-right">
                       Actions
                     </TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody className="divide-y">
+                <TableBody>
                   {recentOrders.map(({ order: o, formattedCreatedAt }) => (
                     <TableRow
                       key={o.id}
-                      className="hover:bg-surface-hover/60 transition-colors"
+                      className="table-reflow-row-divided hover:bg-surface-hover/60 transition-colors"
                     >
                       <TableRowHeader
                         mobileLabel="ID"
-                        className="px-4 sm:px-6 py-3.5 font-semibold text-ink-primary tabular-nums"
+                        className="table-reflow-cell-pad-lg font-semibold text-ink-primary tabular-nums"
                       >
                         #{o.id}
                       </TableRowHeader>
                       <TableCell
                         mobileLabel="Status"
-                        className="px-4 sm:px-6 py-3.5"
+                        className="table-reflow-cell-pad-lg"
                       >
                         <OrderStatusBadge status={o.status} />
                       </TableCell>
                       <TableCell
                         mobileLabel="Created"
-                        className="px-4 sm:px-6 py-3.5 text-sm text-ink-secondary"
+                        className="table-reflow-cell-pad-lg text-sm text-ink-secondary"
                       >
                         {formattedCreatedAt}
                       </TableCell>
                       <TableCell
                         mobileLabel="Total"
-                        className="px-4 sm:px-6 py-3.5 text-sm font-medium text-ink-primary tabular-nums"
+                        className="table-reflow-cell-pad-lg text-sm font-medium text-ink-primary tabular-nums"
                       >
                         {formatCurrency(o.total_price)}
                       </TableCell>
                       <TableCell
                         mobileLabel="Actions"
-                        className="px-4 sm:px-6 py-3.5 sm:text-right"
+                        align="right"
+                        className="table-reflow-cell-pad-lg"
                       >
                         <Button
                           type="button"

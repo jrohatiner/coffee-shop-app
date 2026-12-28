@@ -108,6 +108,19 @@ body {
     }
   }
 
+  .table-reflow-cell-end {
+    text-align: left;
+
+    @container table-reflow (width >= 40rem) {
+      text-align: right;
+    }
+  }
+
+  .table-reflow-cell-pad-md,
+  .table-reflow-cell-pad-lg {
+    padding: 0;
+  }
+
   @container table-reflow (width >= 40rem) {
     .table-reflow-head-row {
       display: table-row;
@@ -115,6 +128,22 @@ body {
 
     .table-reflow-head-cell {
       display: table-cell;
+    }
+
+    .table-reflow-row-divided {
+      border-bottom-width: 1px;
+
+      &:last-child {
+        border-bottom-width: 0;
+      }
+    }
+
+    .table-reflow-cell-pad-md {
+      padding: 0.75rem 1rem;
+    }
+
+    .table-reflow-cell-pad-lg {
+      padding: 0.875rem 1.5rem;
     }
   }
 

@@ -507,4 +507,256 @@ test.describe('CSS container query reflow on desktop 1280x720 viewport', () => {
     }
     expect(constrainedMetrics.creatorCols).toBe(1)
   })
+
+  test('/reports and /dashboard switch cleanly between tabular desktop layout and stacked cards in a 360px container', async ({
+    page,
+  }) => {
+    await mockAllApis(page)
+    await setAuthSession(page, true)
+
+    const cases = [
+      {
+        path: '/reports',
+        heading: 'Sales Reports',
+        desktopPadTop: '12px',
+        desktopPadLeft: '16px',
+      },
+      {
+        path: '/dashboard',
+        heading: 'Dashboard',
+        desktopPadTop: '14px',
+        desktopPadLeft: '24px',
+      },
+    ]
+
+    for (const { path, heading, desktopPadTop, desktopPadLeft } of cases) {
+      await page.goto(path)
+      await expect(
+        page.getByRole('heading', { name: heading, level: 1 })
+      ).toBeVisible()
+      await expect(page.locator('tbody tr').nth(1)).toBeVisible()
+
+      const desktopMetrics = await page.evaluate(() => {
+        const table = document.querySelector(
+          '.table-reflow-container table'
+        ) as HTMLElement | null
+        const rows = Array.from(table?.querySelectorAll('tbody tr') ?? [])
+        const firstRowCells = rows[0]
+          ? Array.from(rows[0].querySelectorAll('th, td'))
+          : []
+        const lastCell = firstRowCells[firstRowCells.length - 1]
+        return {
+          tableDisplay: table ? getComputedStyle(table).display : '',
+          rowBorders: rows.map(
+            (row) => getComputedStyle(row).borderBottomWidth
+          ),
+          cellPaddings: firstRowCells.map((cell) => {
+            const style = getComputedStyle(cell)
+            return {
+              top: style.paddingTop,
+              left: style.paddingLeft,
+            }
+          }),
+          lastCellTextAlign: lastCell
+            ? getComputedStyle(lastCell).textAlign
+            : '',
+        }
+      })
+
+      expect(desktopMetrics.tableDisplay, `${path} desktop display`).toBe(
+        'table'
+      )
+      expect(desktopMetrics.rowBorders, `${path} desktop row borders`).toEqual([
+        '1px',
+        '0px',
+      ])
+      for (const pad of desktopMetrics.cellPaddings) {
+        expect(pad.top, `${path} desktop cell paddingTop`).toBe(desktopPadTop)
+        expect(pad.left, `${path} desktop cell paddingLeft`).toBe(
+          desktopPadLeft
+        )
+      }
+      expect(
+        desktopMetrics.lastCellTextAlign,
+        `${path} desktop end-cell alignment`
+      ).toBe('right')
+
+      // Constrain table wrapper to 360px on 1280x720 desktop viewport
+      await page.evaluate(() => {
+        const wrapper = document.querySelector(
+          '.table-reflow-container'
+        ) as HTMLElement | null
+        if (wrapper) {
+          wrapper.style.width = '360px'
+          wrapper.style.maxWidth = '360px'
+        }
+      })
+
+      const constrainedMetrics = await page.evaluate(() => {
+        const wrapper = document.querySelector(
+          '.table-reflow-container'
+        ) as HTMLElement | null
+        const table = wrapper?.querySelector('table') as HTMLElement | null
+        const rows = Array.from(table?.querySelectorAll('tbody tr') ?? [])
+        const rowStyles = rows.map((row) => {
+          const style = getComputedStyle(row)
+          return {
+            borderTop: style.borderTopWidth,
+            borderRight: style.borderRightWidth,
+            borderBottom: style.borderBottomWidth,
+            borderLeft: style.borderLeftWidth,
+            paddingTop: style.paddingTop,
+            paddingLeft: style.paddingLeft,
+          }
+        })
+        const firstRowCells = rows[0]
+          ? Array.from(rows[0].querySelectorAll('th, td'))
+          : []
+        const cellPaddings = firstRowCells.map((cell) => {
+          const style = getComputedStyle(cell)
+          return {
+            top: style.paddingTop,
+            right: style.paddingRight,
+            bottom: style.paddingBottom,
+            left: style.paddingLeft,
+          }
+        })
+        const lastCell = firstRowCells[firstRowCells.length - 1]
+        return {
+          tableDisplay: table ? getComputedStyle(table).display : '',
+          rowStyles,
+          cellPaddings,
+          lastCellTextAlign: lastCell
+            ? getComputedStyle(lastCell).textAlign
+            : '',
+        }
+      })
+
+      expect(
+        constrainedMetrics.tableDisplay,
+        `${path} constrained display`
+      ).toBe('block')
+      expect(constrainedMetrics.rowStyles.length).toBe(2)
+      for (const rowStyle of constrainedMetrics.rowStyles) {
+        expect(rowStyle.borderTop).toBe('1px')
+        expect(rowStyle.borderRight).toBe('1px')
+        expect(rowStyle.borderBottom).toBe('1px')
+        expect(rowStyle.borderLeft).toBe('1px')
+        expect(rowStyle.paddingTop).toBe('12px')
+        expect(rowStyle.paddingLeft).toBe('12px')
+      }
+      for (const pad of constrainedMetrics.cellPaddings) {
+        expect(pad).toEqual({
+          top: '0px',
+          right: '0px',
+          bottom: '0px',
+          left: '0px',
+        })
+      }
+      expect(
+        constrainedMetrics.lastCellTextAlign,
+        `${path} constrained end-cell alignment`
+      ).toBe('left')
+    }
+  })
+})
+
+test.describe('Transition band table reflow at 660x720 viewport (640px-689px)', () => {
+  test.use({ viewport: { width: 660, height: 720 } })
+
+  test('/reports and /dashboard keep full stacked card borders, single card padding, and left-aligned cells at 660px', async ({
+    page,
+  }) => {
+    await mockAllApis(page)
+    await setAuthSession(page, true)
+
+    const routes = [
+      { path: '/reports', heading: 'Sales Reports' },
+      { path: '/dashboard', heading: 'Dashboard' },
+    ]
+
+    for (const { path, heading } of routes) {
+      await page.goto(path)
+      await expect(
+        page.getByRole('heading', { name: heading, level: 1 })
+      ).toBeVisible()
+      await expect(page.locator('tbody tr').nth(1)).toBeVisible()
+
+      const metrics = await page.evaluate(() => {
+        const wrapper = document.querySelector(
+          '.table-reflow-container'
+        ) as HTMLElement | null
+        const table = wrapper?.querySelector('table') as HTMLElement | null
+        const rows = Array.from(table?.querySelectorAll('tbody tr') ?? [])
+        const rowStyles = rows.map((row) => {
+          const style = getComputedStyle(row)
+          return {
+            borderTop: style.borderTopWidth,
+            borderRight: style.borderRightWidth,
+            borderBottom: style.borderBottomWidth,
+            borderLeft: style.borderLeftWidth,
+            paddingTop: style.paddingTop,
+            paddingLeft: style.paddingLeft,
+          }
+        })
+        const allCells = rows.flatMap((row) =>
+          Array.from(row.querySelectorAll('th, td'))
+        )
+        const cellPaddings = allCells.map((cell) => {
+          const style = getComputedStyle(cell)
+          return {
+            top: style.paddingTop,
+            right: style.paddingRight,
+            bottom: style.paddingBottom,
+            left: style.paddingLeft,
+          }
+        })
+        const lastCells = rows.map((row) => {
+          const cells = Array.from(row.querySelectorAll('th, td'))
+          const last = cells[cells.length - 1]
+          return last ? getComputedStyle(last).textAlign : ''
+        })
+        return {
+          docScrollWidth: document.documentElement.scrollWidth,
+          containerWidth: wrapper
+            ? Math.round(wrapper.getBoundingClientRect().width)
+            : 0,
+          tableDisplay: table ? getComputedStyle(table).display : '',
+          rowStyles,
+          cellPaddings,
+          lastCells,
+        }
+      })
+
+      expect(
+        metrics.docScrollWidth,
+        `${path} 660px overflow`
+      ).toBeLessThanOrEqual(660)
+      expect(
+        metrics.containerWidth,
+        `${path} container width < 640`
+      ).toBeLessThan(640)
+      expect(metrics.tableDisplay, `${path} 660px table display`).toBe('block')
+      expect(metrics.rowStyles.length).toBe(2)
+      for (const rowStyle of metrics.rowStyles) {
+        expect(rowStyle.borderTop).toBe('1px')
+        expect(rowStyle.borderRight).toBe('1px')
+        expect(rowStyle.borderBottom).toBe('1px')
+        expect(rowStyle.borderLeft).toBe('1px')
+        expect(rowStyle.paddingTop).toBe('12px')
+        expect(rowStyle.paddingLeft).toBe('12px')
+      }
+      for (const pad of metrics.cellPaddings) {
+        expect(pad).toEqual({
+          top: '0px',
+          right: '0px',
+          bottom: '0px',
+          left: '0px',
+        })
+      }
+      for (const align of metrics.lastCells) {
+        expect(align, `${path} 660px end-cell alignment`).toBe('left')
+      }
+    }
+  })
 })
