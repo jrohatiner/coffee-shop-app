@@ -34,6 +34,7 @@ os.environ["JWT_SECRET"] = "super-secret-test-key-for-auth-tests"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from app import database as database_module  # noqa: E402
@@ -59,7 +60,7 @@ def _ensure_default_users() -> None:
     db = TestingSessionLocal()
     try:
         changed = False
-        if not db.query(models.User).filter_by(username="manager").first():
+        if not db.scalar(select(models.User).filter_by(username="manager")):
             db.add(
                 models.User(
                     username="manager",
@@ -68,7 +69,7 @@ def _ensure_default_users() -> None:
                 )
             )
             changed = True
-        if not db.query(models.User).filter_by(username="staff").first():
+        if not db.scalar(select(models.User).filter_by(username="staff")):
             db.add(
                 models.User(
                     username="staff",
@@ -116,14 +117,15 @@ def _preserve_database_bindings():
 
 def _cleanup_test_tables(session) -> None:
     session.rollback()
-    session.query(models.OrderItem).delete()
-    session.query(models.Order).delete()
-    session.query(models.Product).delete()
-    session.query(models.SalesReport).delete()
-    session.query(models.SalesRollupOutbox).delete()
-    session.query(models.User).filter(
-        ~models.User.username.in_(["manager", "staff"])
-    ).delete(synchronize_session=False)
+    session.execute(delete(models.OrderItem))
+    session.execute(delete(models.Order))
+    session.execute(delete(models.Product))
+    session.execute(delete(models.SalesReport))
+    session.execute(delete(models.SalesRollupOutbox))
+    session.execute(
+        delete(models.User).where(~models.User.username.in_(["manager", "staff"])),
+        execution_options={"synchronize_session": False},
+    )
     session.commit()
 
 

@@ -35,6 +35,7 @@ from sqlalchemy import (  # noqa: E402
     Index,
     Integer,
     MetaData,
+    Select,
     String,
     Table,
     event,
@@ -559,7 +560,7 @@ def test_orders_date_filter_utc_boundaries_and_combined_status(db_env):
 def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
     with isolated_sqlite_env(f"sqlite:///{tmp_path / 'isolated_sqlite_plan.db'}") as (
         engine,
-        SessionLocal,
+        _,
     ):
         db = SessionLocal()
         try:
@@ -749,8 +750,12 @@ def test_explain_query_plan_uses_indexes_across_all_five_routers(tmp_path):
                     assert "TEMP B-TREE" not in details, (
                         f"{name} used a temporary sort tree: {details}"
                     )
-        finally:
-            db.close()
+                assert expected_index[name] in details, (
+                    f"{name} expected {expected_index[name]}, got: {details}"
+                )
+                assert "TEMP B-TREE" not in details, (
+                    f"{name} used a temporary sort tree: {details}"
+                )
 
 
 def test_staff_orders_tie_break_ordering_and_partial_index_upgrade(db_env, tmp_path):
