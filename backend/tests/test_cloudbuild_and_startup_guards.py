@@ -16,6 +16,7 @@ DOCKERIGNORE_PATH = BACKEND_DIR / ".dockerignore"
 ENV_EXAMPLE_PATH = BACKEND_DIR / ".env.example"
 GITIGNORE_PATH = REPO_ROOT / ".gitignore"
 AGENTS_MD_PATH = REPO_ROOT / "AGENTS.md"
+PRE_COMMIT_CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DEPLOY_BACKEND_WORKFLOW_PATH = (
     REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml"
@@ -588,6 +589,10 @@ def test_deploy_backend_workflow_hardening_and_sha_pins():
     assert "pull_request" in triggers
     assert "paths" not in (triggers["pull_request"] or {})
     assert "push" in triggers
+    push_paths = (triggers["push"] or {}).get("paths") or []
+    assert "backend/**" in push_paths
+    assert "scripts/**" in push_paths
+    assert ".github/workflows/deploy-backend.yml" in push_paths
     assert "workflow_dispatch" in triggers
 
     jobs = cfg.get("jobs", {})
@@ -787,7 +792,6 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     assert "preflight" not in jobs
     assert list(jobs.keys()) == [
         "backend-static-and-tests",
-        "frontend-css-lint",
         "frontend-checks-and-unit-tests",
         "frontend-e2e",
         "ci-gate",
@@ -811,7 +815,18 @@ def test_ci_workflow_hash_locked_pip_installs_and_no_redundant_preflight():
     )
     assert schema_idx > install_idx
     schema_run = str(backend_steps[schema_idx].get("run", ""))
-    assert "python -m compileall -q backend" in schema_run
+    assert "python -m compileall -q backend scripts" in schema_run
+
+    static_step = next(
+        step for step in backend_steps if "ruff check" in str(step.get("run", ""))
+    )
+    static_run = str(static_step.get("run", ""))
+    assert "ruff check --config backend/pyproject.toml backend scripts" in static_run
+    assert (
+        "ruff format --check --config backend/pyproject.toml backend scripts"
+        in static_run
+    )
+    assert "mypy --config-file backend/pyproject.toml backend scripts" in static_run
 
 
 def _normalize_job_needs(raw_needs: object) -> list[str]:
@@ -981,6 +996,137 @@ def test_deploy_frontend_workflow_retry_safe_artifact_promotion():
     for name in download_names:
         assert "needs.verify.outputs." in name
         assert name == "${{ needs.verify.outputs.artifact_name }}"
+
+
+def test_deploy_frontend_workflow_pr_verification_and_hardening():
+    if not DEPLOY_FRONTEND_WORKFLOW_PATH.exists():
+        pytest.skip("deploy-frontend.yml excluded from standalone container context")
+    cfg = yaml.safe_load(DEPLOY_FRONTEND_WORKFLOW_PATH.read_text())
+    assert isinstance(cfg, dict)
+    assert cfg.get("permissions") == {"contents": "read"}
+
+    triggers = cfg.get("on") or cfg.get(True)
+    assert isinstance(triggers, dict)
+    assert "pull_request" in triggers
+    pr_trigger = triggers["pull_request"] or {}
+    assert isinstance(pr_trigger, dict)
+    assert pr_trigger.get("branches") == ["main"]
+    assert "paths" not in pr_trigger
+    assert "push" in triggers
+    assert "workflow_dispatch" in triggers
+
+    concurrency = cfg.get("concurrency")
+    assert isinstance(concurrency, dict)
+    expected_group = (
+        "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+    )
+    assert concurrency.get("group") == expected_group
+    assert (
+        concurrency.get("cancel-in-progress")
+        == "${{ github.event_name == 'pull_request' }}"
+    )
+
+    jobs = cfg.get("jobs", {})
+    assert "verify" in jobs and "verify-css" in jobs and "deploy" in jobs
+    for readonly_job_name in ("verify", "verify-css"):
+        readonly_job = jobs[readonly_job_name]
+        assert "permissions" not in readonly_job or readonly_job["permissions"] == {
+            "contents": "read"
+        }
+
+    deploy_job = jobs["deploy"]
+    deploy_needs = _normalize_job_needs(deploy_job.get("needs"))
+    assert set(deploy_needs) == {"verify", "verify-css"}
+    deploy_if = str(deploy_job.get("if", ""))
+    assert "github.event_name == 'push'" in deploy_if
+    assert "github.event_name == 'workflow_dispatch'" in deploy_if
+    assert "refs/heads/main" in deploy_if
+    assert deploy_job.get("permissions") == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+
+    build_steps = [
+        step
+        for step in jobs["verify"].get("steps", [])
+        if step.get("name")
+        == "Build static export, audit bundle URLs, and generate SHA-256 manifest"
+    ]
+    assert len(build_steps) == 1
+    build_step = build_steps[0]
+    build_env = build_step.get("env", {})
+    assert isinstance(build_env, dict)
+    assert build_env.get("EVENT_NAME") == "${{ github.event_name }}"
+
+    build_run = str(build_step.get("run", ""))
+    expected_guard = (
+        'if [ "$EVENT_NAME" != "pull_request" ] '
+        '&& [ -z "${CONFIGURED_API_URL:-}" ]; then'
+    )
+    assert expected_guard in build_run
+    assert 'export NEXT_PUBLIC_API_URL="${CONFIGURED_API_URL:-/}"' in build_run
+    assert "http://localhost:8000" in build_run
+
+    # Behavioral check: verify the URL validation prologue from the build step.
+    prologue, sep, _ = build_run.partition("\nnpm run build")
+    assert sep, "Expected 'npm run build' in verify build step"
+    probe_script = f'{prologue}\nprintf "%s\\n" "$NEXT_PUBLIC_API_URL"\n'
+
+    pr_empty = subprocess.run(
+        ["bash", "-c", probe_script],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "EVENT_NAME": "pull_request",
+            "CONFIGURED_API_URL": "",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pr_empty.returncode == 0, pr_empty.stderr
+    assert pr_empty.stdout.strip() == "/"
+
+    pr_localhost = subprocess.run(
+        ["bash", "-c", probe_script],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "EVENT_NAME": "pull_request",
+            "CONFIGURED_API_URL": "http://localhost:8000",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pr_localhost.returncode != 0
+
+    for release_event in ("push", "workflow_dispatch"):
+        missing_url = subprocess.run(
+            ["bash", "-c", probe_script],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "EVENT_NAME": release_event,
+                "CONFIGURED_API_URL": "",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert missing_url.returncode != 0
+
+        valid_url = subprocess.run(
+            ["bash", "-c", probe_script],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "EVENT_NAME": release_event,
+                "CONFIGURED_API_URL": "https://coffee-backend.example.com",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert valid_url.returncode == 0, valid_url.stderr
+        assert valid_url.stdout.strip() == "https://coffee-backend.example.com"
 
 
 @pytest.mark.parametrize(
@@ -1374,3 +1520,31 @@ def test_deploy_backend_workflow_invokes_shared_release_verifier():
     assert run_script.index("check-jsonschema") < run_script.index(
         "python scripts/verify_release_configs.py"
     )
+
+
+def test_pre_commit_python_hooks_cover_backend_and_scripts():
+    if not PRE_COMMIT_CONFIG_PATH.exists():
+        pytest.skip(
+            ".pre-commit-config.yaml excluded from standalone container context"
+        )
+
+    cfg = yaml.safe_load(PRE_COMMIT_CONFIG_PATH.read_text())
+    assert isinstance(cfg, dict)
+
+    hooks_by_id: dict[str, dict[str, object]] = {}
+    for repo in cfg.get("repos", []):
+        for hook in repo.get("hooks", []):
+            hook_id = hook.get("id")
+            if isinstance(hook_id, str):
+                hooks_by_id[hook_id] = hook
+
+    for hook_id in ("ruff", "ruff-format", "mypy"):
+        assert hook_id in hooks_by_id, f"Missing pre-commit hook {hook_id!r}"
+        files_pattern = str(hooks_by_id[hook_id].get("files", ""))
+        assert files_pattern == "^(backend|scripts)/", (
+            f"Pre-commit hook {hook_id!r} must cover backend/ and scripts/, "
+            f"got {files_pattern!r}"
+        )
+        assert re.search(files_pattern, "backend/app/main.py") is not None
+        assert re.search(files_pattern, "scripts/verify_release_configs.py") is not None
+        assert re.search(files_pattern, "frontend/pages/index.tsx") is None
