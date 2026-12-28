@@ -11,6 +11,8 @@ import httpx
 import pytest
 from fastapi.routing import APIRoute
 from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -29,7 +31,7 @@ if get_configured_database_url() is None:
     os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-concurrency-tests")
 
-from app import auth, models  # noqa: E402
+from app import auth, models, sales_rollups  # noqa: E402
 from app.main import app  # noqa: E402
 from app.websockets import flush_broadcast_queue, sio  # noqa: E402
 
@@ -749,6 +751,198 @@ def test_sync_routes_and_auth_continue_working_unchanged(pooled_db):
 
             del_u = await client.delete(f"/users/{new_uid}", headers=manager_headers)
             assert del_u.status_code == 200
+
+            assert test_engine.pool.checkedout() == 0
+
+    _run_async(_run())
+
+
+def test_inventory_duplicate_rename_returns_400_and_same_name_update_succeeds(
+    pooled_db, monkeypatch
+):
+    """Duplicate rename returns 400; keeping the same name succeeds."""
+    test_engine, TestSessionLocal = pooled_db
+    headers = auth_headers("manager")
+
+    emitted: list[tuple[str, Any]] = []
+
+    async def fake_emit(event_name, data=None, **kwargs):
+        emitted.append((event_name, data))
+
+    monkeypatch.setattr(sio, "emit", fake_emit)
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            # Renaming Coffee 1 to Coffee 2 fails with 400 and emits no broadcast
+            dup_resp = await client.put(
+                "/inventory/1",
+                json={"name": "Coffee 2", "price": 4.25, "stock": 50},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert dup_resp.status_code == 400
+            assert dup_resp.json()["detail"] == "Product name already exists"
+            assert emitted == []
+
+            # Verify DB row was not modified
+            db = TestSessionLocal()
+            try:
+                p1 = db.get(models.Product, 1)
+                assert p1 is not None
+                assert p1.name == "Coffee 1"
+                assert p1.stock == 100
+            finally:
+                db.close()
+
+            # Updating Coffee 1 while keeping its own name succeeds
+            same_name_resp = await client.put(
+                "/inventory/1",
+                json={"name": "Coffee 1", "price": 4.5, "stock": 75},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert same_name_resp.status_code == 200
+            body = same_name_resp.json()
+            assert body == {
+                "id": 1,
+                "name": "Coffee 1",
+                "price": 4.5,
+                "stock": 75,
+            }
+            assert emitted == [
+                (
+                    "stock_update",
+                    {"updated": [body], "deleted_ids": []},
+                )
+            ]
+
+            assert test_engine.pool.checkedout() == 0
+
+    _run_async(_run())
+
+
+def test_inventory_create_and_update_rollback_on_integrity_error(
+    pooled_db, monkeypatch
+):
+    """IntegrityError on create/update rolls back and returns HTTP 400."""
+    test_engine, TestSessionLocal = pooled_db
+    headers = auth_headers("manager")
+
+    emitted: list[tuple[str, Any]] = []
+    rollup_calls: list[dict[str, Any]] = []
+    rollback_count = 0
+
+    async def fake_emit(event_name, data=None, **kwargs):
+        emitted.append((event_name, data))
+
+    orig_enqueue = sales_rollups.enqueue_product_price_change
+
+    def spy_enqueue(db, **kwargs):
+        rollup_calls.append(kwargs)
+        return orig_enqueue(db, **kwargs)
+
+    orig_rollback = Session.rollback
+
+    def spy_rollback(self):
+        nonlocal rollback_count
+        rollback_count += 1
+        return orig_rollback(self)
+
+    monkeypatch.setattr(sio, "emit", fake_emit)
+    monkeypatch.setattr(sales_rollups, "enqueue_product_price_change", spy_enqueue)
+    monkeypatch.setattr(Session, "rollback", spy_rollback)
+
+    orig_flush = Session.flush
+    orig_commit = Session.commit
+    fail_mode: dict[str, str | None] = {"target": None}
+
+    def failing_flush(self, objects=None):
+        if fail_mode["target"] == "flush":
+            raise IntegrityError(
+                "INSERT/UPDATE products", {}, Exception("UNIQUE constraint failed")
+            )
+        return orig_flush(self, objects=objects)
+
+    def failing_commit(self):
+        if fail_mode["target"] == "commit":
+            raise IntegrityError(
+                "COMMIT products", {}, Exception("UNIQUE constraint failed")
+            )
+        return orig_commit(self)
+
+    monkeypatch.setattr(Session, "flush", failing_flush)
+    monkeypatch.setattr(Session, "commit", failing_commit)
+
+    async def _run():
+        nonlocal rollback_count
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            # 1. IntegrityError on create flush -> rollback + 400 + no broadcast
+            rollback_count = 0
+            fail_mode["target"] = "flush"
+            create_resp = await client.post(
+                "/inventory/",
+                json={"name": "Race Espresso", "price": 4.0, "stock": 12},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert create_resp.status_code == 400
+            assert create_resp.json()["detail"] == "Product name already exists"
+            assert rollback_count >= 1
+            assert emitted == []
+
+            # 2. IntegrityError on update flush -> rollback + 400 + no rollup/broadcast
+            rollback_count = 0
+            rollup_calls.clear()
+            fail_mode["target"] = "flush"
+            update_flush_resp = await client.put(
+                "/inventory/1",
+                json={"name": "Race Rename", "price": 9.99, "stock": 5},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert update_flush_resp.status_code == 400
+            assert update_flush_resp.json()["detail"] == "Product name already exists"
+            assert rollback_count >= 1
+            assert rollup_calls == []
+            assert emitted == []
+
+            # 3. IntegrityError on update commit -> rollback + 400 + no broadcast
+            rollback_count = 0
+            fail_mode["target"] = "commit"
+            update_commit_resp = await client.put(
+                "/inventory/1",
+                json={"name": "Race Commit Rename", "price": 8.88, "stock": 4},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert update_commit_resp.status_code == 400
+            assert update_commit_resp.json()["detail"] == "Product name already exists"
+            assert rollback_count >= 1
+            assert emitted == []
+
+            fail_mode["target"] = None
+
+            # Verify DB remained untouched after all rollbacks
+            db = TestSessionLocal()
+            try:
+                p1 = db.get(models.Product, 1)
+                assert p1 is not None
+                assert p1.name == "Coffee 1"
+                assert p1.stock == 100
+                race_created = (
+                    db.query(models.Product)
+                    .filter(models.Product.name == "Race Espresso")
+                    .first()
+                )
+                assert race_created is None
+            finally:
+                db.close()
 
             assert test_engine.pool.checkedout() == 0
 

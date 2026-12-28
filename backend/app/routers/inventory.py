@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select, tuple_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, database, models, sales_rollups, schemas
@@ -23,9 +24,6 @@ from app.pagination import (
 )
 from app.pagination import (
     MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
-)
-from app.pagination import (
-    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
 from app.pagination import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
@@ -75,11 +73,15 @@ def _create_inventory_item_sync(
             raise HTTPException(400, "Product name already exists")
 
         product = models.Product(**product_in.model_dump())
-        db.add(product)
-        db.flush()
-        product_out = _to_product_out(product)
-        stock_delta = _serialize_stock_delta(updated=[product_out], deleted_ids=[])
-        db.commit()
+        try:
+            db.add(product)
+            db.flush()
+            product_out = _to_product_out(product)
+            stock_delta = _serialize_stock_delta(updated=[product_out], deleted_ids=[])
+            db.commit()
+        except IntegrityError as err:
+            db.rollback()
+            raise HTTPException(400, "Product name already exists") from err
         return product_out, stock_delta
 
 
@@ -102,21 +104,34 @@ def _update_inventory_sync(
         if not product:
             raise HTTPException(404, "Product not found")
 
+        existing = db.scalars(
+            select(models.Product).where(
+                models.Product.name == product_update.name,
+                models.Product.id != product_id,
+            )
+        ).first()
+        if existing:
+            raise HTTPException(400, "Product name already exists")
+
         old_price = float(product.price)
         product.name = product_update.name
         product.price = product_update.price
         product.stock = product_update.stock
 
-        db.flush()
-        sales_rollups.enqueue_product_price_change(
-            db,
-            product_id=product_id,
-            old_price=old_price,
-            new_price=float(product.price),
-        )
-        product_out = _to_product_out(product)
-        stock_delta = _serialize_stock_delta(updated=[product_out], deleted_ids=[])
-        db.commit()
+        try:
+            db.flush()
+            sales_rollups.enqueue_product_price_change(
+                db,
+                product_id=product_id,
+                old_price=old_price,
+                new_price=float(product.price),
+            )
+            product_out = _to_product_out(product)
+            stock_delta = _serialize_stock_delta(updated=[product_out], deleted_ids=[])
+            db.commit()
+        except IntegrityError as err:
+            db.rollback()
+            raise HTTPException(400, "Product name already exists") from err
         return product_out, stock_delta
 
 
