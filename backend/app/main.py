@@ -25,10 +25,8 @@ from .db_bootstrap import (
 )
 from .routers import auth as auth_router
 from .routers import dashboard, inventory, orders, reports, users
-from .sales_rollups import (
-    start_rollup_worker,
-    stop_rollup_worker,
-)
+from .sales_rollups import start_rollup_worker, stop_rollup_worker
+from .telemetry import init_telemetry, shutdown_telemetry
 from .websockets import (
     init_websockets,
     start_broadcast_worker,
@@ -60,6 +58,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await stop_rollup_worker()
         await stop_broadcast_worker()
         await asyncio.to_thread(shutdown_password_executor)
+        await asyncio.to_thread(shutdown_telemetry)
 
 
 app = FastAPI(
@@ -93,3 +92,4 @@ app.include_router(reports.router, prefix="/reports", tags=["Reports"])
 app.include_router(users.router, prefix="/users", tags=["Users"])
 
 init_websockets(app)
+init_telemetry(app, engine, service_version=app.version)
