@@ -1907,6 +1907,7 @@ export default function Orders() {
           onClose={handleCloseModal}
           onUpdateStatus={updateOrderStatus}
           onCancel={cancelOrder}
+          fallbackFocusTarget={buildCancelFocusTargets(selected.id, orders)}
         />
       )}
 

@@ -1,5 +1,6 @@
 'use client'
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { FocusHandoffTarget, useFocusHandoff } from '../hooks/useFocusHandoff'
 import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import api from '../lib/api'
 import { formatCurrency, OrderDetail, OrderSummary } from '../lib/orderState'
@@ -17,6 +18,7 @@ type OrderDetailModalProps = {
     status: 'in_progress' | 'completed'
   ) => Promise<OrderDetail | null | void>
   onCancel?: (id: number) => Promise<void> | void
+  fallbackFocusTarget?: FocusHandoffTarget
 }
 
 export default function OrderDetailModal({
@@ -24,11 +26,20 @@ export default function OrderDetailModal({
   onClose,
   onUpdateStatus,
   onCancel,
+  fallbackFocusTarget,
 }: OrderDetailModalProps) {
   const titleId = useId()
   const detailRequest = useLatestRequest()
+  const { prepareFocusHandoff } = useFocusHandoff()
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null)
+  const startButtonRef = useRef<HTMLButtonElement | null>(null)
+  const completeButtonRef = useRef<HTMLButtonElement | null>(null)
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null)
   const [retryCount, setRetryCount] = useState(0)
-  const [isMutating, setIsMutating] = useState(false)
+  const [pendingAction, setPendingAction] = useState<
+    'start' | 'complete' | 'cancel' | null
+  >(null)
+  const isMutating = pendingAction !== null
   const [state, setState] = useState<{
     orderId: number | null
     detail: OrderDetail | null
@@ -115,7 +126,16 @@ export default function OrderDetailModal({
 
   const handleTransition = async (nextStatus: 'in_progress' | 'completed') => {
     if (!onUpdateStatus || isMutating) return
-    setIsMutating(true)
+    const action = nextStatus === 'in_progress' ? 'start' : 'complete'
+    const originRef =
+      nextStatus === 'in_progress' ? startButtonRef : completeButtonRef
+    const handoff = prepareFocusHandoff(
+      originRef,
+      nextStatus === 'in_progress'
+        ? [completeButtonRef, closeButtonRef]
+        : closeButtonRef
+    )
+    setPendingAction(action)
     try {
       const updated = await onUpdateStatus(order.id, nextStatus)
       if (updated && updated.id === order.id) {
@@ -126,17 +146,20 @@ export default function OrderDetailModal({
         )
       }
     } finally {
-      setIsMutating(false)
+      setPendingAction(null)
+      handoff.commit()
     }
   }
 
   const handleCancel = async () => {
     if (!onCancel || isMutating) return
-    setIsMutating(true)
+    const handoff = prepareFocusHandoff(cancelButtonRef, closeButtonRef)
+    setPendingAction('cancel')
     try {
       await onCancel(order.id)
     } finally {
-      setIsMutating(false)
+      setPendingAction(null)
+      handoff.commit()
     }
   }
 
@@ -146,6 +169,7 @@ export default function OrderDetailModal({
     <Dialog
       open={Boolean(order)}
       onOpenChange={onClose}
+      fallbackFocusTarget={fallbackFocusTarget}
       aria-labelledby={titleId}
     >
       <div className="flex flex-col items-start gap-2 min-w-0 break-words">
@@ -209,14 +233,16 @@ export default function OrderDetailModal({
           </>
         )}
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button type="button" onClick={onClose}>
+          <Button ref={closeButtonRef} type="button" onClick={onClose}>
             Close
           </Button>
           {displayStatus === 'pending' && onUpdateStatus && (
             <Button
+              ref={startButtonRef}
               type="button"
               contextLabel={contextLabel}
-              disabled={isMutating}
+              isLoading={pendingAction === 'start'}
+              disabled={isMutating && pendingAction !== 'start'}
               className="disabled:opacity-50"
               onClick={() => handleTransition('in_progress')}
             >
@@ -225,9 +251,11 @@ export default function OrderDetailModal({
           )}
           {displayStatus === 'in_progress' && onUpdateStatus && (
             <Button
+              ref={completeButtonRef}
               type="button"
               contextLabel={contextLabel}
-              disabled={isMutating}
+              isLoading={pendingAction === 'complete'}
+              disabled={isMutating && pendingAction !== 'complete'}
               className="disabled:opacity-50"
               onClick={() => handleTransition('completed')}
             >
@@ -237,10 +265,12 @@ export default function OrderDetailModal({
           {(displayStatus === 'pending' || displayStatus === 'in_progress') &&
             onCancel && (
               <Button
+                ref={cancelButtonRef}
                 type="button"
                 variant="destructive"
                 contextLabel={contextLabel}
-                disabled={isMutating}
+                isLoading={pendingAction === 'cancel'}
+                disabled={isMutating && pendingAction !== 'cancel'}
                 className="disabled:opacity-50"
                 onClick={handleCancel}
               >
