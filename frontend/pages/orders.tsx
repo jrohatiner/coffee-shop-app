@@ -889,6 +889,8 @@ export default function Orders() {
   const [isOrdersLoading, setIsOrdersLoading] = useState<boolean>(true)
   const [ordersError, setOrdersError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [selectedOrderSnapshot, setSelectedOrderSnapshot] =
+    useState<OrderSummary | null>(null)
   const [pendingCancelOrder, setPendingCancelOrder] =
     useState<OrderSummary | null>(null)
   const [isCancelling, setIsCancelling] = useState<boolean>(false)
@@ -1082,6 +1084,14 @@ export default function Orders() {
         hasMore: ordersPaginationStateRef.current.hasMore,
       }
       const updatedId = extractOrderId(payload)
+      const record =
+        payload && typeof payload === 'object'
+          ? (payload as Record<string, unknown>)
+          : null
+      const nextStatus =
+        typeof record?.status === 'string' && record.status
+          ? record.status
+          : null
 
       let remoteHandoff: FocusHandoffHandle | null = null
       if (
@@ -1116,6 +1126,13 @@ export default function Orders() {
         ordersRef.current = next
         return next
       })
+      if (updatedId !== null && nextStatus !== null) {
+        setSelectedOrderSnapshot((prev) =>
+          prev && prev.id === updatedId && prev.status !== nextStatus
+            ? { ...prev, status: nextStatus }
+            : prev
+        )
+      }
 
       remoteHandoff?.commit()
     },
@@ -1166,6 +1183,21 @@ export default function Orders() {
         ordersRef.current = next
         return next
       })
+      if (cancelledId !== null) {
+        const record =
+          payload && typeof payload === 'object'
+            ? (payload as Record<string, unknown>)
+            : null
+        const nextStatus =
+          typeof record?.status === 'string' && record.status
+            ? record.status
+            : 'cancelled'
+        setSelectedOrderSnapshot((prev) =>
+          prev && prev.id === cancelledId && prev.status !== nextStatus
+            ? { ...prev, status: nextStatus }
+            : prev
+        )
+      }
 
       remoteHandoff?.commit()
     },
@@ -1687,10 +1719,12 @@ export default function Orders() {
 
   const handleSelectOrder = useCallback((order: OrderSummary) => {
     setSelectedId(order.id)
+    setSelectedOrderSnapshot(order)
   }, [])
 
   const handleCloseModal = useCallback(() => {
     setSelectedId(null)
+    setSelectedOrderSnapshot(null)
   }, [])
 
   const handleStatusFilterChange = useCallback(
@@ -1771,13 +1805,11 @@ export default function Orders() {
     advanceOrdersPage(resolvedCursor)
   }, [advanceOrdersPage, ordersPaginationStateRef, prepareFocusHandoff])
 
-  const selected = useMemo(
-    () =>
-      selectedId !== null
-        ? (orders.find((o) => o.id === selectedId) ?? null)
-        : null,
-    [orders, selectedId]
-  )
+  const selected = useMemo<OrderSummary | null>(() => {
+    if (selectedId === null) return null
+    const liveMatch = orders.find((o) => o.id === selectedId)
+    return liveMatch ?? selectedOrderSnapshot
+  }, [orders, selectedId, selectedOrderSnapshot])
 
   if (!user) return null
 
