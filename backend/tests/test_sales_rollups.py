@@ -1422,6 +1422,7 @@ def test_reverting_price_edits_skip_history_scan_with_and_without_interleaved_or
 
 def test_batched_products_daily_quantities_sql_dialects_indexes_and_chunking(
     rollup_env,
+    tmp_path,
 ):
     engine, SessionLocal, _ = rollup_env
 
@@ -1447,7 +1448,11 @@ def test_batched_products_daily_quantities_sql_dialects_indexes_and_chunking(
     compiled_sqlite = sqlite_stmt.compile(
         dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
     )
-    with engine.connect() as conn:
+    explain_db_file = tmp_path / "explain_batched_products.db"
+    with (
+        isolated_sqlite_env(f"sqlite:///{explain_db_file}") as (sqlite_engine, _),
+        sqlite_engine.connect() as conn,
+    ):
         plan_rows = conn.execute(
             text(f"EXPLAIN QUERY PLAN {compiled_sqlite}")
         ).fetchall()
