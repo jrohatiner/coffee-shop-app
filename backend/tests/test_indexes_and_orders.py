@@ -86,7 +86,7 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
         "sales_rollup_outbox",
     }
 
-    expected_indexes_by_table = {
+    expected_indexes_by_table: dict[str, dict[str, tuple[str, ...]]] = {
         "users": {
             "ix_users_username": ("username",),
         },
@@ -132,6 +132,9 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
         "ix_sales_reports_id",
     }
 
+    if engine.dialect.name == "postgresql":
+        expected_indexes_by_table["products"]["ix_products_name_trgm"] = ("name",)
+
     total_indexes = 0
     for table_name, expected_by_name in expected_indexes_by_table.items():
         actual_by_name = {
@@ -142,7 +145,8 @@ def test_fresh_database_has_all_secondary_btree_indexes(db_env):
         assert retired_legacy_indexes.isdisjoint(actual_by_name)
         total_indexes += len(actual_by_name)
 
-    assert total_indexes == 11
+    expected_total = 12 if engine.dialect.name == "postgresql" else 11
+    assert total_indexes == expected_total
 
 
 def test_existing_database_receives_missing_indexes_on_startup(tmp_path):

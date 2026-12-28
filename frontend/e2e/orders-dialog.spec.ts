@@ -231,7 +231,7 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
     await expect(closeButton).toBeFocused()
     await expect(closeButton).toHaveClass(/hover:bg-surface-hover/)
 
-    // Verify p-0 on <dialog> and backdrop:bg-black/30 on ::backdrop
+    // Verify p-0 on <dialog> and backdrop:bg-surface-backdrop (~rgba(0, 0, 0, 0.3)) on ::backdrop
     const styles = await dialog.evaluate((el) => {
       const dialogStyle = window.getComputedStyle(el)
       const backdropStyle = window.getComputedStyle(el, '::backdrop')
@@ -241,7 +241,19 @@ test.describe('Orders page OrderDetailModal accessibility & keyboard navigation'
       }
     })
     expect(styles.padding).toBe('0px')
-    expect(styles.backdropBg).toBe('rgba(0, 0, 0, 0.3)')
+    // Tailwind's color-mix() token wrapper serializes as color(srgb 0 0 0 / 0.301961) in Chromium
+    const rgbaMatch = styles.backdropBg.match(
+      /^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/
+    )
+    const srgbMatch = styles.backdropBg.match(
+      /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\/\s*([\d.]+)\)$/
+    )
+    expect(rgbaMatch || srgbMatch).not.toBeNull()
+    const match = (rgbaMatch ?? srgbMatch)!
+    expect(Number(match[1])).toBe(0)
+    expect(Number(match[2])).toBe(0)
+    expect(Number(match[3])).toBe(0)
+    expect(Number(match[4])).toBeCloseTo(0.3, 2)
   })
 
   test('traps Tab and Shift+Tab focus within the open modal and prevents focusing background controls', async ({
