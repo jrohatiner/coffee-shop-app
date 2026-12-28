@@ -59,6 +59,25 @@ function countOccurrences(commands: string[], pattern: RegExp): number {
   return commands.filter((cmd) => pattern.test(cmd)).length
 }
 
+function extractYamlSection(
+  yamlText: string,
+  startMarker: string,
+  endMarker?: string
+): string {
+  const startIndex = yamlText.indexOf(startMarker)
+  assert.notEqual(
+    startIndex,
+    -1,
+    `Expected marker "${startMarker}" to exist in YAML`
+  )
+  const endIndex = endMarker
+    ? yamlText.indexOf(endMarker, startIndex + startMarker.length)
+    : -1
+  return endIndex === -1
+    ? yamlText.slice(startIndex)
+    : yamlText.slice(startIndex, endIndex)
+}
+
 function assertSingleLintPass(
   workflowText: string,
   scripts: Record<string, string>

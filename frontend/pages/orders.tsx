@@ -913,10 +913,11 @@ export default function Orders() {
     page,
     currentCursor,
     hasMore,
-    nextCursor,
+    stateRef: ordersPaginationStateRef,
     applyHeaders: applyOrdersPaginationHeaders,
     clearPageMeta: clearOrdersPaginationMeta,
     setHasMore,
+    clearNextCursor,
     reset: resetOrdersPagination,
     rewindPage: rewindOrdersPage,
     advancePage: advanceOrdersPage,
@@ -936,6 +937,7 @@ export default function Orders() {
   const cancelButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
   const confirmCancelButtonRef = useRef<HTMLButtonElement>(null)
   const isCancellingRef = useRef(false)
+  const isAdvancingPageRef = useRef(false)
   const paginationHandoffRef = useRef<FocusHandoffHandle | null>(null)
   const activeCancelHandoffIdsRef = useRef<Set<number>>(new Set())
   const activeUpdateHandoffIdsRef = useRef<Set<number>>(new Set())
@@ -1034,7 +1036,6 @@ export default function Orders() {
     statusFilter,
     dateFilter,
     hasMore,
-    nextCursor,
   })
   viewStateRef.current = {
     page,
@@ -1042,12 +1043,15 @@ export default function Orders() {
     statusFilter,
     dateFilter,
     hasMore,
-    nextCursor,
   }
 
   const applyCreatedOrder = useCallback(
     (payload: unknown) => {
-      const view = viewStateRef.current
+      const view = {
+        ...viewStateRef.current,
+        page: ordersPaginationStateRef.current.page,
+        hasMore: ordersPaginationStateRef.current.hasMore,
+      }
       const summary = toOrderSummary(payload)
       if (
         summary &&
@@ -1059,6 +1063,7 @@ export default function Orders() {
         !ordersRef.current.some((o) => o.id === summary.id)
       ) {
         setHasMore(true)
+        clearNextCursor()
       }
       setOrders((prev) => {
         const next = reconcileCreatedOrder(prev, payload, view)
@@ -1066,12 +1071,16 @@ export default function Orders() {
         return next
       })
     },
-    [setHasMore]
+    [clearNextCursor, ordersPaginationStateRef, setHasMore]
   )
 
   const applyUpdatedOrder = useCallback(
     (payload: unknown) => {
-      const view = viewStateRef.current
+      const view = {
+        ...viewStateRef.current,
+        page: ordersPaginationStateRef.current.page,
+        hasMore: ordersPaginationStateRef.current.hasMore,
+      }
       const updatedId = extractOrderId(payload)
 
       let remoteHandoff: FocusHandoffHandle | null = null
@@ -1089,6 +1098,19 @@ export default function Orders() {
         )
       }
 
+      const prevOrders = ordersRef.current
+      const nextOrders = reconcileUpdatedOrder(prevOrders, payload, view)
+      if (
+        view.page === 1 &&
+        prevOrders.length >= view.pageSize &&
+        updatedId !== null &&
+        !prevOrders.some((o) => o.id === updatedId) &&
+        nextOrders.some((o) => o.id === updatedId)
+      ) {
+        setHasMore(true)
+        clearNextCursor()
+      }
+
       setOrders((prev) => {
         const next = reconcileUpdatedOrder(prev, payload, view)
         ordersRef.current = next
@@ -1097,12 +1119,22 @@ export default function Orders() {
 
       remoteHandoff?.commit()
     },
-    [buildCancelFocusTargets, prepareFocusHandoff]
+    [
+      buildCancelFocusTargets,
+      clearNextCursor,
+      ordersPaginationStateRef,
+      prepareFocusHandoff,
+      setHasMore,
+    ]
   )
 
   const applyCancelledOrder = useCallback(
     (payload: unknown) => {
-      const view = viewStateRef.current
+      const view = {
+        ...viewStateRef.current,
+        page: ordersPaginationStateRef.current.page,
+        hasMore: ordersPaginationStateRef.current.hasMore,
+      }
       const cancelledId = extractOrderId(payload)
 
       let remoteHandoff: FocusHandoffHandle | null = null
@@ -1116,6 +1148,19 @@ export default function Orders() {
         )
       }
 
+      const prevOrders = ordersRef.current
+      const nextOrders = reconcileCancelledOrder(prevOrders, payload, view)
+      if (
+        view.page === 1 &&
+        prevOrders.length >= view.pageSize &&
+        cancelledId !== null &&
+        !prevOrders.some((o) => o.id === cancelledId) &&
+        nextOrders.some((o) => o.id === cancelledId)
+      ) {
+        setHasMore(true)
+        clearNextCursor()
+      }
+
       setOrders((prev) => {
         const next = reconcileCancelledOrder(prev, payload, view)
         ordersRef.current = next
@@ -1124,7 +1169,13 @@ export default function Orders() {
 
       remoteHandoff?.commit()
     },
-    [buildCancelFocusTargets, prepareFocusHandoff]
+    [
+      buildCancelFocusTargets,
+      clearNextCursor,
+      ordersPaginationStateRef,
+      prepareFocusHandoff,
+      setHasMore,
+    ]
   )
 
   const applyStockDelta = useCallback((delta: StockDelta) => {
@@ -1155,7 +1206,7 @@ export default function Orders() {
         .get('/orders/', { params, signal })
         .then((r) => {
           settle()
-          if (!isCurrent()) return
+          if (!isCurrent()) return false
           if (!Array.isArray(r?.data)) {
             ordersRef.current = []
             setOrders([])
@@ -1166,7 +1217,7 @@ export default function Orders() {
               paginationHandoffRef.current.commit()
               paginationHandoffRef.current = null
             }
-            return
+            return false
           }
           const data: OrderSummary[] = r.data
           ordersRef.current = data
@@ -1178,13 +1229,14 @@ export default function Orders() {
             paginationHandoffRef.current.commit()
             paginationHandoffRef.current = null
           }
+          return true
         })
         .catch((err: unknown) => {
           settle()
-          if (isCanceledRequest(err) || !isCurrent()) return
+          if (isCanceledRequest(err) || !isCurrent()) return false
           if (getApiErrorStatus(err) === 401) {
             setIsOrdersLoading(false)
-            return
+            return false
           }
           const fallback = 'Failed to load orders'
           const detail = getApiErrorDetail(err, fallback)
@@ -1202,6 +1254,7 @@ export default function Orders() {
             description: 'Failed to load orders',
             variant: 'destructive',
           })
+          return false
         })
     },
     [
@@ -1214,6 +1267,9 @@ export default function Orders() {
       statusFilter,
     ]
   )
+
+  const fetchOrdersRef = useRef(fetchOrders)
+  fetchOrdersRef.current = fetchOrders
 
   const handleRetryOrders = useCallback(() => {
     fetchOrders(true)
@@ -1686,16 +1742,34 @@ export default function Orders() {
     rewindOrdersPage()
   }, [prepareFocusHandoff, rewindOrdersPage])
 
-  const handleNextPage = useCallback(() => {
-    const cursorToUse = viewStateRef.current.nextCursor
-    if (!viewStateRef.current.hasMore || !cursorToUse) return
+  const handleNextPage = useCallback(async () => {
+    if (!ordersPaginationStateRef.current.hasMore || isAdvancingPageRef.current)
+      return
+    let cursorToUse = ordersPaginationStateRef.current.nextCursor
+    if (!cursorToUse) {
+      isAdvancingPageRef.current = true
+      let refreshed = false
+      try {
+        refreshed = await fetchOrdersRef.current()
+        cursorToUse = ordersPaginationStateRef.current.nextCursor
+      } finally {
+        isAdvancingPageRef.current = false
+      }
+      if (
+        !refreshed ||
+        !ordersPaginationStateRef.current.hasMore ||
+        !cursorToUse
+      )
+        return
+    }
+    const resolvedCursor = cursorToUse
     paginationHandoffRef.current?.cancel()
     paginationHandoffRef.current = prepareFocusHandoff(
       nextPageButtonRef,
       () => [prevPageButtonRef, ordersHeadingRef, '#orders-heading']
     )
-    advanceOrdersPage(cursorToUse)
-  }, [advanceOrdersPage, prepareFocusHandoff])
+    advanceOrdersPage(resolvedCursor)
+  }, [advanceOrdersPage, ordersPaginationStateRef, prepareFocusHandoff])
 
   const selected = useMemo(
     () =>

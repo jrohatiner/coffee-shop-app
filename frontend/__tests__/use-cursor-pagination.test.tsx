@@ -86,6 +86,22 @@ describe('useCursorPagination', () => {
     expect(getResult().hasMore).toBe(true)
     expect(getResult().nextCursor).toBeNull()
 
+    act(() => {
+      getResult().applyHeaders(
+        { 'X-Has-More': 'true', 'X-Next-Cursor': 'cursor-stale' },
+        20,
+        20
+      )
+      expect(getResult().stateRef.current.hasMore).toBe(true)
+      expect(getResult().stateRef.current.nextCursor).toBe('cursor-stale')
+      getResult().clearNextCursor()
+      expect(getResult().stateRef.current.hasMore).toBe(true)
+      expect(getResult().stateRef.current.nextCursor).toBeNull()
+    })
+
+    expect(getResult().hasMore).toBe(true)
+    expect(getResult().nextCursor).toBeNull()
+
     unmount()
   })
 
@@ -95,6 +111,7 @@ describe('useCursorPagination', () => {
       applyHeaders: getResult().applyHeaders,
       clearPageMeta: getResult().clearPageMeta,
       setHasMore: getResult().setHasMore,
+      clearNextCursor: getResult().clearNextCursor,
       reset: getResult().reset,
       rewindPage: getResult().rewindPage,
       advancePage: getResult().advancePage,
@@ -173,6 +190,7 @@ describe('useCursorPagination', () => {
     expect(getResult().applyHeaders).toBe(initialActions.applyHeaders)
     expect(getResult().clearPageMeta).toBe(initialActions.clearPageMeta)
     expect(getResult().setHasMore).toBe(initialActions.setHasMore)
+    expect(getResult().clearNextCursor).toBe(initialActions.clearNextCursor)
     expect(getResult().reset).toBe(initialActions.reset)
     expect(getResult().rewindPage).toBe(initialActions.rewindPage)
     expect(getResult().advancePage).toBe(initialActions.advancePage)
