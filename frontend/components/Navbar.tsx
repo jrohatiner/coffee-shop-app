@@ -31,7 +31,7 @@ export default function Navbar() {
   return (
     <nav
       aria-label="Primary"
-      className="bg-white border-b shadow-sm px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+      className="bg-surface-card border-b shadow-sm px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
     >
       <ul className="flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-x-4">
         {navItems.map((item) => {
@@ -41,9 +41,9 @@ export default function Navbar() {
               <Link
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
-                className={`inline-flex items-center min-h-[24px] px-2 py-1.5 rounded-full hover:text-blue-600 ${
+                className={`inline-flex items-center min-h-[24px] px-2 py-1.5 rounded-full hover:text-accent-ink ${
                   active
-                    ? 'bg-blue-50 font-bold text-blue-600 underline underline-offset-4'
+                    ? 'bg-accent-surface font-bold text-accent-ink underline underline-offset-4'
                     : ''
                 }`}
               >

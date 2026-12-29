@@ -1,4 +1,3 @@
-import axios from 'axios'
 import { useRouter } from 'next/router'
 import React, {
   createContext,
@@ -11,7 +10,15 @@ import React, {
 } from 'react'
 import { jwtDecode } from 'jwt-decode'
 import api from '../lib/api'
-import type { UserOut } from '../types/api'
+import {
+  isSessionExpiredRedirectInFlight,
+  registerUnauthorizedNavigator,
+  resetSessionExpiredRedirectState,
+  triggerSessionExpiredRedirect,
+} from '../lib/authRedirect'
+import { getApiErrorStatus, unrefTimer, type UserOut } from '../types/api'
+
+const MAX_TIMEOUT_MS = 0x7fffffff
 
 export type Decoded = {
   exp: number
@@ -141,23 +148,10 @@ export const setAuthToken = (token: string | null): Decoded | null => {
     return null
   }
 
+  resetSessionExpiredRedirectState()
   writeStorageToken(token)
   updateStoreToken(token)
   return decoded
-}
-
-const getErrorStatus = (err: unknown): number | undefined => {
-  if (axios.isAxiosError(err)) {
-    return err.response?.status
-  }
-  if (err && typeof err === 'object' && 'response' in err) {
-    const response = (err as { response?: unknown }).response
-    if (response && typeof response === 'object' && 'status' in response) {
-      const status = (response as { status?: unknown }).status
-      if (typeof status === 'number') return status
-    }
-  }
-  return undefined
 }
 
 export const resolveLegacyTokenClaims = (
@@ -188,7 +182,7 @@ export const resolveLegacyTokenClaims = (
       return enriched
     })
     .catch((err: unknown) => {
-      if (getErrorStatus(err) === 401) {
+      if (getApiErrorStatus(err) === 401) {
         if (storeToken === rawToken || readStorageToken() === rawToken) {
           clearAuthToken()
         }
@@ -241,12 +235,16 @@ const syncAuthStoreFromStorage = (
 
 type AuthContextValue = {
   user: Decoded | null
+  token: string | null
   hydrated: boolean
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
+  const router = useRouter()
+  const routerRef = useRef(router)
+  routerRef.current = router
   const [hydrated, setHydrated] = useState(false)
   const [, setLegacyVersion] = useState(0)
   const rawToken = useSyncExternalStore(
@@ -254,6 +252,15 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     getAuthStoreSnapshot,
     getServerAuthStoreSnapshot
   )
+
+  useEffect(() => {
+    return registerUnauthorizedNavigator(
+      (targetUrl) => {
+        routerRef.current?.push(targetUrl)
+      },
+      () => routerRef.current?.asPath ?? routerRef.current?.pathname ?? null
+    )
+  }, [])
 
   useEffect(() => {
     syncAuthStoreFromStorage()
@@ -295,6 +302,58 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }, [])
 
   const decodedToken = hydrated ? decodeValidCachedToken(rawToken) : null
+  const tokenExp = decodedToken?.exp ?? null
+
+  useEffect(() => {
+    if (!hydrated || !rawToken || tokenExp === null) {
+      return
+    }
+
+    const expMs = tokenExp * 1000
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let cancelled = false
+
+    const expireSession = () => {
+      if (cancelled) return
+      if (storeToken !== rawToken && readStorageToken() !== rawToken) {
+        return
+      }
+      clearAuthToken()
+      triggerSessionExpiredRedirect(
+        routerRef.current?.asPath ?? routerRef.current?.pathname ?? null
+      )
+    }
+
+    const scheduleExpiryCheck = () => {
+      const remainingMs = expMs - Date.now()
+      if (remainingMs <= 0) {
+        expireSession()
+        return
+      }
+      timer = setTimeout(
+        () => {
+          if (cancelled) return
+          if (expMs - Date.now() <= 0) {
+            expireSession()
+          } else {
+            scheduleExpiryCheck()
+          }
+        },
+        Math.min(remainingMs, MAX_TIMEOUT_MS)
+      )
+      unrefTimer(timer)
+    }
+
+    scheduleExpiryCheck()
+
+    return () => {
+      cancelled = true
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+    }
+  }, [hydrated, rawToken, tokenExp])
+
   const needsLegacyLookup =
     hydrated &&
     rawToken !== null &&
@@ -316,10 +375,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   const isRoleReady = hydrated && !needsLegacyLookup
   const user = isRoleReady ? decodedToken : null
+  const token = isRoleReady && decodedToken ? rawToken : null
 
   const contextValue = useMemo<AuthContextValue>(
-    () => ({ user, hydrated: isRoleReady }),
-    [user, isRoleReady]
+    () => ({ user, token, hydrated: isRoleReady }),
+    [user, token, isRoleReady]
   )
 
   return React.createElement(
@@ -327,6 +387,21 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     { value: contextValue },
     children
   )
+}
+
+export const useAuthToken = (): string | null => {
+  const context = useContext(AuthContext)
+  const hasProvider = context !== null
+  const standaloneRawToken = useSyncExternalStore(
+    hasProvider ? subscribeNoop : subscribeAuthStore,
+    hasProvider ? getNoopSnapshot : getStandaloneSnapshot,
+    getServerAuthStoreSnapshot
+  )
+
+  if (hasProvider) {
+    return context.token
+  }
+  return decodeValidCachedToken(standaloneRawToken) ? standaloneRawToken : null
 }
 
 export const useAuthUser = (): Decoded | null => {
@@ -376,7 +451,10 @@ export const useAuth = (): Decoded | null => {
     const reconciled = syncAuthStoreFromStorage()
     if (!reconciled && !hasRedirectedRef.current) {
       hasRedirectedRef.current = true
-      if (routerRef.current?.pathname !== '/login') {
+      if (
+        !isSessionExpiredRedirectInFlight() &&
+        routerRef.current?.pathname !== '/login'
+      ) {
         routerRef.current?.push('/login')
       }
     }

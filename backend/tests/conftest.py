@@ -7,68 +7,92 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-_CONFTEST_DB_FD, _CONFTEST_DB_PATH = tempfile.mkstemp(suffix=".db")
-os.close(_CONFTEST_DB_FD)
+from tests.harness import (  # noqa: E402
+    CONFIGURED_DATABASE_URL_ENV,
+    build_test_engine,
+    override_app_db,
+    reset_test_database,
+)
 
-# Ensure a secure JWT secret and test SQLite database are set for test session
+if CONFIGURED_DATABASE_URL_ENV not in os.environ:
+    os.environ[CONFIGURED_DATABASE_URL_ENV] = (
+        os.environ.get("DATABASE_URL") or ""
+    ).strip()
+
+_EXTERNAL_DATABASE_URL = os.environ[CONFIGURED_DATABASE_URL_ENV] or None
+
+_CONFTEST_DB_PATH: str | None = None
+if _EXTERNAL_DATABASE_URL is None:
+    _CONFTEST_DB_FD, _CONFTEST_DB_PATH = tempfile.mkstemp(suffix=".db")
+    os.close(_CONFTEST_DB_FD)
+    os.environ["DATABASE_URL"] = f"sqlite:///{_CONFTEST_DB_PATH}"
+else:
+    os.environ["DATABASE_URL"] = _EXTERNAL_DATABASE_URL
+
+# Ensure a secure JWT secret is set for the test session
 os.environ["JWT_SECRET"] = "super-secret-test-key-for-auth-tests"
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{_CONFTEST_DB_PATH}")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from app import database as database_module  # noqa: E402
 from app import models  # noqa: E402
 from app.auth import get_password_hash  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
+from app.database import Base  # noqa: E402
 from app.main import app  # noqa: E402
 
-TEST_DATABASE_URL = f"sqlite:///{_CONFTEST_DB_PATH}"
-test_engine = create_engine(
-    TEST_DATABASE_URL, connect_args={"check_same_thread": False}
+_FALLBACK_CONFTEST_URL = (
+    f"sqlite:///{_CONFTEST_DB_PATH}" if _CONFTEST_DB_PATH else "sqlite:///:memory:"
 )
+TEST_DATABASE_URL = database_module._normalize_database_url(
+    _EXTERNAL_DATABASE_URL or _FALLBACK_CONFTEST_URL
+)
+test_engine = build_test_engine(_FALLBACK_CONFTEST_URL)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
+_MANAGER_HASH = get_password_hash("manager123")
+_STAFF_HASH = get_password_hash("staff123")
 
-def override_get_db():
+
+def _ensure_default_users() -> None:
     db = TestingSessionLocal()
     try:
-        yield db
+        changed = False
+        if not db.scalar(select(models.User).filter_by(username="manager")):
+            db.add(
+                models.User(
+                    username="manager",
+                    hashed_password=_MANAGER_HASH,
+                    is_manager=True,
+                )
+            )
+            changed = True
+        if not db.scalar(select(models.User).filter_by(username="staff")):
+            db.add(
+                models.User(
+                    username="staff",
+                    hashed_password=_STAFF_HASH,
+                    is_manager=False,
+                )
+            )
+            changed = True
+        if changed:
+            db.commit()
     finally:
         db.close()
 
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
-    Base.metadata.create_all(bind=test_engine)
-    db = TestingSessionLocal()
-    try:
-        # Seed manager and staff users
-        if not db.query(models.User).filter_by(username="manager").first():
-            db.add(
-                models.User(
-                    username="manager",
-                    hashed_password=get_password_hash("manager123"),
-                    is_manager=True,
-                )
-            )
-        if not db.query(models.User).filter_by(username="staff").first():
-            db.add(
-                models.User(
-                    username="staff",
-                    hashed_password=get_password_hash("staff123"),
-                    is_manager=False,
-                )
-            )
-        db.commit()
-    finally:
-        db.close()
+    reset_test_database(test_engine)
+    _ensure_default_users()
     yield
-    Base.metadata.drop_all(bind=test_engine)
+    if test_engine.dialect.name != "postgresql":
+        Base.metadata.drop_all(bind=test_engine)
     test_engine.dispose()
-    if os.path.exists(_CONFTEST_DB_PATH):
+    if _CONFTEST_DB_PATH and os.path.exists(_CONFTEST_DB_PATH):
         try:
             os.remove(_CONFTEST_DB_PATH)
         except OSError:
@@ -86,37 +110,40 @@ def _preserve_database_bindings():
         yield
     finally:
         database_module.engine = prev_engine
-        if database_module.SessionLocal is prev_session_local and prev_bind is not None:
-            database_module.SessionLocal.configure(bind=prev_bind)
+        database_module.SessionLocal = prev_session_local
+        if prev_bind is not None:
+            prev_session_local.configure(bind=prev_bind)
+
+
+def _cleanup_test_tables(session) -> None:
+    session.rollback()
+    session.execute(delete(models.OrderItem))
+    session.execute(delete(models.Order))
+    session.execute(delete(models.Product))
+    session.execute(delete(models.SalesReport))
+    session.execute(delete(models.SalesRollupOutbox))
+    session.execute(
+        delete(models.User).where(~models.User.username.in_(["manager", "staff"])),
+        execution_options={"synchronize_session": False},
+    )
+    session.commit()
 
 
 @pytest.fixture
 def db_session():
     session = TestingSessionLocal()
+    _cleanup_test_tables(session)
+    _ensure_default_users()
     try:
         yield session
     finally:
-        session.rollback()
-        session.query(models.OrderItem).delete()
-        session.query(models.Order).delete()
-        session.query(models.Product).delete()
-        session.query(models.User).filter(
-            ~models.User.username.in_(["manager", "staff"])
-        ).delete(synchronize_session=False)
-        session.commit()
+        _cleanup_test_tables(session)
         session.close()
 
 
 @pytest.fixture
 def client():
-    had_prev = get_db in app.dependency_overrides
-    prev_override = app.dependency_overrides.get(get_db)
-    app.dependency_overrides[get_db] = override_get_db
-    try:
+    _ensure_default_users()
+    with override_app_db(app, TestingSessionLocal):
         with TestClient(app) as c:
             yield c
-    finally:
-        if had_prev and prev_override is not None:
-            app.dependency_overrides[get_db] = prev_override
-        else:
-            app.dependency_overrides.pop(get_db, None)

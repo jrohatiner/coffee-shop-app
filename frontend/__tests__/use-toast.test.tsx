@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { beforeEach, describe, it, mock } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import Input from '../components/ui/Input'
@@ -20,8 +19,13 @@ import {
 
 describe('use-toast reactive store', () => {
   beforeEach(() => {
-    mock.timers.reset()
     clearToasts()
+    jest.useRealTimers()
+  })
+
+  afterEach(() => {
+    clearToasts()
+    jest.useRealTimers()
   })
 
   it('publishes updates to subscribers and preserves toast({ title, description, variant }) defaults', () => {
@@ -57,7 +61,7 @@ describe('use-toast reactive store', () => {
   })
 
   it('auto-dismisses default toasts after standard duration and destructive toasts after extended duration', () => {
-    mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+    jest.useFakeTimers()
 
     toast({ title: 'Saved', description: 'Latte' })
     toast({
@@ -67,28 +71,28 @@ describe('use-toast reactive store', () => {
     })
     assert.equal(getToastsSnapshot().length, 2)
 
-    mock.timers.tick(DEFAULT_TOAST_DURATION_MS - 1)
+    jest.advanceTimersByTime(DEFAULT_TOAST_DURATION_MS - 1)
     assert.equal(getToastsSnapshot().length, 2)
 
-    mock.timers.tick(1)
+    jest.advanceTimersByTime(1)
     const remaining = getToastsSnapshot()
     assert.equal(remaining.length, 1)
     assert.equal(remaining[0].variant, 'destructive')
 
-    mock.timers.tick(
+    jest.advanceTimersByTime(
       DESTRUCTIVE_TOAST_DURATION_MS - DEFAULT_TOAST_DURATION_MS - 1
     )
     assert.equal(getToastsSnapshot().length, 1)
 
-    mock.timers.tick(1)
+    jest.advanceTimersByTime(1)
     assert.equal(getToastsSnapshot().length, 0)
   })
 
   it('pauses dismissal timers on hover and focus and resumes only after all pause reasons clear', () => {
-    mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+    jest.useFakeTimers()
 
     const created = toast({ title: 'Order created' })
-    mock.timers.tick(2000)
+    jest.advanceTimersByTime(2000)
 
     pauseToast(created.id, 'hover')
     pauseToast(created.id, 'focus')
@@ -98,22 +102,22 @@ describe('use-toast reactive store', () => {
     assert.equal(pausedItem.remainingMs, DEFAULT_TOAST_DURATION_MS - 2000)
 
     // Even after 20 seconds while paused, toast stays visible
-    mock.timers.tick(20000)
+    jest.advanceTimersByTime(20000)
     assert.equal(getToastsSnapshot().length, 1)
 
     // Leaving hover while focus remains inside keeps timer paused
     resumeToast(created.id, 'hover')
-    mock.timers.tick(5000)
+    jest.advanceTimersByTime(5000)
     assert.equal(getToastsSnapshot().length, 1)
     assert.equal(getToastsSnapshot()[0].paused, true)
 
     // Leaving focus resumes remaining 3000ms countdown
     resumeToast(created.id, 'focus')
     assert.equal(getToastsSnapshot()[0].paused, false)
-    mock.timers.tick(2999)
+    jest.advanceTimersByTime(2999)
     assert.equal(getToastsSnapshot().length, 1)
 
-    mock.timers.tick(1)
+    jest.advanceTimersByTime(1)
     assert.equal(getToastsSnapshot().length, 0)
   })
 
@@ -135,12 +139,12 @@ describe('use-toast reactive store', () => {
   })
 
   it('deduplicates identical default status messages within the burst window without suppressing destructive alerts', () => {
-    mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+    jest.useFakeTimers()
 
     toast({ title: 'Inventory Changed' })
-    mock.timers.tick(500)
+    jest.advanceTimersByTime(500)
     toast({ title: 'Inventory Changed' })
-    mock.timers.tick(500)
+    jest.advanceTimersByTime(500)
     toast({ title: 'Inventory Changed' })
 
     // Only one polite status toast should exist during the burst
@@ -156,7 +160,7 @@ describe('use-toast reactive store', () => {
     )
 
     // Advancing past the deduplication window allows a fresh status toast
-    mock.timers.tick(DEDUPE_WINDOW_MS + 10)
+    jest.advanceTimersByTime(DEDUPE_WINDOW_MS + 10)
     toast({ title: 'Inventory Changed' })
     assert.equal(
       getToastsSnapshot().filter((item) => item.title === 'Inventory Changed')
@@ -168,8 +172,8 @@ describe('use-toast reactive store', () => {
 
 describe('Toaster and Input accessibility primitives', () => {
   beforeEach(() => {
-    mock.timers.reset()
     clearToasts()
+    jest.useRealTimers()
   })
 
   it('pre-mounts both assertive alert and polite status live regions even when empty', () => {

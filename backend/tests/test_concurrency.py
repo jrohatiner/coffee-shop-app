@@ -1,22 +1,37 @@
 import asyncio
 import inspect
 import os
+import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.routing import APIRoute
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from tests.harness import (  # noqa: E402
+    auth_headers,
+    bind_app_database,
+    get_configured_database_url,
+    isolated_db_env,
+)
+
 # Ensure module-level create_engine() and JWT config have valid defaults on import
-os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+if get_configured_database_url() is None:
+    os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "super-secret-test-key-for-concurrency-tests")
 
-from app import auth, database, models  # noqa: E402
+from app import auth, models, sales_rollups  # noqa: E402
 from app.main import app  # noqa: E402
 from app.websockets import flush_broadcast_queue, sio  # noqa: E402
 
@@ -36,66 +51,47 @@ def _run_async(coro):
 
 
 @pytest.fixture()
-def pooled_db(tmp_path, monkeypatch):
-    """Bind app.database to a QueuePool(5, 10) SQLite DB matching prod limits."""
+def pooled_db(tmp_path):
+    """Bind app.database to a QueuePool(5, 10) DB honoring DATABASE_URL."""
     db_file = tmp_path / "coffee_test.db"
-    test_engine = create_engine(
+    with isolated_db_env(
         f"sqlite:///{db_file}",
-        connect_args={"check_same_thread": False, "timeout": 30.0},
+        sqlite_connect_args={"timeout": 30.0},
+        sqlite_wal=True,
+        sqlite_synchronous_normal=True,
         poolclass=QueuePool,
         pool_size=5,
         max_overflow=10,
         pool_timeout=1.5,
-    )
-
-    @event.listens_for(test_engine, "connect")
-    def _set_sqlite_pragma(dbapi_conn, _connection_record):
-        cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.close()
-
-    TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-    monkeypatch.setattr(database, "engine", test_engine)
-    monkeypatch.setattr(database, "SessionLocal", TestSessionLocal)
-
-    models.Base.metadata.create_all(bind=test_engine)
-
-    # Seed manager, staff, and sample products
-    db = TestSessionLocal()
-    try:
-        manager = models.User(
-            username="manager",
-            hashed_password=auth.get_password_hash("manager123"),
-            is_manager=True,
-        )
-        staff = models.User(
-            username="staff",
-            hashed_password=auth.get_password_hash("staff123"),
-            is_manager=False,
-        )
-        db.add_all([manager, staff])
-        for idx in range(1, 16):
-            db.add(
-                models.Product(
-                    name=f"Coffee {idx}",
-                    price=3.0 + idx * 0.25,
-                    stock=100,
+    ) as (test_engine, TestSessionLocal):
+        with bind_app_database(test_engine, TestSessionLocal):
+            # Seed manager, staff, and sample products
+            db = TestSessionLocal()
+            try:
+                manager = models.User(
+                    username="manager",
+                    hashed_password=auth.get_password_hash("manager123"),
+                    is_manager=True,
                 )
-            )
-        db.commit()
-    finally:
-        db.close()
+                staff = models.User(
+                    username="staff",
+                    hashed_password=auth.get_password_hash("staff123"),
+                    is_manager=False,
+                )
+                db.add_all([manager, staff])
+                for idx in range(1, 16):
+                    db.add(
+                        models.Product(
+                            name=f"Coffee {idx}",
+                            price=3.0 + idx * 0.25,
+                            stock=100,
+                        )
+                    )
+                db.commit()
+            finally:
+                db.close()
 
-    try:
-        yield test_engine, TestSessionLocal
-    finally:
-        test_engine.dispose()
-
-
-def _auth_headers(username: str = "manager") -> dict[str, str]:
-    token = auth.create_access_token({"sub": username})
-    return {"Authorization": f"Bearer {token}"}
+            yield test_engine, TestSessionLocal
 
 
 def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connections_in_emit(  # noqa: E501
@@ -108,7 +104,7 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
     - Every async APIRoute registered on the FastAPI app is covered by this check.
     """
     test_engine, _ = pooled_db
-    headers = _auth_headers("manager")
+    headers = auth_headers("manager")
 
     async_route_names = {
         route.endpoint.__name__
@@ -116,7 +112,10 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
         if inspect.iscoroutinefunction(route.endpoint)
     }
     assert async_route_names == {
+        "login",
+        "create_user",
         "create_order",
+        "update_order",
         "cancel_order",
         "create_inventory_item",
         "update_inventory",
@@ -236,6 +235,7 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                         "id": created_order["id"],
                         "status": "pending",
                         "created_at": created_order["created_at"],
+                        "total_price": created_order["total_price"],
                     },
                     0,
                 ),
@@ -250,6 +250,36 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                     },
                     0,
                 ),
+            ]
+
+            # 3b. PUT /orders/{order_id} (update_order)
+            sql_threads.clear()
+            emit_pool_snapshots.clear()
+            resp = await client.put(
+                f"/orders/{created_order['id']}",
+                params={"status": "in_progress"},
+                headers=headers,
+            )
+            assert resp.status_code == 200
+            assert emit_pool_snapshots == []
+            await flush_broadcast_queue()
+            updated_order = resp.json()
+            assert updated_order["status"] == "in_progress"
+            assert len(sql_threads) > 0
+            assert [
+                stmt for thread_name, stmt in sql_threads if thread_name == "MainThread"
+            ] == []
+            assert emit_pool_snapshots == [
+                (
+                    "order_updated",
+                    {
+                        "id": created_order["id"],
+                        "status": "in_progress",
+                        "created_at": updated_order["created_at"],
+                        "total_price": updated_order["total_price"],
+                    },
+                    0,
+                )
             ]
 
             # 4. POST /orders/{order_id}/cancel (cancel_order)
@@ -288,6 +318,7 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                         "id": created_order["id"],
                         "status": "cancelled",
                         "created_at": cancelled_order["created_at"],
+                        "total_price": cancelled_order["total_price"],
                         "order_id": created_order["id"],
                     },
                     0,
@@ -317,6 +348,40 @@ def test_async_routes_execute_zero_sql_on_main_thread_and_hold_zero_pool_connect
                 )
             ]
 
+            # 6. POST /auth/token (login)
+            sql_threads.clear()
+            emit_pool_snapshots.clear()
+            resp = await client.post(
+                "/auth/token",
+                data={"username": "manager", "password": "manager123"},
+            )
+            assert resp.status_code == 200
+            assert len(sql_threads) > 0
+            assert [
+                stmt for thread_name, stmt in sql_threads if thread_name == "MainThread"
+            ] == []
+            assert test_engine.pool.checkedout() == 0
+
+            # 7. POST /users/ (create_user)
+            sql_threads.clear()
+            emit_pool_snapshots.clear()
+            resp = await client.post(
+                "/users/",
+                json={
+                    "username": "async_barista",
+                    "password": "barista_password_123",
+                    "is_manager": False,
+                },
+                headers=headers,
+            )
+            assert resp.status_code == 200
+            assert resp.json()["username"] == "async_barista"
+            assert len(sql_threads) > 0
+            assert [
+                stmt for thread_name, stmt in sql_threads if thread_name == "MainThread"
+            ] == []
+            assert test_engine.pool.checkedout() == 0
+
     try:
         _run_async(_exercise_all_five_routes())
     finally:
@@ -333,7 +398,7 @@ def test_15_concurrent_inventory_updates_paused_in_emit_do_not_block_16th_get_in
     count is 0 during emit, and a 16th GET /inventory/ request succeeds immediately.
     """
     test_engine, _ = pooled_db
-    headers = _auth_headers("manager")
+    headers = auth_headers("manager")
 
     async def _run():
         in_emit = 0
@@ -415,7 +480,7 @@ def test_event_loop_stays_responsive_during_concurrent_orders_with_query_latency
     concurrent GET /openapi.json responds rapidly without blocking on worker SQL.
     """
     test_engine, _ = pooled_db
-    headers = _auth_headers("staff")
+    headers = auth_headers("staff")
 
     async def _noop_emit(*args, **kwargs):
         return None
@@ -465,6 +530,7 @@ def test_event_loop_stays_responsive_during_concurrent_orders_with_query_latency
 
             order_resps = await asyncio.gather(*order_tasks)
             assert all(r.status_code == 200 for r in order_resps)
+            await flush_broadcast_queue()
 
     try:
         _run_async(_run())
@@ -481,7 +547,7 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
     live events or leaking pooled connections, and repeat cancel is idempotent.
     """
     test_engine, _ = pooled_db
-    headers = _auth_headers("manager")
+    headers = auth_headers("manager")
     emitted: list[tuple[str, Any]] = []
 
     async def _record_emit(event_name: str, data: Any = None, *args, **kwargs):
@@ -507,14 +573,16 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
             assert resp.json()["detail"] == "Product 9999 does not exist"
             assert emitted == []
 
-            # Invalid quantity (<= 0)
+            # Invalid quantity (<= 0) rejected by Pydantic schema bounds (Field(ge=1))
             resp = await client.post(
                 "/orders/",
                 json={"status": "pending", "items": [{"product_id": 1, "quantity": 0}]},
                 headers=headers,
             )
-            assert resp.status_code == 400
-            assert resp.json()["detail"] == "Invalid quantity for product Coffee 1"
+            assert resp.status_code == 422
+            assert any(
+                "quantity" in err.get("loc", []) for err in resp.json()["detail"]
+            )
             assert emitted == []
 
             # Insufficient stock
@@ -611,6 +679,7 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
                         "id": order_id,
                         "status": "cancelled",
                         "created_at": cancel_1_json["created_at"],
+                        "total_price": cancel_1_json["total_price"],
                         "order_id": order_id,
                     },
                 ),
@@ -632,8 +701,8 @@ def test_validation_errors_and_idempotency_preserve_messages_and_emit_no_events(
 def test_sync_routes_and_auth_continue_working_unchanged(pooled_db):
     """Verify sync def routes work seamlessly with detached auth User."""
     test_engine, _ = pooled_db
-    manager_headers = _auth_headers("manager")
-    staff_headers = _auth_headers("staff")
+    manager_headers = auth_headers("manager")
+    staff_headers = auth_headers("staff")
 
     async def _run():
         transport = httpx.ASGITransport(app=app)
@@ -682,6 +751,198 @@ def test_sync_routes_and_auth_continue_working_unchanged(pooled_db):
 
             del_u = await client.delete(f"/users/{new_uid}", headers=manager_headers)
             assert del_u.status_code == 200
+
+            assert test_engine.pool.checkedout() == 0
+
+    _run_async(_run())
+
+
+def test_inventory_duplicate_rename_returns_400_and_same_name_update_succeeds(
+    pooled_db, monkeypatch
+):
+    """Duplicate rename returns 400; keeping the same name succeeds."""
+    test_engine, TestSessionLocal = pooled_db
+    headers = auth_headers("manager")
+
+    emitted: list[tuple[str, Any]] = []
+
+    async def fake_emit(event_name, data=None, **kwargs):
+        emitted.append((event_name, data))
+
+    monkeypatch.setattr(sio, "emit", fake_emit)
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            # Renaming Coffee 1 to Coffee 2 fails with 400 and emits no broadcast
+            dup_resp = await client.put(
+                "/inventory/1",
+                json={"name": "Coffee 2", "price": 4.25, "stock": 50},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert dup_resp.status_code == 400
+            assert dup_resp.json()["detail"] == "Product name already exists"
+            assert emitted == []
+
+            # Verify DB row was not modified
+            db = TestSessionLocal()
+            try:
+                p1 = db.get(models.Product, 1)
+                assert p1 is not None
+                assert p1.name == "Coffee 1"
+                assert p1.stock == 100
+            finally:
+                db.close()
+
+            # Updating Coffee 1 while keeping its own name succeeds
+            same_name_resp = await client.put(
+                "/inventory/1",
+                json={"name": "Coffee 1", "price": 4.5, "stock": 75},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert same_name_resp.status_code == 200
+            body = same_name_resp.json()
+            assert body == {
+                "id": 1,
+                "name": "Coffee 1",
+                "price": 4.5,
+                "stock": 75,
+            }
+            assert emitted == [
+                (
+                    "stock_update",
+                    {"updated": [body], "deleted_ids": []},
+                )
+            ]
+
+            assert test_engine.pool.checkedout() == 0
+
+    _run_async(_run())
+
+
+def test_inventory_create_and_update_rollback_on_integrity_error(
+    pooled_db, monkeypatch
+):
+    """IntegrityError on create/update rolls back and returns HTTP 400."""
+    test_engine, TestSessionLocal = pooled_db
+    headers = auth_headers("manager")
+
+    emitted: list[tuple[str, Any]] = []
+    rollup_calls: list[dict[str, Any]] = []
+    rollback_count = 0
+
+    async def fake_emit(event_name, data=None, **kwargs):
+        emitted.append((event_name, data))
+
+    orig_enqueue = sales_rollups.enqueue_product_price_change
+
+    def spy_enqueue(db, **kwargs):
+        rollup_calls.append(kwargs)
+        return orig_enqueue(db, **kwargs)
+
+    orig_rollback = Session.rollback
+
+    def spy_rollback(self):
+        nonlocal rollback_count
+        rollback_count += 1
+        return orig_rollback(self)
+
+    monkeypatch.setattr(sio, "emit", fake_emit)
+    monkeypatch.setattr(sales_rollups, "enqueue_product_price_change", spy_enqueue)
+    monkeypatch.setattr(Session, "rollback", spy_rollback)
+
+    orig_flush = Session.flush
+    orig_commit = Session.commit
+    fail_mode: dict[str, str | None] = {"target": None}
+
+    def failing_flush(self, objects=None):
+        if fail_mode["target"] == "flush":
+            raise IntegrityError(
+                "INSERT/UPDATE products", {}, Exception("UNIQUE constraint failed")
+            )
+        return orig_flush(self, objects=objects)
+
+    def failing_commit(self):
+        if fail_mode["target"] == "commit":
+            raise IntegrityError(
+                "COMMIT products", {}, Exception("UNIQUE constraint failed")
+            )
+        return orig_commit(self)
+
+    monkeypatch.setattr(Session, "flush", failing_flush)
+    monkeypatch.setattr(Session, "commit", failing_commit)
+
+    async def _run():
+        nonlocal rollback_count
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            # 1. IntegrityError on create flush -> rollback + 400 + no broadcast
+            rollback_count = 0
+            fail_mode["target"] = "flush"
+            create_resp = await client.post(
+                "/inventory/",
+                json={"name": "Race Espresso", "price": 4.0, "stock": 12},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert create_resp.status_code == 400
+            assert create_resp.json()["detail"] == "Product name already exists"
+            assert rollback_count >= 1
+            assert emitted == []
+
+            # 2. IntegrityError on update flush -> rollback + 400 + no rollup/broadcast
+            rollback_count = 0
+            rollup_calls.clear()
+            fail_mode["target"] = "flush"
+            update_flush_resp = await client.put(
+                "/inventory/1",
+                json={"name": "Race Rename", "price": 9.99, "stock": 5},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert update_flush_resp.status_code == 400
+            assert update_flush_resp.json()["detail"] == "Product name already exists"
+            assert rollback_count >= 1
+            assert rollup_calls == []
+            assert emitted == []
+
+            # 3. IntegrityError on update commit -> rollback + 400 + no broadcast
+            rollback_count = 0
+            fail_mode["target"] = "commit"
+            update_commit_resp = await client.put(
+                "/inventory/1",
+                json={"name": "Race Commit Rename", "price": 8.88, "stock": 4},
+                headers=headers,
+            )
+            await flush_broadcast_queue()
+            assert update_commit_resp.status_code == 400
+            assert update_commit_resp.json()["detail"] == "Product name already exists"
+            assert rollback_count >= 1
+            assert emitted == []
+
+            fail_mode["target"] = None
+
+            # Verify DB remained untouched after all rollbacks
+            db = TestSessionLocal()
+            try:
+                p1 = db.get(models.Product, 1)
+                assert p1 is not None
+                assert p1.name == "Coffee 1"
+                assert p1.stock == 100
+                race_created = (
+                    db.query(models.Product)
+                    .filter(models.Product.name == "Race Espresso")
+                    .first()
+                )
+                assert race_created is None
+            finally:
+                db.close()
 
             assert test_engine.pool.checkedout() == 0
 

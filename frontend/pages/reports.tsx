@@ -1,12 +1,39 @@
 'use client'
-import { useRouter } from 'next/router'
-import { useAuth } from '../hooks/useAuth'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { useManagerGuard } from '../hooks/useManagerGuard'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
 import api from '../lib/api'
-import Button from '../components/ui/Button'
+import {
+  createInitialCursorStack,
+  type CursorStackState,
+  getCurrentCursor,
+  parsePaginationHeaders,
+  popCursorPage,
+  pushCursorPage,
+} from '../lib/pagination'
+import PaginationControls from '../components/ui/PaginationControls'
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableRowHeader,
+  TableCell,
+} from '../components/ui/Table'
+import { formatReportDate } from '../lib/dateFormat'
+import { formatCurrency } from '../lib/orderState'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/Tabs'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
-import { getApiErrorDetail, type SalesReportOut } from '../types/api'
+import {
+  useFocusHandoff,
+  type FocusHandoffHandle,
+} from '../hooks/useFocusHandoff'
+import {
+  getApiErrorDetail,
+  getApiErrorStatus,
+  type SalesReportOut,
+} from '../types/api'
 
 type ReportTab = 'daily' | 'weekly' | 'monthly'
 
@@ -14,12 +41,13 @@ export type SalesReport = Omit<SalesReportOut, 'created_at'> & {
   created_at?: string
 }
 
-type TabPageState = {
+type TabPageState = CursorStackState & {
   items: SalesReport[]
-  page: number
+  nextCursor: string | null
   hasMore: boolean
   loadedPage: number | null
   error: string | null
+  isRetrying: boolean
 }
 
 const REPORT_TABS: readonly ReportTab[] = ['daily', 'weekly', 'monthly']
@@ -28,153 +56,125 @@ const DEFAULT_PAGE_SIZE = 20
 const isReportTab = (value: string): value is ReportTab =>
   REPORT_TABS.some((period) => period === value)
 
-const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
-  daily: { items: [], page: 1, hasMore: false, loadedPage: null, error: null },
-  weekly: { items: [], page: 1, hasMore: false, loadedPage: null, error: null },
-  monthly: {
-    items: [],
-    page: 1,
-    hasMore: false,
-    loadedPage: null,
-    error: null,
-  },
+const createInitialTabState = (): TabPageState => ({
+  ...createInitialCursorStack(),
+  items: [],
+  nextCursor: null,
+  hasMore: false,
+  loadedPage: null,
+  error: null,
+  isRetrying: false,
 })
 
-const isCanceledRequest = (err: unknown): boolean => {
-  if (!err || typeof err !== 'object') return false
-  const record = err as Record<string, unknown>
-  return (
-    record.name === 'CanceledError' ||
-    record.name === 'AbortError' ||
-    record.code === 'ERR_CANCELED' ||
-    record.__CANCEL__ === true
-  )
-}
-
-export const ReportsPagination = memo(function ReportsPagination({
-  page,
-  reportsCount,
-  hasMore,
-  onPrevPage,
-  onNextPage,
-}: {
-  page: number
-  reportsCount: number
-  hasMore: boolean
-  onPrevPage: () => void
-  onNextPage: () => void
-}) {
-  return (
-    <div className="flex items-center justify-between pt-2">
-      <div className="text-sm text-gray-700">
-        Page {page} · Showing {reportsCount}{' '}
-        {reportsCount === 1 ? 'report' : 'reports'}
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          disabled={page <= 1}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onPrevPage}
-        >
-          Previous
-        </Button>
-        <Button
-          disabled={!hasMore}
-          className="disabled:opacity-50 disabled:pointer-events-none"
-          onClick={onNextPage}
-        >
-          Next
-        </Button>
-      </div>
-    </div>
-  )
+const createInitialTabStates = (): Record<ReportTab, TabPageState> => ({
+  daily: createInitialTabState(),
+  weekly: createInitialTabState(),
+  monthly: createInitialTabState(),
 })
 
 export default function Reports() {
-  const user = useAuth()
-  const router = useRouter()
-  const routerRef = useRef(router)
-  routerRef.current = router
-  const hasRedirectedRef = useRef(false)
-  const isNonManager = user?.is_manager === false
-  const userKey = user && !isNonManager ? (user.sub ?? true) : null
+  const user = useManagerGuard()
+  const userKey = user ? (user.sub ?? true) : null
   const [tab, setTab] = useState<ReportTab>('daily')
+  const [retryCounter, setRetryCounter] = useState(0)
   const [tabStates, setTabStates] = useState<Record<ReportTab, TabPageState>>(
     createInitialTabStates
   )
 
-  const requestSeqRef = useRef(0)
+  const reportsRequest = useLatestRequest()
   const tabStatesRef = useRef(tabStates)
   tabStatesRef.current = tabStates
+  const { prepareFocusHandoff } = useFocusHandoff()
+  const prevPageButtonRef = useRef<HTMLButtonElement>(null)
+  const nextPageButtonRef = useRef<HTMLButtonElement>(null)
+  const reportsHeadingRef = useRef<HTMLHeadingElement>(null)
+  const paginationHandoffRef = useRef<FocusHandoffHandle | null>(null)
+
+  useEffect(() => {
+    return () => {
+      paginationHandoffRef.current?.cancel()
+      paginationHandoffRef.current = null
+    }
+  }, [])
 
   const activePage = tabStates[tab].page
 
   useEffect(() => {
-    if (!isNonManager) {
-      hasRedirectedRef.current = false
+    if (!userKey || tabStatesRef.current[tab].loadedPage === activePage) {
+      reportsRequest.abort()
       return
     }
-    if (!hasRedirectedRef.current) {
-      hasRedirectedRef.current = true
-      routerRef.current?.push('/orders')
-    }
-  }, [isNonManager])
 
-  useEffect(() => {
-    const seq = ++requestSeqRef.current
-    if (!userKey) return
-    if (tabStatesRef.current[tab].loadedPage === activePage) return
-
-    let settled = false
-    const controller = new AbortController()
+    const { signal, isCurrent, settle } = reportsRequest.begin()
     const targetTab = tab
     const targetPage = activePage
-    const offset = (targetPage - 1) * DEFAULT_PAGE_SIZE
+    const currentCursor = getCurrentCursor({
+      page: targetPage,
+      cursorStack: tabStatesRef.current[targetTab].cursorStack,
+    })
+    const params: Record<string, string | number> = {
+      limit: DEFAULT_PAGE_SIZE,
+    }
+    if (currentCursor) params.before_date = currentCursor
 
-    if (tabStatesRef.current[targetTab].error !== null) {
+    if (
+      tabStatesRef.current[targetTab].error !== null &&
+      !tabStatesRef.current[targetTab].isRetrying
+    ) {
       setTabStates((prev) => ({
         ...prev,
         [targetTab]: {
           ...prev[targetTab],
           error: null,
+          isRetrying: false,
         },
       }))
     }
 
     Promise.resolve(
-      api.get<SalesReport[]>(  `/api/reports/${targetTab}`, {
-        params: { limit: DEFAULT_PAGE_SIZE, offset },
-        signal: controller.signal,
+      api.get<SalesReport[]>(`/reports/${targetTab}`, {
+        params,
+        signal,
       })
     )
       .then((r) => {
-        settled = true
-        if (controller.signal.aborted || seq !== requestSeqRef.current) return
+        settle()
+        if (!isCurrent()) return
         const data: SalesReport[] = Array.isArray(r?.data) ? r.data : []
-        const headerHasMore =
-          r?.headers?.['x-has-more'] ?? r?.headers?.['X-Has-More']
-        const more =
-          headerHasMore !== undefined
-            ? String(headerHasMore).toLowerCase() === 'true'
-            : data.length === DEFAULT_PAGE_SIZE
+        const { hasMore: more, nextCursor: nextCursorValue } =
+          parsePaginationHeaders(r?.headers, data.length, DEFAULT_PAGE_SIZE)
         setTabStates((prev) => ({
           ...prev,
           [targetTab]: {
             ...prev[targetTab],
             items: data,
             hasMore: more,
+            nextCursor: nextCursorValue,
             loadedPage: targetPage,
             error: null,
+            isRetrying: false,
           },
         }))
+        if (paginationHandoffRef.current) {
+          paginationHandoffRef.current.commit()
+          paginationHandoffRef.current = null
+        }
       })
       .catch((err: unknown) => {
-        settled = true
-        if (
-          isCanceledRequest(err) ||
-          controller.signal.aborted ||
-          seq !== requestSeqRef.current
-        ) {
+        settle()
+        if (isCanceledRequest(err) || !isCurrent()) {
+          return
+        }
+        if (getApiErrorStatus(err) === 401) {
+          paginationHandoffRef.current?.cancel()
+          paginationHandoffRef.current = null
+          setTabStates((prev) => ({
+            ...prev,
+            [targetTab]: {
+              ...prev[targetTab],
+              isRetrying: false,
+            },
+          }))
           return
         }
         const fallback = `Failed to load ${targetTab} sales reports`
@@ -185,61 +185,101 @@ export default function Reports() {
             ...prev[targetTab],
             items: [],
             hasMore: false,
+            nextCursor: null,
             loadedPage: null,
             error: detail.trim() || fallback,
+            isRetrying: false,
           },
         }))
+        if (paginationHandoffRef.current) {
+          paginationHandoffRef.current.commit()
+          paginationHandoffRef.current = null
+        }
       })
 
     return () => {
-      if (!settled) {
-        controller.abort()
-      }
+      reportsRequest.abort()
     }
-  }, [userKey, tab, activePage])
+  }, [userKey, tab, activePage, retryCounter, reportsRequest])
+
+  const handleRetryActiveTab = useCallback(() => {
+    setTabStates((prev) => ({
+      ...prev,
+      [tab]: {
+        ...prev[tab],
+        loadedPage: null,
+        isRetrying: true,
+      },
+    }))
+    setRetryCounter((c) => c + 1)
+  }, [tab])
 
   const handleTabChange = useCallback((v: string) => {
     if (isReportTab(v)) {
+      paginationHandoffRef.current?.cancel()
+      paginationHandoffRef.current = null
       setTab(v)
     }
   }, [])
 
   const handlePrevPage = useCallback(() => {
+    if (tabStatesRef.current[tab].page <= 1) return
+    paginationHandoffRef.current?.cancel()
+    paginationHandoffRef.current = prepareFocusHandoff(
+      prevPageButtonRef,
+      () => [nextPageButtonRef, reportsHeadingRef, '#reports-heading']
+    )
     setTabStates((prev) => {
       const current = prev[tab]
-      const nextPage = Math.max(1, current.page - 1)
-      if (nextPage === current.page) return prev
+      const nextStack = popCursorPage(current)
+      if (nextStack.page === current.page) return prev
       return {
         ...prev,
         [tab]: {
           ...current,
-          page: nextPage,
+          ...nextStack,
           error: null,
         },
       }
     })
-  }, [tab])
+  }, [prepareFocusHandoff, tab])
 
   const handleNextPage = useCallback(() => {
+    const currentState = tabStatesRef.current[tab]
+    if (!currentState.hasMore || !currentState.nextCursor) return
+    paginationHandoffRef.current?.cancel()
+    paginationHandoffRef.current = prepareFocusHandoff(
+      nextPageButtonRef,
+      () => [prevPageButtonRef, reportsHeadingRef, '#reports-heading']
+    )
     setTabStates((prev) => {
       const current = prev[tab]
-      if (!current.hasMore) return prev
+      if (!current.hasMore || !current.nextCursor) return prev
+      const nextStack = pushCursorPage(current, current.nextCursor)
+      if (nextStack.page === current.page) return prev
       return {
         ...prev,
         [tab]: {
           ...current,
-          page: current.page + 1,
+          ...nextStack,
           error: null,
         },
       }
     })
-  }, [tab])
+  }, [prepareFocusHandoff, tab])
 
-  if (!user || isNonManager) return null
+  if (!user) return null
 
   return (
-    <div className="p-6">
-      <h1 className="text-2xl font-bold mb-4">Sales Reports</h1>
+    <div>
+      <h1
+        id="reports-heading"
+        ref={reportsHeadingRef}
+        tabIndex={-1}
+        className="text-2xl font-bold mb-4"
+      >
+        Sales Reports
+      </h1>
       <Tabs value={tab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="daily">Daily</TabsTrigger>
@@ -262,15 +302,17 @@ export default function Reports() {
                     <div
                       role="status"
                       aria-live="polite"
-                      className="mt-4 text-sm text-gray-700"
+                      className="mt-4 text-sm text-ink-muted"
                     >
                       Loading {period} sales reports...
                     </div>
                   )}
-                  {!isLoading && periodState.error && (
+                  {periodState.error && (
                     <FormErrorBanner
                       className="mt-4"
                       message={periodState.error}
+                      onRetry={handleRetryActiveTab}
+                      isRetrying={periodState.isRetrying}
                     />
                   )}
                   {!isLoading &&
@@ -279,31 +321,82 @@ export default function Reports() {
                       <div
                         role="status"
                         aria-live="polite"
-                        className="mt-4 text-sm text-gray-700"
+                        className="mt-4 text-sm text-ink-muted"
                       >
                         No {period} sales reports available.
                       </div>
                     )}
-                  <ul
-                    className={
-                      visibleItems.length > 0 ? 'mt-4 space-y-2' : 'hidden'
-                    }
-                  >
-                    {visibleItems.map((r) => (
-                      <li key={r.id} className="border rounded p-3">
-                        <strong>{r.report_type.toUpperCase()}</strong> — $
-                        {r.total_sales?.toFixed?.(2) ?? 0}
-                      </li>
-                    ))}
-                  </ul>
-                  <ReportsPagination
+                  {visibleItems.length > 0 && (
+                    <div className="mt-4">
+                      <Table
+                        caption={`${period} sales reports`}
+                        hideCaption
+                        stackOnMobile
+                        className="bg-surface-card border-subtle rounded text-left border-collapse"
+                      >
+                        <TableHeader>
+                          <TableRow className="bg-surface-page border-b border-subtle">
+                            <TableHead className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                              Report Type
+                            </TableHead>
+                            <TableHead className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                              Period
+                            </TableHead>
+                            <TableHead className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-ink-muted text-right">
+                              Total Sales
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {visibleItems.map((r) => {
+                            const formattedPeriodDate = formatReportDate(
+                              r.created_at,
+                              r.report_type
+                            )
+                            return (
+                              <TableRow
+                                key={r.id}
+                                className="border-subtle table-reflow-row-divided hover:bg-surface-hover"
+                              >
+                                <TableRowHeader
+                                  mobileLabel="Report Type"
+                                  className="table-reflow-cell-pad-md font-medium text-ink-primary"
+                                >
+                                  {r.report_type.toUpperCase()}
+                                </TableRowHeader>
+                                <TableCell
+                                  mobileLabel="Period"
+                                  className="table-reflow-cell-pad-md text-ink-muted"
+                                >
+                                  {formattedPeriodDate || '-'}
+                                </TableCell>
+                                <TableCell
+                                  mobileLabel="Total Sales"
+                                  align="right"
+                                  className="table-reflow-cell-pad-md font-medium text-ink-primary tabular-nums"
+                                >
+                                  {formatCurrency(r.total_sales)}
+                                </TableCell>
+                              </TableRow>
+                            )
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                  <PaginationControls
                     page={periodState.page}
-                    reportsCount={visibleItems.length}
+                    itemCount={visibleItems.length}
+                    singularLabel="report"
+                    pluralLabel="reports"
                     hasMore={
                       !isLoading && !periodState.error && periodState.hasMore
                     }
                     onPrevPage={handlePrevPage}
                     onNextPage={handleNextPage}
+                    prevButtonRef={prevPageButtonRef}
+                    nextButtonRef={nextPageButtonRef}
+                    announceStatus
                   />
                 </>
               )}

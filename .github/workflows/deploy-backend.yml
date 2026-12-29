@@ -1,0 +1,450 @@
+name: Deploy Backend
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - 'scripts/**'
+      - '.github/workflows/deploy-backend.yml'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Verify Backend Container & Release Config
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      manifest_artifact_name: backend-container-manifest-${{ github.sha }}-${{ github.run_attempt }}
+      image_artifact_name: backend-container-image-${{ github.sha }}-${{ github.run_attempt }}
+      image_archive_sha256: ${{ steps.export_image.outputs.archive_sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f7ce87c1d6bead3e36075b2ce75da1f6cc28aaca # v3
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: |
+            backend/requirements-dev.txt
+
+      - name: Validate Cloud Build and GitHub workflow schemas and guardrails
+        run: |
+          set -euo pipefail
+          pip install --no-cache-dir --require-hashes -r backend/requirements-dev.txt
+
+          check-jsonschema --builtin-schema vendor.github-workflows \
+            .github/workflows/ci.yml \
+            .github/workflows/deploy-frontend.yml \
+            .github/workflows/deploy-backend.yml
+
+          check-jsonschema --builtin-schema vendor.cloudbuild \
+            backend/cloudbuild.yaml \
+            frontend/cloudbuild.yaml
+
+          python scripts/verify_release_configs.py
+
+      - name: Build backend container image
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          load: true
+          push: false
+          tags: coffee-backend:verify-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Audit container contents, run smoke checks, and generate SHA-256 manifest
+        env:
+          IMAGE_TAG: coffee-backend:verify-${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          top_entries="$(docker run --rm --entrypoint find "$IMAGE_TAG" /app -mindepth 1 -maxdepth 1 | LC_ALL=C sort)"
+          expected_entries="$(printf '/app/app\n/app/requirements.txt')"
+          if [ "$top_entries" != "$expected_entries" ]; then
+            echo "::error::Expected /app to contain only /app/app and /app/requirements.txt, found:" >&2
+            printf '%s\n' "$top_entries" >&2
+            exit 1
+          fi
+
+          all_entries="$(docker run --rm --entrypoint find "$IMAGE_TAG" /app -mindepth 1 | LC_ALL=C sort)"
+          if printf '%s\n' "$all_entries" | grep -E '(/pyproject\.toml$|/requirements\.in$|/cloudbuild\.yaml$|/Dockerfile$|/\.dockerignore$|/seed\.py$|/tests(/|$)|/\.env|/__pycache__(/|$)|/\.pytest_cache(/|$)|/\.mypy_cache(/|$)|/\.ruff_cache(/|$)|\.pyc$|\.db$|/_init_\.py$)'; then
+            echo "::error::Non-runtime files or caches leaked into /app inside $IMAGE_TAG" >&2
+            exit 1
+          fi
+
+          (
+            cd backend
+            tar -cf - pyproject.toml requirements-dev.txt seed.py cloudbuild.yaml .env.example tests | docker run --rm -i \
+              -e JWT_SECRET=cloudbuild-test-jwt-secret-key \
+              "$IMAGE_TAG" \
+              sh -ceu '
+                tar -xf - -C /app
+                unset DATABASE_URL
+                python -c "import app.main"
+                python seed.py
+                rm -f dev.db
+                pip install --no-cache-dir --require-hashes -r requirements.txt -r requirements-dev.txt
+                PYTHONPATH=. python -m pytest -v
+              '
+          )
+
+          docker run --rm --entrypoint sh "$IMAGE_TAG" -ceu '
+            cd /app
+            find . -type f -print0 \
+              | LC_ALL=C sort -z \
+              | xargs -0 sha256sum
+          ' > /tmp/backend-container-manifest.sha256
+
+          test -s /tmp/backend-container-manifest.sha256
+
+      - name: Upload container checksum manifest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: backend-container-manifest-${{ github.sha }}-${{ github.run_attempt }}
+          path: /tmp/backend-container-manifest.sha256
+          if-no-files-found: error
+
+      - name: Export verified backend container image archive
+        id: export_image
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        env:
+          IMAGE_TAG: coffee-backend:verify-${{ github.sha }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          archive_path="/tmp/backend-container-image-${COMMIT_SHA}.tar.gz"
+          docker save "$IMAGE_TAG" | gzip -c > "$archive_path"
+          test -s "$archive_path"
+          archive_sha256="$(sha256sum "$archive_path" | awk '{print $1}')"
+          if [[ ! "$archive_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected 64-char hex SHA-256 for exported image archive, got '${archive_sha256}'" >&2
+            exit 1
+          fi
+          printf 'archive_sha256=%s\n' "$archive_sha256" >> "$GITHUB_OUTPUT"
+          ls -lh -- "$archive_path"
+
+      - name: Upload verified backend container image archive
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: backend-container-image-${{ github.sha }}-${{ github.run_attempt }}
+          path: /tmp/backend-container-image-${{ github.sha }}.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy Backend Container to Cloud Run
+    needs: verify
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Validate release inputs and target image metadata
+        id: validate
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID || secrets.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION || secrets.GCP_REGION || 'us-central1' }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_RUN_SERVICE_ACCOUNT: ${{ vars.GCP_RUN_SERVICE_ACCOUNT || secrets.GCP_RUN_SERVICE_ACCOUNT }}
+          CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE || secrets.CLOUD_SQL_INSTANCE }}
+          DB_URL_SECRET: ${{ vars.DB_URL_SECRET || secrets.DB_URL_SECRET || 'coffee-db-url' }}
+          JWT_SECRET_NAME: ${{ vars.JWT_SECRET_NAME || secrets.JWT_SECRET_NAME || 'coffee-jwt-secret' }}
+          RUN_CONCURRENCY: ${{ vars.RUN_CONCURRENCY || secrets.RUN_CONCURRENCY || '40' }}
+          DB_POOL_SIZE: ${{ vars.DB_POOL_SIZE || secrets.DB_POOL_SIZE || '20' }}
+          DB_MAX_OVERFLOW: ${{ vars.DB_MAX_OVERFLOW || secrets.DB_MAX_OVERFLOW || '20' }}
+          DB_POOL_TIMEOUT: ${{ vars.DB_POOL_TIMEOUT || secrets.DB_POOL_TIMEOUT || '15' }}
+          DB_POOL_RECYCLE: ${{ vars.DB_POOL_RECYCLE || secrets.DB_POOL_RECYCLE || '1800' }}
+          DB_POOL_PRE_PING: ${{ vars.DB_POOL_PRE_PING || secrets.DB_POOL_PRE_PING || 'true' }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1" >&2
+            exit 1
+          }
+
+          check_val() {
+            local name="$1" val="$2" lower
+            if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
+              fail "${name} must not contain newline characters."
+            fi
+            lower="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
+            if [[ -z "${val//[[:space:]]/}" ]]; then
+              fail "${name} must be configured for backend release deployments."
+            fi
+            if [[ "$lower" == *your_* || "$lower" == *your-* || "$lower" == *replace* || "$lower" == *changeme* || "$lower" == *placeholder* || "$val" == *"<"* || "$val" == *">"* ]]; then
+              fail "${name} contains an unconfigured placeholder value."
+            fi
+          }
+
+          check_val "GCP_PROJECT_ID" "${GCP_PROJECT_ID:-}"
+          check_val "GCP_REGION" "${GCP_REGION:-}"
+          check_val "GCP_WORKLOAD_IDENTITY_PROVIDER" "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}"
+          check_val "GCP_SERVICE_ACCOUNT" "${GCP_SERVICE_ACCOUNT:-}"
+          check_val "GCP_RUN_SERVICE_ACCOUNT" "${GCP_RUN_SERVICE_ACCOUNT:-}"
+          check_val "CLOUD_SQL_INSTANCE" "${CLOUD_SQL_INSTANCE:-}"
+          check_val "DB_URL_SECRET" "${DB_URL_SECRET:-}"
+          check_val "JWT_SECRET_NAME" "${JWT_SECRET_NAME:-}"
+          check_val "RUN_CONCURRENCY" "${RUN_CONCURRENCY:-}"
+          check_val "DB_POOL_SIZE" "${DB_POOL_SIZE:-}"
+          check_val "DB_MAX_OVERFLOW" "${DB_MAX_OVERFLOW:-}"
+          check_val "DB_POOL_TIMEOUT" "${DB_POOL_TIMEOUT:-}"
+          check_val "DB_POOL_RECYCLE" "${DB_POOL_RECYCLE:-}"
+          check_val "DB_POOL_PRE_PING" "${DB_POOL_PRE_PING:-}"
+
+          if [[ ! "$GCP_PROJECT_ID" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+            fail "GCP_PROJECT_ID must be a valid Google Cloud project ID."
+          fi
+          if [[ ! "$GCP_REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]]; then
+            fail "GCP_REGION must match a valid Google Cloud region (e.g. 'us-central1')."
+          fi
+          if [[ ! "$GCP_WORKLOAD_IDENTITY_PROVIDER" =~ ^projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$ ]]; then
+            fail "GCP_WORKLOAD_IDENTITY_PROVIDER must match 'projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>'."
+          fi
+          if [[ ! "$GCP_SERVICE_ACCOUNT" =~ ^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$ ]]; then
+            fail "GCP_SERVICE_ACCOUNT must be a valid IAM service account email."
+          fi
+          if [[ ! "$GCP_RUN_SERVICE_ACCOUNT" =~ ^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$ ]]; then
+            fail "GCP_RUN_SERVICE_ACCOUNT must be a valid IAM service account email."
+          fi
+          if [[ ! "$CLOUD_SQL_INSTANCE" =~ ^[a-z0-9.:-]+:[a-z0-9-]+:[a-z0-9-]+$ ]]; then
+            fail "CLOUD_SQL_INSTANCE must match '<project>:<region>:<instance>'."
+          fi
+          if [[ ! "$DB_URL_SECRET" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,254}$ ]]; then
+            fail "DB_URL_SECRET must be a valid Secret Manager secret ID."
+          fi
+          if [[ ! "$JWT_SECRET_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,254}$ ]]; then
+            fail "JWT_SECRET_NAME must be a valid Secret Manager secret ID."
+          fi
+          if [[ ! "$RUN_CONCURRENCY" =~ ^[1-9][0-9]*$ ]]; then
+            fail "RUN_CONCURRENCY must be a positive integer, got '${RUN_CONCURRENCY}'."
+          fi
+          if [[ ! "$DB_POOL_SIZE" =~ ^[1-9][0-9]*$ ]]; then
+            fail "DB_POOL_SIZE must be a positive integer, got '${DB_POOL_SIZE}'."
+          fi
+          if [[ ! "$DB_MAX_OVERFLOW" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            fail "DB_MAX_OVERFLOW must be a non-negative integer, got '${DB_MAX_OVERFLOW}'."
+          fi
+          if [[ ! "$DB_POOL_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+            fail "DB_POOL_TIMEOUT must be a positive integer, got '${DB_POOL_TIMEOUT}'."
+          fi
+          if [[ ! "$DB_POOL_RECYCLE" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            fail "DB_POOL_RECYCLE must be a non-negative integer, got '${DB_POOL_RECYCLE}'."
+          fi
+          if [[ ! "$DB_POOL_PRE_PING" =~ ^(true|false)$ ]]; then
+            fail "DB_POOL_PRE_PING must be 'true' or 'false', got '${DB_POOL_PRE_PING}'."
+          fi
+
+          registry="${GCP_REGION}-docker.pkg.dev"
+          image_name="${registry}/${GCP_PROJECT_ID}/coffee-repo/coffee-backend"
+          {
+            printf 'project_id=%s\n' "$GCP_PROJECT_ID"
+            printf 'region=%s\n' "$GCP_REGION"
+            printf 'registry=%s\n' "$registry"
+            printf 'image_name=%s\n' "$image_name"
+            printf 'run_concurrency=%s\n' "$RUN_CONCURRENCY"
+            printf 'db_pool_size=%s\n' "$DB_POOL_SIZE"
+            printf 'db_max_overflow=%s\n' "$DB_MAX_OVERFLOW"
+            printf 'db_pool_timeout=%s\n' "$DB_POOL_TIMEOUT"
+            printf 'db_pool_recycle=%s\n' "$DB_POOL_RECYCLE"
+            printf 'db_pool_pre_ping=%s\n' "$DB_POOL_PRE_PING"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download verified container checksum manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.verify.outputs.manifest_artifact_name }}
+          path: /tmp/verified-backend-manifest
+
+      - name: Download verified backend container image archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.verify.outputs.image_artifact_name }}
+          path: /tmp/verified-backend-image
+
+      - name: Verify archive digest, load container image, and verify /app manifest
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.verify.outputs.image_archive_sha256 }}
+          SOURCE_IMAGE_TAG: coffee-backend:verify-${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          manifest_path="/tmp/verified-backend-manifest/backend-container-manifest.sha256"
+          archive_path="/tmp/verified-backend-image/backend-container-image-${COMMIT_SHA}.tar.gz"
+
+          if [ ! -s "$manifest_path" ]; then
+            echo "::error::Expected verified checksum manifest at $manifest_path" >&2
+            exit 1
+          fi
+          if [ ! -s "$archive_path" ]; then
+            echo "::error::Expected verified container archive at $archive_path" >&2
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_ARCHIVE_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected 64-char hex SHA-256 from verify job outputs, got '${EXPECTED_ARCHIVE_SHA256:-}'" >&2
+            exit 1
+          fi
+
+          actual_archive_sha256="$(sha256sum "$archive_path" | awk '{print $1}')"
+          if [ "$actual_archive_sha256" != "$EXPECTED_ARCHIVE_SHA256" ]; then
+            echo "::error::Container archive SHA-256 mismatch: expected $EXPECTED_ARCHIVE_SHA256, got $actual_archive_sha256" >&2
+            exit 1
+          fi
+
+          gzip -dc "$archive_path" | docker load
+
+          docker image inspect "$SOURCE_IMAGE_TAG" >/dev/null
+
+          actual_manifest="/tmp/loaded-backend-container-manifest.sha256"
+          docker run --rm --entrypoint sh "$SOURCE_IMAGE_TAG" -ceu '
+            cd /app
+            find . -type f -print0 \
+              | LC_ALL=C sort -z \
+              | xargs -0 sha256sum
+          ' > "$actual_manifest"
+
+          if ! diff -u "$manifest_path" "$actual_manifest"; then
+            echo "::error::Loaded container /app contents do not match backend-container-manifest.sha256" >&2
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        id: auth
+        uses: google-github-actions/auth@7b53cdc2a387814ed14eec026287aac689ae8c9b # v2
+        with:
+          token_format: access_token
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+        with:
+          project_id: ${{ steps.validate.outputs.project_id }}
+
+      - name: Log in to Google Artifact Registry
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3
+        with:
+          registry: ${{ steps.validate.outputs.registry }}
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Tag, push verified image, and record immutable image digest
+        id: image_ref
+        env:
+          SOURCE_IMAGE_TAG: coffee-backend:verify-${{ github.sha }}
+          IMAGE_NAME: ${{ steps.validate.outputs.image_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          target_tag="${IMAGE_NAME}:${GITHUB_SHA}"
+          docker tag "$SOURCE_IMAGE_TAG" "$target_tag"
+          docker push "$target_tag"
+          immutable_ref="$(
+            docker image inspect "$target_tag" --format='{{range .RepoDigests}}{{println .}}{{end}}' \
+              | grep -F "${IMAGE_NAME}@sha256:" \
+              | head -n 1 || true
+          )"
+          if [[ -z "$immutable_ref" ]]; then
+            echo "::error::Failed to resolve pushed @sha256: digest from RepoDigests for '${target_tag}'" >&2
+            exit 1
+          fi
+          image_digest="${immutable_ref#${IMAGE_NAME}@}"
+          if [[ ! "${image_digest:-}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected immutable sha256 digest from docker image inspect RepoDigests, got '${image_digest:-}'" >&2
+            exit 1
+          fi
+          printf '%s\n' "$immutable_ref" > /tmp/backend-image-digest.txt
+          {
+            printf 'digest=%s\n' "$image_digest"
+            printf 'image=%s\n' "${IMAGE_NAME}@${image_digest}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload deployed image digest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: backend-release-digest-${{ github.sha }}-${{ github.run_attempt }}
+          path: /tmp/backend-image-digest.txt
+          if-no-files-found: error
+
+      - name: Attest SLSA v1.0 build provenance for pushed image digest
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v1
+        with:
+          subject-name: ${{ steps.validate.outputs.image_name }}
+          subject-digest: ${{ steps.image_ref.outputs.digest }}
+          push-to-registry: true
+
+      - name: Deploy attested digest to Cloud Run
+        env:
+          GCP_PROJECT_ID: ${{ steps.validate.outputs.project_id }}
+          GCP_REGION: ${{ steps.validate.outputs.region }}
+          IMAGE_REF: ${{ steps.image_ref.outputs.image }}
+          GCP_RUN_SERVICE_ACCOUNT: ${{ vars.GCP_RUN_SERVICE_ACCOUNT || secrets.GCP_RUN_SERVICE_ACCOUNT }}
+          CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE || secrets.CLOUD_SQL_INSTANCE }}
+          DB_URL_SECRET: ${{ vars.DB_URL_SECRET || secrets.DB_URL_SECRET || 'coffee-db-url' }}
+          JWT_SECRET_NAME: ${{ vars.JWT_SECRET_NAME || secrets.JWT_SECRET_NAME || 'coffee-jwt-secret' }}
+          RUN_CONCURRENCY: ${{ steps.validate.outputs.run_concurrency }}
+          DB_POOL_SIZE: ${{ steps.validate.outputs.db_pool_size }}
+          DB_MAX_OVERFLOW: ${{ steps.validate.outputs.db_max_overflow }}
+          DB_POOL_TIMEOUT: ${{ steps.validate.outputs.db_pool_timeout }}
+          DB_POOL_RECYCLE: ${{ steps.validate.outputs.db_pool_recycle }}
+          DB_POOL_PRE_PING: ${{ steps.validate.outputs.db_pool_pre_ping }}
+        run: |
+          set -euo pipefail
+          if [[ "$IMAGE_REF" != "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/coffee-repo/coffee-backend@sha256:"* ]]; then
+            echo "::error::Refusing to deploy non-digest image reference '$IMAGE_REF'" >&2
+            exit 1
+          fi
+          gcloud run jobs deploy coffee-backend-migrate \
+            --project="$GCP_PROJECT_ID" \
+            --image="$IMAGE_REF" \
+            --region="$GCP_REGION" \
+            --service-account="$GCP_RUN_SERVICE_ACCOUNT" \
+            --set-cloudsql-instances="$CLOUD_SQL_INSTANCE" \
+            --command=python \
+            --args=-m,app.db_bootstrap \
+            --tasks=1 \
+            --max-retries=0 \
+            --set-env-vars="^|^INSTANCE_UNIX_SOCKET=${CLOUD_SQL_INSTANCE}|APP_ENV=production|DB_POOL_SIZE=${DB_POOL_SIZE}|DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}|DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT}|DB_POOL_RECYCLE=${DB_POOL_RECYCLE}|DB_POOL_PRE_PING=${DB_POOL_PRE_PING}" \
+            --set-secrets="DATABASE_URL=${DB_URL_SECRET}:latest,JWT_SECRET=${JWT_SECRET_NAME}:latest"
+          gcloud run jobs execute coffee-backend-migrate \
+            --project="$GCP_PROJECT_ID" \
+            --region="$GCP_REGION" \
+            --wait
+          gcloud run deploy coffee-backend \
+            --project="$GCP_PROJECT_ID" \
+            --image="$IMAGE_REF" \
+            --region="$GCP_REGION" \
+            --platform=managed \
+            --allow-unauthenticated \
+            --concurrency="$RUN_CONCURRENCY" \
+            --service-account="$GCP_RUN_SERVICE_ACCOUNT" \
+            --add-cloudsql-instances="$CLOUD_SQL_INSTANCE" \
+            --set-env-vars="^|^INSTANCE_UNIX_SOCKET=${CLOUD_SQL_INSTANCE}|APP_ENV=production|DB_POOL_SIZE=${DB_POOL_SIZE}|DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}|DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT}|DB_POOL_RECYCLE=${DB_POOL_RECYCLE}|DB_POOL_PRE_PING=${DB_POOL_PRE_PING}" \
+            --set-secrets="DATABASE_URL=${DB_URL_SECRET}:latest,JWT_SECRET=${JWT_SECRET_NAME}:latest"

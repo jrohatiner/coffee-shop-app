@@ -67,15 +67,35 @@ async function assertEveryControlHasUniqueIdAndAccessibleName(page: Page) {
   }
 }
 
+const API_PREFIXES = ['/auth', '/orders', '/inventory', '/users']
+
+function getApiPath(url: URL): string | null {
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    const stripped = pathname.slice(4).replace(/\/+$/, '')
+    return stripped || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 test.describe('Unified Input and form accessibility across staff workflows', () => {
   test('/login exposes persistent labels, field errors, and FormErrorBanner on rejected credentials', async ({
     page,
   }) => {
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' &&
-        url.pathname === '/auth/token',
+      (url) => getApiPath(url) === '/auth/token',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         await route.fulfill({
           status: 401,
           contentType: 'application/json',
@@ -124,9 +144,12 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
 
     await page.route('**/ws/**', (route) => route.abort())
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/inventory',
+      (url) => getApiPath(url) === '/inventory',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'POST') {
           await route.fulfill({
             status: 400,
@@ -146,9 +169,12 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
       }
     )
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/orders',
+      (url) => getApiPath(url) === '/orders',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -165,9 +191,12 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
       }
     )
     await page.route(
-      (url) =>
-        url.origin === 'http://localhost:8000' && url.pathname === '/users',
+      (url) => getApiPath(url) === '/users',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         if (route.request().method() === 'POST') {
           await route.fulfill({
             status: 400,
@@ -205,7 +234,7 @@ test.describe('Unified Input and form accessibility across staff workflows', () 
     await expect(
       page.getByRole('heading', { name: 'Orders', level: 1 })
     ).toBeVisible()
-    await expect(page.getByLabel('Order Status')).toBeVisible()
+    await expect(page.getByLabel('Status Filter')).toBeVisible()
     await assertEveryControlHasUniqueIdAndAccessibleName(page)
     await page.getByRole('button', { name: 'Create Order' }).click()
     await expect(page.locator('#orders-form-error')).toBeVisible()

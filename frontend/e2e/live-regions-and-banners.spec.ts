@@ -15,6 +15,31 @@ function createMockJwt(is_manager = true, user_id = 1): string {
   return `${header}.${payload}.mock-signature`
 }
 
+const API_PREFIXES = [
+  '/auth',
+  '/dashboard',
+  '/orders',
+  '/inventory',
+  '/reports',
+  '/users',
+]
+
+function getApiPath(url: URL): string | null {
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    const stripped = pathname.slice(4).replace(/\/+$/, '')
+    return stripped || '/'
+  }
+  if (
+    API_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  ) {
+    return pathname
+  }
+  return null
+}
+
 async function authenticatePage(page: Page) {
   const token = createMockJwt()
   await page.addInitScript((jwt) => {
@@ -32,13 +57,20 @@ test.describe('Unified live-region toasts and async route banners', () => {
   }) => {
     await page.clock.install()
 
-    await page.route('http://localhost:8000/auth/token', async (route) => {
-      await route.fulfill({
-        status: 401,
-        contentType: 'application/json',
-        body: JSON.stringify({ detail: 'Invalid credentials' }),
-      })
-    })
+    await page.route(
+      (url) => getApiPath(url) === '/auth/token',
+      async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Invalid credentials' }),
+        })
+      }
+    )
 
     await page.goto('/login')
 
@@ -95,8 +127,12 @@ test.describe('Unified live-region toasts and async route banners', () => {
     })
 
     await page.route(
-      'http://localhost:8000/dashboard/summary',
+      (url) => getApiPath(url) === '/dashboard/summary',
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         await holdRequest
         await route.fulfill({
           status: 500,
@@ -110,16 +146,19 @@ test.describe('Unified live-region toasts and async route banners', () => {
     await expect(
       page.getByRole('heading', { name: 'Dashboard', level: 1 })
     ).toBeVisible()
-    await expect(page.locator('main [role="status"]')).toContainText(
-      'Loading dashboard summary...'
-    )
+    await expect(
+      page.locator('main [role="status"]', {
+        hasText: 'Loading dashboard summary...',
+      })
+    ).toBeVisible()
     await expect(page.locator('main')).not.toContainText('$0')
 
     releaseFailure()
 
     const banner = page.locator('main [role="alert"]')
     await expect(banner).toBeVisible()
-    await expect(banner).toHaveText('Summary service unavailable')
+    await expect(banner).toContainText('Summary service unavailable')
+    await expect(banner.getByRole('button', { name: 'Retry' })).toBeVisible()
     await expect(page.locator('main')).not.toContainText('$0')
   })
 
@@ -133,28 +172,46 @@ test.describe('Unified live-region toasts and async route banners', () => {
       releaseWeekly = resolve
     })
 
-    await page.route('http://localhost:8000/reports/daily*', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([
-          { id: 1, report_type: 'daily', total_sales: 240.75 },
-        ]),
-      })
-    })
-
-    await page.route('http://localhost:8000/reports/weekly*', async (route) => {
-      await holdWeekly
-      await route.fulfill({
-        status: 503,
-        contentType: 'application/json',
-        body: JSON.stringify({ detail: 'Weekly aggregation failed' }),
-      })
-    })
+    await page.route(
+      (url) => Boolean(getApiPath(url)?.startsWith('/reports/daily')),
+      async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { id: 1, report_type: 'daily', total_sales: 240.75 },
+          ]),
+        })
+      }
+    )
 
     await page.route(
-      'http://localhost:8000/reports/monthly*',
+      (url) => Boolean(getApiPath(url)?.startsWith('/reports/weekly')),
       async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        await holdWeekly
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Weekly aggregation failed' }),
+        })
+      }
+    )
+
+    await page.route(
+      (url) => Boolean(getApiPath(url)?.startsWith('/reports/monthly')),
+      async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -172,24 +229,36 @@ test.describe('Unified live-region toasts and async route banners', () => {
 
     // Prior daily row clears immediately and status announces loading while focus stays on Weekly tab
     await expect(page.locator('main')).not.toContainText('$240.75')
-    await expect(page.locator('main [role="status"]')).toContainText(
-      'Loading weekly sales reports...'
-    )
+    await expect(
+      page.locator('main [role="status"]', {
+        hasText: 'Loading weekly sales reports...',
+      })
+    ).toBeVisible()
     await expect(weeklyTab).toBeFocused()
 
     releaseWeekly()
 
     const errorBanner = page.locator('main [role="alert"]')
     await expect(errorBanner).toBeVisible()
-    await expect(errorBanner).toHaveText('Weekly aggregation failed')
+    await expect(errorBanner).toContainText('Weekly aggregation failed')
+    await expect(
+      errorBanner.getByRole('button', { name: 'Retry' })
+    ).toBeVisible()
     await expect(weeklyTab).toBeFocused()
 
-    // Switching to Monthly announces empty status
+    // Switching to Monthly announces empty status and pagination count
     const monthlyTab = page.getByRole('tab', { name: 'Monthly' })
     await monthlyTab.click()
-    await expect(page.locator('main [role="status"]')).toContainText(
-      'No monthly sales reports available.'
-    )
+    await expect(
+      page.locator('main [role="status"]', {
+        hasText: 'No monthly sales reports available.',
+      })
+    ).toBeVisible()
+    await expect(
+      page.locator('main [role="status"]', {
+        hasText: 'Page 1 · Showing 0 reports',
+      })
+    ).toBeVisible()
   })
 
   test('Orders and Inventory expose role="status" counts/empty states and render FormErrorBanner when /inventory fails', async ({
@@ -197,27 +266,45 @@ test.describe('Unified live-region toasts and async route banners', () => {
   }) => {
     await authenticatePage(page)
 
-    await page.route('http://localhost:8000/inventory', async (route) => {
-      await route.fulfill({
-        status: 500,
-        contentType: 'application/json',
-        body: JSON.stringify({ detail: 'Inventory database unreachable' }),
-      })
-    })
+    await page.route(
+      (url) =>
+        getApiPath(url) === '/inventory' || getApiPath(url) === '/inventory/',
+      async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Inventory database unreachable' }),
+        })
+      }
+    )
 
-    await page.route('http://localhost:8000/orders*', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'x-has-more': 'false' },
-        body: JSON.stringify([]),
-      })
-    })
+    await page.route(
+      (url) => getApiPath(url) === '/orders' || getApiPath(url) === '/orders/',
+      async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'x-has-more': 'false' },
+          body: JSON.stringify([]),
+        })
+      }
+    )
 
     await page.goto('/orders')
-    await expect(page.locator('main [role="alert"]')).toHaveText(
+    await expect(page.locator('main [role="alert"]')).toContainText(
       'Inventory database unreachable'
     )
+    await expect(
+      page.locator('main [role="alert"]').getByRole('button', { name: 'Retry' })
+    ).toBeVisible()
     await expect(
       page.locator('main [role="status"]', { hasText: 'No orders found.' })
     ).toBeVisible()
@@ -231,8 +318,11 @@ test.describe('Unified live-region toasts and async route banners', () => {
     await expect(
       page.getByRole('heading', { name: 'Inventory', level: 1 })
     ).toBeVisible()
-    await expect(page.locator('main [role="alert"]')).toHaveText(
+    await expect(page.locator('main [role="alert"]')).toContainText(
       'Inventory database unreachable'
     )
+    await expect(
+      page.locator('main [role="alert"]').getByRole('button', { name: 'Retry' })
+    ).toBeVisible()
   })
 })

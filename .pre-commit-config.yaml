@@ -2,6 +2,7 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
+      - id: check-merge-conflict
       - id: end-of-file-fixer
       - id: trailing-whitespace
       - id: check-yaml
@@ -11,24 +12,52 @@ repos:
     hooks:
       - id: ruff
         args: [--config=backend/pyproject.toml]
-        files: ^backend/
+        files: ^(backend|scripts)/
       - id: ruff-format
         args: [--config=backend/pyproject.toml]
-        files: ^backend/
+        files: ^(backend|scripts)/
 
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: v2.4.1
     hooks:
       - id: mypy
         args: [--config-file=backend/pyproject.toml]
-        files: ^backend/
+        files: ^(backend|scripts)/
         additional_dependencies:
-          - bcrypt
-          - fastapi
-          - sqlalchemy
+          - bcrypt==4.0.1
+          - fastapi==0.165.0
+          - pydantic==2.14.4
+          - sqlalchemy==2.0.58
 
-  - repo: https://github.com/rbubley/mirrors-prettier
-    rev: v3.9.10
+  - repo: local
     hooks:
       - id: prettier
-        types_or: [markdown]
+        name: prettier
+        entry: ./frontend/node_modules/.bin/prettier --write --list-different --ignore-unknown
+        language: system
+        files: (^frontend/.*\.(ts|tsx|js|cjs|mjs|json|css)$|\.md$)
+        exclude: ^frontend/package-lock\.json$
+      - id: frontend-eslint
+        name: frontend-eslint
+        entry: bash -c 'cd frontend && ./node_modules/.bin/next lint --max-warnings 0'
+        language: system
+        pass_filenames: false
+        files: ^frontend/.*\.(ts|tsx|js|cjs|mjs|json)$
+      - id: frontend-typecheck
+        name: frontend-typecheck
+        entry: bash -c 'cd frontend && ./node_modules/.bin/tsc --noEmit --incremental false'
+        language: system
+        pass_filenames: false
+        files: ^frontend/.*\.(ts|tsx|json)$
+      - id: stylelint
+        name: stylelint
+        entry: ./frontend/node_modules/.bin/stylelint --config frontend/.stylelintrc.json
+        language: system
+        files: ^frontend/.*\.css$
+        types: [css]
+      - id: frontend-tsx-tokens
+        name: frontend-tsx-tokens
+        entry: bash -c 'cd frontend && node scripts/lint-tsx-tokens.cjs'
+        language: system
+        pass_filenames: false
+        files: ^frontend/(pages|components)/.*\.tsx$

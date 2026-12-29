@@ -1,9 +1,30 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React, { Profiler } from 'react'
 import { renderToString } from 'react-dom/server'
 import TestRenderer, { act } from 'react-test-renderer'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string
+    children: React.ReactNode
+  }) => React.createElement('a', { href, ...rest }, children),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: (...args: unknown[]) => mockIo(...args),
+}))
+
 import Navbar from '../components/Navbar'
 import {
   AuthProvider,
@@ -13,6 +34,15 @@ import {
   useAuth,
 } from '../hooks/useAuth'
 import api from '../lib/api'
+import { ROUTE_TITLES } from '../pages/_app'
+import type {
+  DashboardSummary,
+  OrderOut,
+  ProductOut,
+  SalesReportOut,
+  Token,
+  UserOut,
+} from '../types/api'
 import Dashboard from '../pages/dashboard'
 import Home from '../pages/index'
 import Inventory from '../pages/inventory'
@@ -20,34 +50,11 @@ import Login from '../pages/login'
 import Orders from '../pages/orders'
 import Reports from '../pages/reports'
 import Users from '../pages/users'
-
-const requireModule = createRequire(__filename)
-requireModule.extensions['.css'] = () => {}
-const { ROUTE_TITLES } = requireModule(
-  '../pages/_app'
-) as typeof import('../pages/_app')
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
-
-function makeJwt(
-  sub = 'manager@coffee.test',
-  expOffsetSeconds = 3600,
-  is_manager = true,
-  user_id = 1
-): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub,
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + expOffsetSeconds,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
+import {
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+} from './test-helpers'
 
 function makeLegacyJwt(
   sub = 'legacy@coffee.test',
@@ -65,35 +72,39 @@ function makeLegacyJwt(
   return `${header}.${payload}.sig`
 }
 
-function createMemoryStorage() {
-  const map = new Map<string, string>()
-  return {
-    getItem: (key: string) => (map.has(key) ? map.get(key)! : null),
-    setItem: (key: string, value: string) => {
-      map.set(key, String(value))
-    },
-    removeItem: (key: string) => {
-      map.delete(key)
-    },
-    clear: () => {
-      map.clear()
-    },
-  }
+interface StorageEventLike {
+  key: string | null
+  newValue: string | null
 }
 
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
+interface MockWindow {
+  setTimeout: typeof setTimeout
+  clearTimeout: typeof clearTimeout
+  addEventListener?: (
+    type: string,
+    cb: (event: StorageEventLike) => void
+  ) => void
+  removeEventListener?: (
+    type: string,
+    cb: (event: StorageEventLike) => void
+  ) => void
 }
+
+interface TestGlobal {
+  IS_REACT_ACT_ENVIRONMENT?: boolean
+  localStorage?: ReturnType<typeof createMemoryStorage> | Storage
+  window?: MockWindow | (Window & typeof globalThis)
+  self?: MockWindow | (Window & typeof globalThis)
+}
+
+const testGlobal = globalThis as unknown as TestGlobal
 
 describe('AuthProvider and cached token store', () => {
-  let prevUseRouter: any
-  let prevIo: any
-  let prevApiGet: any
-  let prevApiPost: any
-  let prevLocalStorage: any
-  let prevWindow: any
-  let prevSelf: any
+  let prevApiGet: typeof api.get
+  let prevApiPost: typeof api.post
+  let prevLocalStorage: TestGlobal['localStorage']
+  let prevWindow: TestGlobal['window']
+  let prevSelf: TestGlobal['self']
   let hasPrevWindow = false
   let hasPrevLocalStorage = false
   let hasPrevSelf = false
@@ -109,25 +120,23 @@ describe('AuthProvider and cached token store', () => {
   let storage: ReturnType<typeof createMemoryStorage>
 
   beforeEach(() => {
-    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+    testGlobal.IS_REACT_ACT_ENVIRONMENT = true
 
-    prevUseRouter = routerModule.useRouter
-    prevIo = socketIoModule.io
     prevApiGet = api.get
     prevApiPost = api.post
 
     hasPrevLocalStorage = 'localStorage' in globalThis
-    prevLocalStorage = (globalThis as any).localStorage
+    prevLocalStorage = testGlobal.localStorage
     hasPrevWindow = 'window' in globalThis
-    prevWindow = (globalThis as any).window
+    prevWindow = testGlobal.window
     hasPrevSelf = 'self' in globalThis
-    prevSelf = (globalThis as any).self
+    prevSelf = testGlobal.self
 
     pushedRoutes = []
     apiGetCalls = []
     socketConnections = 0
     storage = createMemoryStorage()
-    ;(globalThis as any).localStorage = storage
+    testGlobal.localStorage = storage
 
     currentRouter = {
       pathname: '/dashboard',
@@ -138,66 +147,70 @@ describe('AuthProvider and cached token store', () => {
       },
     }
 
-    routerModule.useRouter = () => currentRouter
-    socketIoModule.io = () => {
+    mockUseRouter.mockImplementation(() => currentRouter)
+    mockIo.mockImplementation(() => {
       socketConnections += 1
       return {
         on: () => {},
         disconnect: () => {},
       }
-    }
+    })
 
     api.get = (async (url: string) => {
       apiGetCalls.push(url)
       if (url === '/dashboard/summary') {
-        return { data: { totalSales: 42, recentOrders: [] } } as any
+        return {
+          data: { totalSales: 42, recentOrders: [] } satisfies DashboardSummary,
+        }
       }
-      if (url === '/orders') {
-        return { data: [], headers: { 'x-has-more': 'false' } } as any
+      if (url === '/orders/') {
+        return {
+          data: [] satisfies OrderOut[],
+          headers: { 'x-has-more': 'false' },
+        }
       }
-      if (url === '/inventory') {
-        return { data: [] } as any
+      if (url === '/inventory/') {
+        return { data: [] satisfies ProductOut[] }
       }
       if (url.startsWith('/reports/')) {
-        return { data: [] } as any
+        return { data: [] satisfies SalesReportOut[] }
       }
-      if (url === '/users') {
-        return { data: [] } as any
+      if (url === '/users/') {
+        return { data: [] satisfies UserOut[] }
       }
-      return { data: [] } as any
-    }) as any
+      return { data: [] }
+    }) as unknown as typeof api.get
 
     clearAuthToken()
   })
 
   afterEach(() => {
     clearAuthToken()
-    routerModule.useRouter = prevUseRouter
-    socketIoModule.io = prevIo
+    jest.clearAllMocks()
     api.get = prevApiGet
     api.post = prevApiPost
 
     if (hasPrevLocalStorage) {
-      ;(globalThis as any).localStorage = prevLocalStorage
+      testGlobal.localStorage = prevLocalStorage
     } else {
-      delete (globalThis as any).localStorage
+      delete testGlobal.localStorage
     }
 
     if (hasPrevWindow) {
-      ;(globalThis as any).window = prevWindow
+      testGlobal.window = prevWindow
     } else {
-      delete (globalThis as any).window
+      delete testGlobal.window
     }
 
     if (hasPrevSelf) {
-      ;(globalThis as any).self = prevSelf
+      testGlobal.self = prevSelf
     } else {
-      delete (globalThis as any).self
+      delete testGlobal.self
     }
   })
 
   it('returns null during initial client hydration before mount effects, then restores user', async () => {
-    storage.setItem('token', makeJwt('barista@coffee.test'))
+    storage.setItem('token', createTestJwt({ sub: 'barista@coffee.test' }))
     currentRouter.pathname = '/orders'
 
     const renderSnapshots: Array<Decoded | null> = []
@@ -227,7 +240,7 @@ describe('AuthProvider and cached token store', () => {
       renderSnapshots[renderSnapshots.length - 1]?.sub,
       'barista@coffee.test'
     )
-    assert.deepEqual(apiGetCalls, ['/orders', '/inventory'])
+    assert.deepEqual(apiGetCalls, ['/orders/', '/inventory/'])
     assert.equal(socketConnections, 1)
 
     await act(async () => {
@@ -235,8 +248,8 @@ describe('AuthProvider and cached token store', () => {
     })
   })
 
-  it('supplies user synchronously on commit one across all 5 protected pages and starts 6 GETs + 2 sockets on commit one', async () => {
-    storage.setItem('token', makeJwt('staff@coffee.test'))
+  it('supplies user synchronously on commit one across all 5 protected pages and starts 6 GETs + 3 sockets on commit one', async () => {
+    storage.setItem('token', createTestJwt({ sub: 'staff@coffee.test' }))
 
     const routes: Array<{ path: string; Comp: React.ComponentType }> = [
       { path: '/dashboard', Comp: Dashboard },
@@ -311,14 +324,14 @@ describe('AuthProvider and cached token store', () => {
 
     assert.equal(nullCommitOneCount, 0)
     assert.equal(commitOneGetCalls, 6)
-    assert.equal(commitOneSockets, 2)
+    assert.equal(commitOneSockets, 3)
     assert.equal(pushedRoutes.length, 0)
 
     renderer.unmount()
   })
 
   it('reuses cached Decoded reference and triggers zero duplicate api.get calls across 3 useRouter() updates per page', async () => {
-    storage.setItem('token', makeJwt('manager@coffee.test'))
+    storage.setItem('token', createTestJwt({ sub: 'manager@coffee.test' }))
 
     const capturedUsers: Array<Decoded | null> = []
     function UserSpy({ children }: { children: React.ReactNode }) {
@@ -406,25 +419,36 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('updates AuthProvider immediately on Login setAuthToken, Navbar clearAuthToken, and window storage events', async () => {
-    const storageListeners = new Set<(event: any) => void>()
-    const mockWin = {
+    const storageListeners = new Set<(event: StorageEventLike) => void>()
+    const mockWin: MockWindow = {
       setTimeout,
       clearTimeout,
-      addEventListener: (type: string, cb: (event: any) => void) => {
+      addEventListener: (
+        type: string,
+        cb: (event: StorageEventLike) => void
+      ) => {
         if (type === 'storage') storageListeners.add(cb)
       },
-      removeEventListener: (type: string, cb: (event: any) => void) => {
+      removeEventListener: (
+        type: string,
+        cb: (event: StorageEventLike) => void
+      ) => {
         if (type === 'storage') storageListeners.delete(cb)
       },
     }
-    ;(globalThis as any).window = mockWin
-    ;(globalThis as any).self = mockWin
+    testGlobal.window = mockWin
+    testGlobal.self = mockWin
 
-    const signedInToken = makeJwt('alice@coffee.test')
+    const signedInToken = createTestJwt({ sub: 'alice@coffee.test' })
     api.post = (async (url: string) => {
       assert.equal(url, '/auth/token')
-      return { data: { access_token: signedInToken } } as any
-    }) as any
+      return {
+        data: {
+          access_token: signedInToken,
+          token_type: 'bearer',
+        } satisfies Token,
+      }
+    }) as unknown as typeof api.post
 
     currentRouter.pathname = '/login'
     let renderer!: TestRenderer.ReactTestRenderer
@@ -476,7 +500,7 @@ describe('AuthProvider and cached token store', () => {
     assert.ok(pushedRoutes.includes('/login'))
 
     // Re-seed via setAuthToken, then clear in another tab via window storage event
-    const secondToken = makeJwt('bob@coffee.test')
+    const secondToken = createTestJwt({ sub: 'bob@coffee.test' })
     await act(async () => {
       setAuthToken(secondToken)
     })
@@ -512,7 +536,13 @@ describe('AuthProvider and cached token store', () => {
   it('clears localStorage and redirects to /login once without loops for missing, expired, or malformed tokens', async () => {
     const cases: Array<{ label: string; token: string | null }> = [
       { label: 'missing', token: null },
-      { label: 'expired', token: makeJwt('expired@coffee.test', -60) },
+      {
+        label: 'expired',
+        token: createTestJwt({
+          sub: 'expired@coffee.test',
+          expOffsetSeconds: -60,
+        }),
+      },
       { label: 'malformed', token: 'not.a.valid-jwt' },
     ]
 
@@ -581,8 +611,8 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('reconciles localStorage into the token store when pages mount standalone outside AuthProvider without window', async () => {
-    delete (globalThis as any).window
-    storage.setItem('token', makeJwt('standalone@coffee.test'))
+    delete testGlobal.window
+    storage.setItem('token', createTestJwt({ sub: 'standalone@coffee.test' }))
     currentRouter.pathname = '/dashboard'
 
     let renderer!: TestRenderer.ReactTestRenderer
@@ -597,7 +627,13 @@ describe('AuthProvider and cached token store', () => {
     renderer.unmount()
 
     // Now test standalone mount with an expired token invokes fakeRouter.push via ref
-    storage.setItem('token', makeJwt('expired-standalone@coffee.test', -120))
+    storage.setItem(
+      'token',
+      createTestJwt({
+        sub: 'expired-standalone@coffee.test',
+        expOffsetSeconds: -120,
+      })
+    )
     pushedRoutes = []
     apiGetCalls = []
 
@@ -617,8 +653,8 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('returns null during server-side rendering when localStorage and window are undefined', () => {
-    delete (globalThis as any).localStorage
-    delete (globalThis as any).window
+    delete testGlobal.localStorage
+    delete testGlobal.window
     currentRouter.pathname = '/orders'
 
     assert.equal(
@@ -633,7 +669,7 @@ describe('AuthProvider and cached token store', () => {
   })
 
   it('exposes user_id and is_manager on commit one without calling /auth/me, routes staff logins to /orders, gates Navbar links, and redirects non-managers from manager pages', async () => {
-    ;(globalThis as any).self = { setTimeout, clearTimeout }
+    testGlobal.self = { setTimeout, clearTimeout }
 
     // Verify ROUTE_TITLES use Coffee Shop POS
     assert.equal(ROUTE_TITLES['/'], 'Coffee Shop POS')
@@ -661,11 +697,21 @@ describe('AuthProvider and cached token store', () => {
     assert.equal(apiGetCalls.length, 0)
 
     // 2. Staff sign-in routes directly to /orders without calling /auth/me
-    const staffToken = makeJwt('barista@coffee.test', 3600, false, 42)
+    const staffToken = createTestJwt({
+      sub: 'barista@coffee.test',
+      expOffsetSeconds: 3600,
+      is_manager: false,
+      user_id: 42,
+    })
     api.post = (async (url: string) => {
       assert.equal(url, '/auth/token')
-      return { data: { access_token: staffToken } } as any
-    }) as any
+      return {
+        data: {
+          access_token: staffToken,
+          token_type: 'bearer',
+        } satisfies Token,
+      }
+    }) as unknown as typeof api.post
 
     pushedRoutes = []
     apiGetCalls = []
@@ -771,11 +817,11 @@ describe('AuthProvider and cached token store', () => {
             id: 77,
             username: 'legacy-staff@coffee.test',
             is_manager: false,
-          },
-        } as any
+          } satisfies UserOut,
+        }
       }
-      return { data: [] } as any
-    }) as any
+      return { data: [] }
+    }) as unknown as typeof api.get
 
     const snapshots: Array<Decoded | null> = []
     function LegacyReader({ children }: { children: React.ReactNode }) {

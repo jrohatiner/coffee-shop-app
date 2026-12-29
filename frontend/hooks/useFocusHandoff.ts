@@ -101,7 +101,7 @@ function resolveCandidateElement(
   return candidate
 }
 
-function resolveFocusableDestination(
+export function resolveFocusableDestination(
   target: FocusHandoffTarget,
   doc: Document
 ): HTMLElement | null {
@@ -129,7 +129,7 @@ function resolveFocusableDestination(
 export function useFocusHandoff() {
   const pendingRef = useRef<PendingFocusHandoff | null>(null)
   const seqRef = useRef(0)
-  const [, setCommitTick] = useState(0)
+  const [commitTick, setCommitTick] = useState(0)
 
   const prepareFocusHandoff = useCallback(
     (
@@ -213,7 +213,7 @@ export function useFocusHandoff() {
     if (destination) {
       destination.focus()
     }
-  })
+  }, [commitTick])
 
   useEffect(() => {
     return () => {

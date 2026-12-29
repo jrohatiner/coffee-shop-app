@@ -1,19 +1,31 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'node:test'
 import React, { useRef, useState } from 'react'
-import { createRequire } from 'node:module'
+import { act } from 'react-dom/test-utils'
+
+const mockUseRouter = jest.fn()
+jest.mock('next/router', () => ({
+  useRouter: () => mockUseRouter(),
+}))
+
+const mockIo = jest.fn()
+jest.mock('socket.io-client', () => ({
+  io: () => mockIo(),
+}))
+
 import api from '../lib/api'
 import { clearToasts, getToastsSnapshot } from '../components/ui/use-toast'
 import { useFocusHandoff } from '../hooks/useFocusHandoff'
+import type { ProductOut, UserOut } from '../types/api'
 import { fireClick, render, TestElement, TestEvent } from './test-dom'
+import {
+  createDeferred,
+  createMemoryStorage,
+  createTestJwt,
+  flushPromises,
+} from './test-helpers'
 import Orders from '../pages/orders'
 import Users from '../pages/users'
 import Inventory from '../pages/inventory'
-
-const requireModule = createRequire(__filename)
-const { act } = requireModule('react-dom/test-utils')
-const routerModule = requireModule('next/router')
-const socketIoModule = requireModule('socket.io-client')
 
 if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'options')) {
   Object.defineProperty(TestElement.prototype, 'options', {
@@ -24,86 +36,69 @@ if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'options')) {
   })
 }
 
+interface TestControlElement extends TestElement {
+  _selectValue?: string
+  _inputValue?: string
+  selected?: boolean
+  value?: string
+}
+
+interface TestGlobal {
+  localStorage?: ReturnType<typeof createMemoryStorage> | Storage
+}
+
+const testGlobal = globalThis as unknown as TestGlobal
+
+interface MockGetConfig {
+  params?: {
+    status?: string
+    limit?: number
+    offset?: number
+    cursor?: string
+  }
+}
+
 if (!Object.getOwnPropertyDescriptor(TestElement.prototype, 'value')) {
   Object.defineProperty(TestElement.prototype, 'value', {
-    get(this: TestElement): string {
+    get(this: TestControlElement): string {
       if (this.tagName === 'SELECT') {
-        if ('_selectValue' in (this as any)) {
-          return (this as any)._selectValue
+        if ('_selectValue' in this && this._selectValue !== undefined) {
+          return this._selectValue
         }
-        const opts = this.querySelectorAll('option')
-        const selectedOpt = opts.find((o: any) => o.selected) ?? opts[0]
-        return selectedOpt ? (selectedOpt as any).value : ''
+        const opts = this.querySelectorAll('option') as TestControlElement[]
+        const selectedOpt = opts.find((o) => o.selected) ?? opts[0]
+        return selectedOpt ? (selectedOpt.value ?? '') : ''
       }
-      if ('_inputValue' in (this as any)) {
-        return (this as any)._inputValue
+      if ('_inputValue' in this && this._inputValue !== undefined) {
+        return this._inputValue
       }
       return (
         this.getAttribute('value') ??
         (this.tagName === 'OPTION' ? this.textContent : '')
       )
     },
-    set(this: TestElement, nextVal: unknown) {
+    set(this: TestControlElement, nextVal: unknown) {
       const str =
         nextVal === undefined || nextVal === null ? '' : String(nextVal)
       if (this.tagName === 'SELECT') {
-        ;(this as any)._selectValue = str
-        for (const opt of this.querySelectorAll('option')) {
-          ;(opt as any).selected = (opt as any).value === str
+        this._selectValue = str
+        for (const opt of this.querySelectorAll(
+          'option'
+        ) as TestControlElement[]) {
+          opt.selected = opt.value === str
         }
         return
       }
-      ;(this as any)._inputValue = str
+      this._inputValue = str
       this.setAttribute('value', str)
     },
     configurable: true,
   })
 }
 
-function makeValidJwt(
-  sub = 'manager@coffee.test',
-  is_manager = true,
-  user_id = 1
-): string {
-  const header = Buffer.from(
-    JSON.stringify({ alg: 'HS256', typ: 'JWT' })
-  ).toString('base64url')
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub,
-      user_id,
-      is_manager,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString('base64url')
-  return `${header}.${payload}.sig`
-}
-
-function createMemoryStorage() {
-  const store = new Map<string, string>()
-  return {
-    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
-    setItem: (key: string, val: string) => {
-      store.set(key, String(val))
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => {
-      store.clear()
-    },
-  }
-}
-
-async function flushAsync() {
-  for (let i = 0; i < 6; i++) {
-    await Promise.resolve()
-  }
-}
-
 function fireChange(element: TestElement, value: string) {
   act(() => {
-    ;(element as any).value = value
+    ;(element as TestControlElement).value = value
     element.setAttribute('value', value)
     element.dispatchEvent(
       new TestEvent('change', { bubbles: true, cancelable: true })
@@ -117,16 +112,6 @@ function clickWithoutFocusing(element: TestElement) {
       new TestEvent('click', { bubbles: true, cancelable: true })
     )
   })
-}
-
-function createDeferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
 }
 
 describe('useFocusHandoff hook unit behavior', () => {
@@ -249,7 +234,7 @@ describe('useFocusHandoff hook unit behavior', () => {
 
       await act(async () => {
         deferred.resolve()
-        await flushAsync()
+        await flushPromises()
       })
 
       assert.equal(container.querySelector('#async-remove'), null)
@@ -261,13 +246,11 @@ describe('useFocusHandoff hook unit behavior', () => {
 })
 
 describe('Page-level focus handoff integration across Orders, Users, and Inventory', () => {
-  const originalUseRouter = routerModule.useRouter
-  const originalIo = socketIoModule.io
   const originalApiGet = api.get
   const originalApiPost = api.post
   const originalApiPut = api.put
   const originalApiDelete = api.delete
-  const originalLocalStorage = (globalThis as any).localStorage
+  const originalLocalStorage = testGlobal.localStorage
 
   const fakeRouter = {
     pathname: '/orders',
@@ -281,22 +264,21 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
   beforeEach(() => {
     clearToasts()
     const storage = createMemoryStorage()
-    storage.setItem('token', makeValidJwt())
-    ;(globalThis as any).localStorage = storage
+    storage.setItem('token', createTestJwt())
+    testGlobal.localStorage = storage
 
-    routerModule.useRouter = () => fakeRouter
-    socketIoModule.io = () => fakeSocket
+    mockUseRouter.mockImplementation(() => fakeRouter)
+    mockIo.mockImplementation(() => fakeSocket)
   })
 
   afterEach(() => {
     clearToasts()
-    routerModule.useRouter = originalUseRouter
-    socketIoModule.io = originalIo
+    jest.clearAllMocks()
     api.get = originalApiGet
     api.post = originalApiPost
     api.put = originalApiPut
     api.delete = originalApiDelete
-    ;(globalThis as any).localStorage = originalLocalStorage
+    testGlobal.localStorage = originalLocalStorage
   })
 
   it('Orders: moves focus from Cancel to sibling View button when cancelled row stays visible and preserves toast', async () => {
@@ -305,20 +287,20 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       { id: 102, status: 'in_progress', created_at: '2026-11-18T10:05:00Z' },
     ]
     api.get = (async (url: string) => {
-      if (url === '/orders')
-        return { data: ordersData, headers: { 'x-has-more': 'false' } } as any
-      if (url === '/inventory') return { data: [] } as any
+      if (url === '/orders/')
+        return { data: ordersData, headers: { 'x-has-more': 'false' } }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
     api.post = (async (url: string) => {
       assert.equal(url, '/orders/101/cancel')
-      return { data: { id: 101, status: 'cancelled', items: [] } } as any
-    }) as any
+      return { data: { id: 101, status: 'cancelled', items: [] } }
+    }) as unknown as typeof api.post
 
     const { container, document, unmount } = render(<Orders />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       const cancel101 = container
@@ -330,7 +312,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
 
       await act(async () => {
         fireClick(cancel101)
-        await flushAsync()
+      })
+      const confirmCancel101 = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Cancel Order')!
+      await act(async () => {
+        fireClick(confirmCancel101)
+        await flushPromises()
       })
 
       assert.equal(
@@ -354,17 +343,17 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       { id: 103, status: 'pending', created_at: '2026-11-18T10:10:00Z' },
     ]
 
-    api.get = (async (url: string, config?: any) => {
-      if (url === '/orders') {
+    api.get = (async (url: string, config?: MockGetConfig) => {
+      if (url === '/orders/') {
         const status = config?.params?.status
         const filtered = status
           ? serverOrders.filter((o) => o.status === status)
           : serverOrders
-        return { data: filtered, headers: { 'x-has-more': 'false' } } as any
+        return { data: filtered, headers: { 'x-has-more': 'false' } }
       }
-      if (url === '/inventory') return { data: [] } as any
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
 
     api.post = (async (url: string) => {
       const match = url.match(/^\/orders\/(\d+)\/cancel$/)
@@ -372,19 +361,19 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       serverOrders = serverOrders.map((o) =>
         o.id === id ? { ...o, status: 'cancelled' } : o
       )
-      return { data: { id, status: 'cancelled', items: [] } } as any
-    }) as any
+      return { data: { id, status: 'cancelled', items: [] } }
+    }) as unknown as typeof api.post
 
     const { container, document, unmount } = render(<Orders />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       const statusFilter = container.querySelector('#orders-status-filter')!
       await act(async () => {
         fireChange(statusFilter, 'pending')
-        await flushAsync()
+        await flushPromises()
       })
 
       // 1. Cancel first row (#101) -> focus moves to next row (#102)'s View button
@@ -393,7 +382,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Cancel order #101')!
       await act(async () => {
         fireClick(cancel101)
-        await flushAsync()
+      })
+      await act(async () => {
+        const confirmBtn = container
+          .querySelector('dialog')!
+          .querySelectorAll('button')
+          .find((b) => b.textContent === 'Cancel Order')!
+        fireClick(confirmBtn)
+        await flushPromises()
       })
       const view102 = container
         .querySelectorAll('button')
@@ -406,7 +402,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Cancel order #103')!
       await act(async () => {
         fireClick(cancel103)
-        await flushAsync()
+      })
+      await act(async () => {
+        const confirmBtn = container
+          .querySelector('dialog')!
+          .querySelectorAll('button')
+          .find((b) => b.textContent === 'Cancel Order')!
+        fireClick(confirmBtn)
+        await flushPromises()
       })
       assert.equal(document.activeElement, view102)
 
@@ -416,10 +419,376 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Cancel order #102')!
       await act(async () => {
         fireClick(cancel102)
-        await flushAsync()
+      })
+      await act(async () => {
+        const confirmBtn = container
+          .querySelector('dialog')!
+          .querySelectorAll('button')
+          .find((b) => b.textContent === 'Cancel Order')!
+        fireClick(confirmBtn)
+        await flushPromises()
       })
       const ordersHeading = container.querySelector('#orders-heading')!
       assert.equal(ordersHeading.getAttribute('tabindex'), '-1')
+      assert.equal(document.activeElement, ordersHeading)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('Orders: preserves keyboard focus across OrderDetailModal Start -> Complete -> Close and Cancel -> Close', async () => {
+    let serverOrders = [
+      {
+        id: 101,
+        status: 'pending',
+        created_at: '2026-11-18T10:00:00Z',
+        items: [],
+      },
+      {
+        id: 102,
+        status: 'in_progress',
+        created_at: '2026-11-18T10:05:00Z',
+        items: [],
+      },
+    ]
+
+    api.get = (async (url: string) => {
+      if (url === '/orders/') {
+        return { data: serverOrders, headers: { 'x-has-more': 'false' } }
+      }
+      const match = url.match(/^\/orders\/(\d+)$/)
+      if (match) {
+        const id = Number(match[1])
+        return { data: serverOrders.find((o) => o.id === id) }
+      }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async (
+      url: string,
+      _data?: unknown,
+      config?: { params?: { status?: string } }
+    ) => {
+      const match = url.match(/^\/orders\/(\d+)$/)
+      const id = Number(match![1])
+      const nextStatus = config?.params?.status ?? 'in_progress'
+      serverOrders = serverOrders.map((o) =>
+        o.id === id ? { ...o, status: nextStatus } : o
+      )
+      return { data: serverOrders.find((o) => o.id === id) }
+    }) as unknown as typeof api.put
+
+    api.post = (async (url: string) => {
+      const match = url.match(/^\/orders\/(\d+)\/cancel$/)
+      const id = Number(match![1])
+      serverOrders = serverOrders.map((o) =>
+        o.id === id ? { ...o, status: 'cancelled' } : o
+      )
+      return { data: { id, status: 'cancelled', items: [] } }
+    }) as unknown as typeof api.post
+
+    const { container, document, unmount } = render(<Orders />)
+    try {
+      await act(async () => {
+        await flushPromises()
+      })
+
+      // Open OrderDetailModal for pending order #101
+      const view101 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #101')!
+      await act(async () => {
+        fireClick(view101)
+        await flushPromises()
+      })
+
+      const dialog = container.querySelector('dialog')!
+      const startBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Start order #101')!
+      await act(async () => {
+        fireClick(startBtn)
+        await flushPromises()
+      })
+
+      // Focus hands off from unmounted Start to Complete
+      const completeBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Complete order #101')!
+      assert.equal(document.activeElement, completeBtn)
+
+      // Complete -> focus hands off to Close
+      await act(async () => {
+        fireClick(completeBtn)
+        await flushPromises()
+      })
+      const closeBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Close')!
+      assert.equal(document.activeElement, closeBtn)
+
+      // Close modal -> focus returns to View order #101
+      await act(async () => {
+        fireClick(closeBtn)
+        await flushPromises()
+      })
+      assert.equal(document.activeElement, view101)
+
+      // Open OrderDetailModal for in_progress order #102 and Cancel -> focus hands off to Close
+      const view102 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #102')!
+      await act(async () => {
+        fireClick(view102)
+        await flushPromises()
+      })
+
+      const dialog102 = container.querySelector('dialog')!
+      const cancelBtn = dialog102
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Cancel order #102')!
+      await act(async () => {
+        fireClick(cancelBtn)
+        await flushPromises()
+      })
+
+      const closeBtn102 = dialog102
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Close')!
+      assert.equal(document.activeElement, closeBtn102)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('Orders: restores focus to OrderDetailModal button on API failure and respects manual focus shift while in flight', async () => {
+    const serverOrders = [
+      {
+        id: 101,
+        status: 'pending',
+        created_at: '2026-11-18T10:00:00Z',
+        items: [],
+      },
+    ]
+    let putGate = createDeferred<void>()
+    let shouldFailPut = true
+
+    api.get = (async (url: string) => {
+      if (url === '/orders/') {
+        return { data: serverOrders, headers: { 'x-has-more': 'false' } }
+      }
+      if (url === '/orders/101') {
+        return { data: serverOrders[0] }
+      }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async () => {
+      await putGate.promise
+      if (shouldFailPut) {
+        throw new Error('Server error')
+      }
+      serverOrders[0] = { ...serverOrders[0], status: 'in_progress' }
+      return { data: serverOrders[0] }
+    }) as unknown as typeof api.put
+
+    const { container, document, unmount } = render(<Orders />)
+    try {
+      await act(async () => {
+        await flushPromises()
+      })
+
+      const view101 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #101')!
+      await act(async () => {
+        fireClick(view101)
+        await flushPromises()
+      })
+
+      const dialog = container.querySelector('dialog')!
+      const startBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Start order #101')!
+      const cancelBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Cancel order #101')!
+      const closeBtn = dialog
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Close')!
+
+      // 1. Trigger Start -> Start gets aria-busy/disabled, Cancel is disabled without aria-busy
+      await act(async () => {
+        fireClick(startBtn)
+      })
+      assert.equal(startBtn.getAttribute('aria-busy'), 'true')
+      assert.equal(startBtn.disabled, true)
+      assert.equal(cancelBtn.disabled, true)
+      assert.notEqual(cancelBtn.getAttribute('aria-busy'), 'true')
+
+      // Simulate browser dropping focus to document.body while active button is disabled
+      document.body.focus()
+      assert.equal(document.activeElement, document.body)
+
+      // Reject API call -> Start stays mounted and Button isLoading restores focus to Start
+      await act(async () => {
+        putGate.resolve()
+        await flushPromises()
+      })
+      assert.equal(startBtn.disabled, false)
+      assert.equal(document.activeElement, startBtn)
+
+      // 2. Retry Start, manually move focus to Close while request is in flight -> focus stays on Close
+      shouldFailPut = false
+      putGate = createDeferred<void>()
+      await act(async () => {
+        fireClick(startBtn)
+      })
+      closeBtn.focus()
+      assert.equal(document.activeElement, closeBtn)
+
+      await act(async () => {
+        putGate.resolve()
+        await flushPromises()
+      })
+      assert.equal(document.activeElement, closeBtn)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('Orders: moves focus to next row, previous row, or #orders-heading when statusFilter removes viewed row via OrderDetailModal', async () => {
+    let serverOrders = [
+      {
+        id: 101,
+        status: 'pending',
+        created_at: '2026-11-18T10:30:00Z',
+        items: [],
+      },
+      {
+        id: 102,
+        status: 'pending',
+        created_at: '2026-11-18T10:20:00Z',
+        items: [],
+      },
+      {
+        id: 103,
+        status: 'pending',
+        created_at: '2026-11-18T10:10:00Z',
+        items: [],
+      },
+    ]
+
+    api.get = (async (url: string, config?: MockGetConfig) => {
+      if (url === '/orders/') {
+        const status = config?.params?.status
+        const filtered = status
+          ? serverOrders.filter((o) => o.status === status)
+          : serverOrders
+        return { data: filtered, headers: { 'x-has-more': 'false' } }
+      }
+      const match = url.match(/^\/orders\/(\d+)$/)
+      if (match) {
+        const id = Number(match[1])
+        return { data: serverOrders.find((o) => o.id === id) }
+      }
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
+      throw new Error(`Unexpected GET ${url}`)
+    }) as unknown as typeof api.get
+
+    api.put = (async (
+      url: string,
+      _data?: unknown,
+      config?: { params?: { status?: string } }
+    ) => {
+      const match = url.match(/^\/orders\/(\d+)$/)
+      const id = Number(match![1])
+      const nextStatus = config?.params?.status ?? 'in_progress'
+      serverOrders = serverOrders.map((o) =>
+        o.id === id ? { ...o, status: nextStatus } : o
+      )
+      return { data: serverOrders.find((o) => o.id === id) }
+    }) as unknown as typeof api.put
+
+    api.post = (async (url: string) => {
+      const match = url.match(/^\/orders\/(\d+)\/cancel$/)
+      const id = Number(match![1])
+      serverOrders = serverOrders.map((o) =>
+        o.id === id ? { ...o, status: 'cancelled' } : o
+      )
+      return { data: { id, status: 'cancelled', items: [] } }
+    }) as unknown as typeof api.post
+
+    const { container, document, unmount } = render(<Orders />)
+    try {
+      await act(async () => {
+        await flushPromises()
+      })
+
+      const statusFilter = container.querySelector('#orders-status-filter')!
+      await act(async () => {
+        fireChange(statusFilter, 'pending')
+        await flushPromises()
+      })
+
+      // 1. Start first row (#101) from modal -> modal unmounts, focus moves to next row (#102)'s View button
+      const view101 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #101')!
+      await act(async () => {
+        fireClick(view101)
+        await flushPromises()
+      })
+      const start101 = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Start order #101')!
+      await act(async () => {
+        fireClick(start101)
+        await flushPromises()
+      })
+      assert.equal(container.querySelector('dialog'), null)
+      const view102 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #102')!
+      assert.equal(document.activeElement, view102)
+
+      // 2. Cancel last remaining row (#103) from modal -> modal unmounts, focus moves to previous row (#102)'s View button
+      const view103 = container
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'View order #103')!
+      await act(async () => {
+        fireClick(view103)
+        await flushPromises()
+      })
+      const cancel103 = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Cancel order #103')!
+      await act(async () => {
+        fireClick(cancel103)
+        await flushPromises()
+      })
+      assert.equal(container.querySelector('dialog'), null)
+      assert.equal(document.activeElement, view102)
+
+      // 3. Start final remaining row (#102) from modal -> modal unmounts, focus moves to #orders-heading
+      await act(async () => {
+        fireClick(view102)
+        await flushPromises()
+      })
+      const start102 = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Start order #102')!
+      await act(async () => {
+        fireClick(start102)
+        await flushPromises()
+      })
+      assert.equal(container.querySelector('dialog'), null)
+      const ordersHeading = container.querySelector('#orders-heading')!
       assert.equal(document.activeElement, ordersHeading)
     } finally {
       unmount()
@@ -430,10 +799,10 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     let page2HasMore = false
     let page1HasMore = true
 
-    api.get = (async (url: string, config?: any) => {
-      if (url === '/orders') {
-        const offset = config?.params?.offset ?? 0
-        if (offset === 0) {
+    api.get = (async (url: string, config?: MockGetConfig) => {
+      if (url === '/orders/') {
+        const cursor = config?.params?.cursor
+        if (!cursor) {
           return {
             data: [
               {
@@ -442,31 +811,37 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
                 created_at: '2026-11-18T10:00:00Z',
               },
             ],
-            headers: { 'x-has-more': String(page1HasMore) },
-          } as any
+            headers: {
+              'x-has-more': String(page1HasMore),
+              ...(page1HasMore ? { 'x-next-cursor': 'cursor-page-2' } : {}),
+            },
+          }
         }
         return {
           data: [
             { id: 100, status: 'pending', created_at: '2026-11-18T09:00:00Z' },
           ],
-          headers: { 'x-has-more': String(page2HasMore) },
-        } as any
+          headers: {
+            'x-has-more': String(page2HasMore),
+            ...(page2HasMore ? { 'x-next-cursor': 'cursor-page-3' } : {}),
+          },
+        }
       }
-      if (url === '/inventory') return { data: [] } as any
+      if (url === '/inventory/') return { data: [] satisfies ProductOut[] }
       throw new Error(`Unexpected GET ${url}`)
-    }) as any
+    }) as unknown as typeof api.get
 
     const { container, document, unmount } = render(<Orders />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       // Activate filter, then Clear Filters -> focus moves directly to #orders-status-filter
       const statusSelect = container.querySelector('#orders-status-filter')!
       await act(async () => {
         fireChange(statusSelect, 'pending')
-        await flushAsync()
+        await flushPromises()
       })
 
       const clearBtn = container
@@ -474,7 +849,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
         .find((b) => b.textContent === 'Clear Filters')!
       await act(async () => {
         fireClick(clearBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(
         container
@@ -495,7 +870,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
 
       await act(async () => {
         fireClick(nextBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(nextBtn.disabled, false)
       assert.equal(document.activeElement, nextBtn)
@@ -504,7 +879,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       page2HasMore = false
       await act(async () => {
         fireClick(nextBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(nextBtn.disabled, true)
       assert.equal(prevBtn.disabled, false)
@@ -514,7 +889,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       page2HasMore = true
       await act(async () => {
         fireClick(prevBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(prevBtn.disabled, false)
       assert.equal(document.activeElement, prevBtn)
@@ -523,7 +898,7 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       page1HasMore = true
       await act(async () => {
         fireClick(prevBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(prevBtn.disabled, true)
       assert.equal(nextBtn.disabled, false)
@@ -533,14 +908,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       page2HasMore = false
       await act(async () => {
         fireClick(nextBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(document.activeElement, prevBtn)
 
       page1HasMore = false
       await act(async () => {
         fireClick(prevBtn)
-        await flushAsync()
+        await flushPromises()
       })
       assert.equal(prevBtn.disabled, true)
       assert.equal(nextBtn.disabled, true)
@@ -551,78 +926,91 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     }
   })
 
-  it('Users: awaits list reload before moving focus to next row, previous row, or #existing-users-heading', async () => {
+  it('Users: reconciles delete focus handoff in place without refetching and handles page-decrement reload', async () => {
     let usersList = [
       { id: 1, username: 'alice', is_manager: true },
       { id: 2, username: 'bob', is_manager: false },
       { id: 3, username: 'carol', is_manager: false },
     ]
-    let reloadGate: ReturnType<typeof createDeferred<void>> | null = null
+    let deleteGate: ReturnType<typeof createDeferred<void>> | null = null
+    let getCalls = 0
 
-    api.get = (async (url: string) => {
-      assert.equal(url, '/users')
-      if (reloadGate) {
-        await reloadGate.promise
+    api.get = (async (url: string, config?: MockGetConfig) => {
+      assert.equal(url, '/users/')
+      getCalls += 1
+      const limit = config?.params?.limit ?? 20
+      const offset = config?.params?.offset ?? 0
+      const slice = usersList.slice(offset, offset + limit)
+      const hasMore = offset + limit < usersList.length
+      return {
+        data: slice satisfies UserOut[],
+        headers: { 'x-has-more': String(hasMore) },
       }
-      return { data: [...usersList] } as any
-    }) as any
+    }) as unknown as typeof api.get
 
     api.delete = (async (url: string) => {
+      if (deleteGate) {
+        await deleteGate.promise
+      }
       const id = Number(url.split('/').pop())
       usersList = usersList.filter((u) => u.id !== id)
-      return { data: { detail: 'User deleted' } } as any
-    }) as any
+      return { data: { detail: 'User deleted' } }
+    }) as unknown as typeof api.delete
 
     const { container, document, unmount } = render(<Users />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
+      assert.equal(getCalls, 1)
 
-      // 1. Delete middle user (bob) with deferred reload -> focus waits until reload commits, then focuses carol's Delete
-      reloadGate = createDeferred<void>()
+      // 1. Delete middle user (bob) with deferred delete -> focus waits until delete settles, then focuses carol's Delete with 0 GET /users refetches
+      deleteGate = createDeferred<void>()
       const bobDelete = container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete user bob')!
 
-      act(() => {
-        bobDelete.focus()
-        bobDelete.dispatchEvent(
-          new TestEvent('click', { bubbles: true, cancelable: true })
-        )
-      })
+      fireClick(bobDelete)
+      const confirmBobDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete User')!
       await act(async () => {
-        await flushAsync()
+        fireClick(confirmBobDelete)
+        await flushPromises()
       })
-      // Reload has not resolved yet: bob row is still mounted and focus hasn't prematurely jumped
-      assert.equal(document.activeElement, bobDelete)
+      // Delete has not resolved yet: dialog stays open with confirm disabled and focus hasn't prematurely jumped
+      assert.equal(confirmBobDelete.disabled, true)
+      assert.equal(document.activeElement, confirmBobDelete)
 
       await act(async () => {
-        reloadGate!.resolve()
-        reloadGate = null
-        await flushAsync()
+        deleteGate!.resolve()
+        deleteGate = null
+        await flushPromises()
       })
 
+      assert.equal(getCalls, 1)
       const carolDelete = container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete user carol')!
       assert.equal(document.activeElement, carolDelete)
 
-      // 2. Delete last user (carol) -> focus moves to previous user (alice)'s Delete button
-      await act(async () => {
-        fireClick(carolDelete)
-        await flushAsync()
-      })
+      // 2. Delete last deletable user (carol) -> alice is disabled (self/sole manager), so focus falls back to #existing-users-heading
       const aliceDelete = container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete user alice')!
-      assert.equal(document.activeElement, aliceDelete)
+      assert.equal(aliceDelete.disabled, true)
 
-      // 3. Delete final user (alice) -> focus moves to #existing-users-heading with tabIndex=-1
+      fireClick(carolDelete)
+      const confirmCarolDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete User')!
       await act(async () => {
-        fireClick(aliceDelete)
-        await flushAsync()
+        fireClick(confirmCarolDelete)
+        await flushPromises()
       })
+      assert.equal(getCalls, 1)
       const heading = container.querySelector('#existing-users-heading')!
       assert.equal(heading.getAttribute('tabindex'), '-1')
       assert.equal(document.activeElement, heading)
@@ -641,34 +1029,39 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
     let reloadGate: ReturnType<typeof createDeferred<void>> | null = null
 
     api.get = (async (url: string) => {
-      assert.equal(url, '/inventory')
+      assert.equal(url, '/inventory/')
       if (reloadGate) {
         await reloadGate.promise
       }
-      return { data: [...productsList] } as any
-    }) as any
+      return { data: [...productsList] satisfies ProductOut[] }
+    }) as unknown as typeof api.get
 
     api.delete = (async (url: string) => {
       const id = Number(url.split('/').pop())
       productsList = productsList.filter((p) => p.id !== id)
       return {
         data: useDeltaResponse ? { detail: 'Product deleted' } : {},
-      } as any
-    }) as any
+      }
+    }) as unknown as typeof api.delete
 
     const { container, document, unmount } = render(<Inventory />)
     try {
       await act(async () => {
-        await flushAsync()
+        await flushPromises()
       })
 
       // 1. Delete middle product (Latte) via authoritative delta response -> focuses Mocha's Delete
       const latteDelete = container
         .querySelectorAll('button')
         .find((b) => b.textContent === 'Delete Latte')!
+      fireClick(latteDelete)
+      const confirmLatteDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
-        fireClick(latteDelete)
-        await flushAsync()
+        fireClick(confirmLatteDelete)
+        await flushPromises()
       })
 
       const mochaDelete = container
@@ -679,21 +1072,21 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
       // 2. Delete last product (Mocha) via reload fallback -> awaits GET /inventory, then focuses Espresso's Delete
       useDeltaResponse = false
       reloadGate = createDeferred<void>()
-      act(() => {
-        mochaDelete.focus()
-        mochaDelete.dispatchEvent(
-          new TestEvent('click', { bubbles: true, cancelable: true })
-        )
-      })
+      fireClick(mochaDelete)
+      const confirmMochaDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
-        await flushAsync()
+        fireClick(confirmMochaDelete)
+        await flushPromises()
       })
-      assert.equal(document.activeElement, mochaDelete)
+      assert.equal(confirmMochaDelete.disabled, true)
 
       await act(async () => {
         reloadGate!.resolve()
         reloadGate = null
-        await flushAsync()
+        await flushPromises()
       })
       const espressoDelete = container
         .querySelectorAll('button')
@@ -702,9 +1095,14 @@ describe('Page-level focus handoff integration across Orders, Users, and Invento
 
       // 3. Delete final product (Espresso) -> focuses #products-heading with tabIndex=-1
       useDeltaResponse = true
+      fireClick(espressoDelete)
+      const confirmEspressoDelete = container
+        .querySelector('dialog')!
+        .querySelectorAll('button')
+        .find((b) => b.textContent === 'Delete Product')!
       await act(async () => {
-        fireClick(espressoDelete)
-        await flushAsync()
+        fireClick(confirmEspressoDelete)
+        await flushPromises()
       })
       const productsHeading = container.querySelector('#products-heading')!
       assert.equal(productsHeading.getAttribute('tabindex'), '-1')

@@ -2,6 +2,10 @@
 Dockerfile
 .dockerignore
 cloudbuild.yaml
+pyproject.toml
+requirements.in
+requirements-dev.in
+requirements-dev.txt
 seed.py
 app/routers/_init_.py
 tests/
@@ -60,5 +64,9 @@ Thumbs.db
 htmlcov/
 pytest_cache/
 .pytest_cache/
+.mypy_cache/
+**/.mypy_cache/
+.ruff_cache/
+**/.ruff_cache/
 playwright-report/
 test-results/

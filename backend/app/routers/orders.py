@@ -1,34 +1,99 @@
 from collections.abc import Sequence
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import Select, case, false, insert, select, update
+from sqlalchemy import Select, case, false, func, insert, select, tuple_, update
 from sqlalchemy.engine import CursorResult, Row
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app import auth, database, models, schemas
+from app import auth, database, models, sales_rollups, schemas
 from app.database import get_db
+from app.pagination import (
+    DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
+)
+from app.pagination import (
+    HAS_MORE_HEADER,
+    INVALID_CURSOR_DETAIL,
+    LegacyPagination,
+    apply_lookahead_page,
+    decode_cursor,
+    encode_cursor,
+    validate_cursor_id,
+)
+from app.pagination import (
+    MAX_LEGACY_OFFSET as MAX_LEGACY_OFFSET,
+)
+from app.pagination import (
+    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
+)
 from app.websockets import (
-    ORDERS_ROOM,
     STOCK_ROOMS,
     enqueue_broadcast,
+    get_order_event_rooms,
     get_request_socket_id,
 )
 from app.websockets import sio as sio
 
 router = APIRouter()
 
-DEFAULT_PAGE_SIZE = 20
-MAX_PAGE_SIZE = 100
 WRITE_BATCH_SIZE = 500
 ALLOWED_ORDER_STATUSES = {s.value for s in schemas.OrderStatus}
+ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    schemas.OrderStatus.PENDING.value: {schemas.OrderStatus.IN_PROGRESS.value},
+    schemas.OrderStatus.IN_PROGRESS.value: {schemas.OrderStatus.COMPLETED.value},
+}
+
+
+def _encode_order_cursor(created_at: datetime, order_id: int) -> str:
+    utc_dt = (
+        created_at.replace(tzinfo=UTC)
+        if created_at.tzinfo is None
+        else created_at.astimezone(UTC)
+    )
+    return encode_cursor({"created_at": utc_dt.isoformat(), "id": order_id})
+
+
+def _decode_order_cursor(cursor: str) -> tuple[datetime, int]:
+    data = decode_cursor(
+        cursor,
+        expected_keys={"created_at", "id"},
+        status_code=400,
+    )
+    raw_created_at = data.get("created_at")
+    if not isinstance(raw_created_at, str):
+        raise HTTPException(status_code=400, detail=INVALID_CURSOR_DETAIL)
+    order_id = validate_cursor_id(data.get("id"), status_code=400)
+
+    try:
+        parsed_dt = datetime.fromisoformat(raw_created_at)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=INVALID_CURSOR_DETAIL) from None
+
+    if parsed_dt.tzinfo is not None:
+        parsed_dt = parsed_dt.astimezone(UTC).replace(tzinfo=None)
+    return parsed_dt, order_id
+
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[models.User, Depends(auth.get_current_user)]
+AsyncAuth = Annotated[auth.AsyncAuthContext, Depends(auth.get_async_auth_context)]
+
+
+def _compute_order_total(order: models.Order | schemas.OrderOut) -> float:
+    if isinstance(order, schemas.OrderOut):
+        return round(float(order.total_price), 2)
+    return round(
+        sum(
+            float(it.product.price) * it.quantity
+            for it in order.items
+            if it.product is not None
+        ),
+        2,
+    )
 
 
 def _serialize_order_summary(
@@ -38,6 +103,7 @@ def _serialize_order_summary(
         id=order.id,
         status=order.status,
         created_at=order.created_at,
+        total_price=_compute_order_total(order),
     )
     encoded: dict[str, Any] = jsonable_encoder(summary)
     return encoded
@@ -63,18 +129,6 @@ def _orders_with_details_query() -> Select[tuple[models.Order]]:
     )
 
 
-def _get_order_with_details(db: Session, order_id: int) -> models.Order | None:
-    return (
-        db.scalars(
-            _orders_with_details_query()
-            .where(models.Order.id == order_id)
-            .execution_options(populate_existing=True)
-        )
-        .unique()
-        .first()
-    )
-
-
 def _serialize_order(order: models.Order) -> schemas.OrderOut:
     if all(it.product is not None for it in order.items):
         return schemas.OrderOut.model_validate(order)
@@ -89,6 +143,7 @@ def _serialize_order(order: models.Order) -> schemas.OrderOut:
                 product_id=it.product_id,
                 quantity=it.quantity,
                 product=None,
+                subtotal=0.0,
             )
         items_out.append(item_out)
 
@@ -98,15 +153,18 @@ def _serialize_order(order: models.Order) -> schemas.OrderOut:
         status=order.status,
         created_at=order.created_at,
         items=items_out,
+        total_price=round(sum(item.subtotal for item in items_out), 2),
     )
 
 
 def _create_order_sync(
-    user_id: int | None,
+    auth_ctx: auth.AsyncAuthContext,
     order: schemas.OrderCreate,
     request: Request,
 ) -> tuple[schemas.OrderOut, dict[str, Any], dict[str, Any]]:
     with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        user_id = current_user.id
         product_ids = sorted({item.product_id for item in order.items})
         product_map: dict[int, models.Product] = {}
         if product_ids:
@@ -200,6 +258,16 @@ def _create_order_sync(
                 order_items.append(db_item)
 
         set_committed_value(db_order, "items", order_items)
+        order_total = sum(
+            item.quantity * float(product_map[item.product_id].price)
+            for item in order.items
+        )
+        sales_rollups.enqueue_order_created(
+            db,
+            db_order,
+            order_total,
+            has_active_items=bool(order.items),
+        )
         order_out = _serialize_order(db_order)
         db.commit()
 
@@ -210,11 +278,13 @@ def _create_order_sync(
 
 def _cancel_order_sync(
     order_id: int,
-    user_id: int | None,
-    is_manager: bool,
+    auth_ctx: auth.AsyncAuthContext,
     request: Request,
 ) -> tuple[schemas.OrderOut, dict[str, Any] | None, dict[str, Any] | None, bool]:
     with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        user_id = current_user.id
+        is_manager = bool(current_user.is_manager)
         order = db.scalars(
             select(models.Order).where(models.Order.id == order_id)
         ).first()
@@ -238,9 +308,10 @@ def _cancel_order_sync(
 
         qty_by_product: dict[int, int] = {}
         for it in items:
-            qty_by_product[it.product_id] = (
-                qty_by_product.get(it.product_id, 0) + it.quantity
-            )
+            if it.product_id is not None:
+                qty_by_product[it.product_id] = (
+                    qty_by_product.get(it.product_id, 0) + it.quantity
+                )
         product_ids = sorted(qty_by_product)
 
         if order.status == "cancelled":
@@ -253,7 +324,13 @@ def _cancel_order_sync(
                 ).all()
                 product_map = {prod.id: prod for prod in products}
             for it in items:
-                set_committed_value(it, "product", product_map.get(it.product_id))
+                set_committed_value(
+                    it,
+                    "product",
+                    product_map.get(it.product_id)
+                    if it.product_id is not None
+                    else None,
+                )
             return _serialize_order(order), None, None, False
 
         product_map = {}
@@ -305,7 +382,13 @@ def _cancel_order_sync(
             set_committed_value(order, "status", latest_status)
             set_committed_value(order, "items", items)
             for it in items:
-                set_committed_value(it, "product", refreshed_map.get(it.product_id))
+                set_committed_value(
+                    it,
+                    "product",
+                    refreshed_map.get(it.product_id)
+                    if it.product_id is not None
+                    else None,
+                )
             return _serialize_order(order), None, None, False
 
         existing_restocks = [
@@ -332,7 +415,30 @@ def _cancel_order_sync(
 
         set_committed_value(order, "status", "cancelled")
         for it in items:
-            set_committed_value(it, "product", product_map.get(it.product_id))
+            set_committed_value(
+                it,
+                "product",
+                product_map.get(it.product_id) if it.product_id is not None else None,
+            )
+
+        active_items = [
+            it
+            for it in items
+            if it.product_id is not None and it.product_id in product_map
+        ]
+        cancelled_total = sum(
+            it.quantity * float(product_map[it.product_id].price)
+            for it in active_items
+            if it.product_id is not None
+        )
+        sales_rollups.enqueue_order_status_transition(
+            db,
+            order,
+            was_active=True,
+            is_active=False,
+            order_total=cancelled_total,
+            has_active_items=bool(active_items),
+        )
 
         order_out = _serialize_order(order)
         db.commit()
@@ -350,21 +456,22 @@ def _cancel_order_sync(
 async def create_order(
     order: schemas.OrderCreate,
     request: Request,
-    current_user: CurrentUser,
+    auth_ctx: AsyncAuth,
 ) -> schemas.OrderOut:
     order_out, order_summary, stock_delta = await run_in_threadpool(
         _create_order_sync,
-        current_user.id,
+        auth_ctx,
         order,
         request,
     )
+    sales_rollups.notify_rollup_worker()
 
     # Notify listeners with lightweight summary and stock delta data
     skip_sid = get_request_socket_id(request)
     enqueue_broadcast(
         "new_order",
         order_summary,
-        room=ORDERS_ROOM,
+        room=get_order_event_rooms(order_out.user_id),
         skip_sid=skip_sid,
     )
     enqueue_broadcast(
@@ -381,16 +488,16 @@ async def create_order(
 async def cancel_order(
     order_id: int,
     request: Request,
-    current_user: CurrentUser,
+    auth_ctx: AsyncAuth,
 ) -> schemas.OrderOut:
     order_out, cancelled_payload, stock_delta, did_cancel = await run_in_threadpool(
         _cancel_order_sync,
         order_id,
-        current_user.id,
-        bool(current_user.is_manager),
+        auth_ctx,
         request,
     )
     if did_cancel:
+        sales_rollups.notify_rollup_worker()
         skip_sid = get_request_socket_id(request)
         enqueue_broadcast(
             "stock_update",
@@ -401,7 +508,7 @@ async def cancel_order(
         enqueue_broadcast(
             "order_cancelled",
             cancelled_payload,
-            room=ORDERS_ROOM,
+            room=get_order_event_rooms(order_out.user_id),
             skip_sid=skip_sid,
         )
 
@@ -428,31 +535,74 @@ def get_order(
     return _serialize_order(order)
 
 
-@router.put("/{order_id}", response_model=schemas.OrderOut)
-def update_order(
+def _update_order_sync(
     order_id: int,
     status: str,
-    db: DbSession,
-    current_user: CurrentUser,
-) -> schemas.OrderOut:
-    order = db.scalars(select(models.Order).where(models.Order.id == order_id)).first()
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found")
-
-    if not (current_user.is_manager or order.user_id == current_user.id):
-        raise HTTPException(
-            status_code=403, detail="Not authorized to update this order"
+    auth_ctx: auth.AsyncAuthContext,
+    request: Request,
+) -> tuple[schemas.OrderOut, dict[str, Any]]:
+    with database.session_scope(request) as db:
+        current_user = auth.resolve_current_user(db, auth_ctx)
+        order = (
+            db.scalars(_orders_with_details_query().where(models.Order.id == order_id))
+            .unique()
+            .first()
         )
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found")
 
-    if status not in ALLOWED_ORDER_STATUSES:
-        raise HTTPException(status_code=400, detail="Invalid order status")
+        if not (current_user.is_manager or order.user_id == current_user.id):
+            raise HTTPException(
+                status_code=403, detail="Not authorized to update this order"
+            )
 
-    order.status = status
-    db.commit()
-    updated_order = _get_order_with_details(db, order_id)
-    if updated_order is None:
-        raise HTTPException(status_code=404, detail="Order not found")
-    return _serialize_order(updated_order)
+        if status not in ALLOWED_ORDER_STATUSES:
+            raise HTTPException(status_code=400, detail="Invalid order status")
+
+        if status == schemas.OrderStatus.CANCELLED.value:
+            raise HTTPException(
+                status_code=400,
+                detail="Use the cancel endpoint to cancel an order",
+            )
+
+        allowed_next = ALLOWED_STATUS_TRANSITIONS.get(order.status, set())
+        if status not in allowed_next:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot transition order from '{order.status}' to '{status}'",
+            )
+
+        order.status = status
+        db.flush()
+        order_out = _serialize_order(order)
+        db.commit()
+
+    order_summary = _serialize_order_summary(order_out)
+    return order_out, order_summary
+
+
+@router.put("/{order_id}", response_model=schemas.OrderOut)
+async def update_order(
+    order_id: int,
+    status: str,
+    request: Request,
+    auth_ctx: AsyncAuth,
+) -> schemas.OrderOut:
+    order_out, order_summary = await run_in_threadpool(
+        _update_order_sync,
+        order_id,
+        status,
+        auth_ctx,
+        request,
+    )
+    skip_sid = get_request_socket_id(request)
+    enqueue_broadcast(
+        "order_updated",
+        order_summary,
+        room=get_order_event_rooms(order_out.user_id),
+        skip_sid=skip_sid,
+    )
+    return order_out
 
 
 @router.get("/", response_model=list[schemas.OrderSummaryOut])
@@ -461,25 +611,41 @@ def list_orders(
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
+    pagination: LegacyPagination,
     status: str | None = None,
     date_filter: date | None = None,
-    limit: Annotated[
-        int,
+    cursor: Annotated[
+        str | None,
         Query(
-            ge=1,
-            le=MAX_PAGE_SIZE,
-            description=f"Maximum number of orders to return (1..{MAX_PAGE_SIZE})",
+            description="Opaque keyset cursor returned in X-Next-Cursor",
         ),
-    ] = DEFAULT_PAGE_SIZE,
-    offset: Annotated[
-        int,
-        Query(
-            ge=0,
-            description="Number of orders to skip (must be >= 0)",
-        ),
-    ] = 0,
-) -> Sequence[Row[tuple[int, str, datetime]]]:
-    stmt = select(models.Order.id, models.Order.status, models.Order.created_at)
+    ] = None,
+) -> Sequence[Row[tuple[int, str, datetime, float]]]:
+    if cursor is not None and pagination.offset > 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot combine 'cursor' with non-zero 'offset'",
+        )
+
+    total_price_subquery = (
+        select(
+            func.coalesce(
+                func.sum(models.OrderItem.quantity * models.Product.price),
+                0.0,
+            )
+        )
+        .select_from(models.OrderItem)
+        .join(models.Product, models.Product.id == models.OrderItem.product_id)
+        .where(models.OrderItem.order_id == models.Order.id)
+        .correlate(models.Order)
+        .scalar_subquery()
+    )
+    stmt = select(
+        models.Order.id,
+        models.Order.status,
+        models.Order.created_at,
+        total_price_subquery.label("total_price"),
+    )
     if not current_user.is_manager:
         if current_user.id is None:
             stmt = stmt.where(false())
@@ -494,11 +660,21 @@ def list_orders(
             models.Order.created_at >= start_dt,
             models.Order.created_at < next_day_dt,
         )
-    rows = db.execute(
-        stmt.order_by(models.Order.created_at.desc(), models.Order.id.desc())
-        .offset(offset)
-        .limit(limit + 1)
-    ).all()
-    has_more = len(rows) > limit
-    response.headers["X-Has-More"] = "true" if has_more else "false"
-    return rows[:limit]
+    if cursor is not None:
+        cursor_created_at, cursor_id = _decode_order_cursor(cursor)
+        stmt = stmt.where(
+            tuple_(models.Order.created_at, models.Order.id)
+            < (cursor_created_at, cursor_id)
+        )
+
+    ordered_stmt = stmt.order_by(models.Order.created_at.desc(), models.Order.id.desc())
+    if cursor is None and pagination.offset > 0:
+        ordered_stmt = ordered_stmt.offset(pagination.offset)
+    rows = db.execute(ordered_stmt.limit(pagination.fetch_limit)).all()
+    page_rows = apply_lookahead_page(rows, pagination.limit, response)
+    if response.headers.get(HAS_MORE_HEADER) == "true" and page_rows:
+        last_row = page_rows[-1]
+        response.headers["X-Next-Cursor"] = _encode_order_cursor(
+            last_row[2], last_row[0]
+        )
+    return page_rows

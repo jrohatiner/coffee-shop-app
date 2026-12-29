@@ -2,10 +2,12 @@ import importlib.util
 import warnings
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from pydantic import TypeAdapter
 from pydantic.warnings import PydanticDeprecatedSince20
+from sqlalchemy import delete, select
 
 from app import auth, models, schemas
 from app.routers.orders import _serialize_order
@@ -75,13 +77,15 @@ def test_routers_do_not_retain_legacy_v1_calls_or_shims():
 
 def test_orm_validation_parity_and_projected_row_summaries(db_session):
     ts = datetime(2026, 11, 18, 12, 0, 0, 123456, tzinfo=UTC)
-    user = db_session.query(models.User).filter_by(username="manager").first()
+    user = db_session.scalar(select(models.User).filter_by(username="manager"))
     assert user is not None
 
     espresso = models.Product(name="V2 Espresso", price=3.25, stock=50)
     latte = models.Product(name="V2 Latte", price=4.75, stock=40)
-    report = models.SalesReport(report_type="daily", total_sales=128.5, created_at=ts)
-    db_session.add_all([espresso, latte, report])
+    report = SimpleNamespace(
+        id=1, report_type="daily", total_sales=128.5, created_at=ts
+    )
+    db_session.add_all([espresso, latte])
     db_session.flush()
 
     order = models.Order(user_id=user.id, status="pending", created_at=ts)
@@ -116,6 +120,7 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
             "id": order.items[0].id,
             "product_id": espresso.id,
             "quantity": 2,
+            "subtotal": 6.5,
             "product": {
                 "id": espresso.id,
                 "name": "V2 Espresso",
@@ -140,13 +145,11 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
         }
 
         # Parity with test_orders.py projected SQLAlchemy Row tuple serialization
-        rows = (
-            db_session.query(
-                models.Order.id, models.Order.status, models.Order.created_at
+        rows = db_session.execute(
+            select(models.Order.id, models.Order.status, models.Order.created_at).where(
+                models.Order.id == order.id
             )
-            .filter(models.Order.id == order.id)
-            .all()
-        )
+        ).all()
         assert len(rows) == 1
 
         summary_single = schemas.OrderSummaryOut.model_validate(rows[0])
@@ -154,6 +157,7 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
             "id": order.id,
             "status": "pending",
             "created_at": ts,
+            "total_price": 0.0,
         }
 
         adapter = TypeAdapter(list[schemas.OrderSummaryOut])
@@ -161,12 +165,10 @@ def test_orm_validation_parity_and_projected_row_summaries(db_session):
         validated_from_attrs = adapter.validate_python(rows, from_attributes=True)
         assert validated_default == validated_from_attrs
         assert adapter.dump_python(validated_default) == [
-            {"id": order.id, "status": "pending", "created_at": ts}
+            {"id": order.id, "status": "pending", "created_at": ts, "total_price": 0.0}
         ]
 
     assert _filter_pydantic_legacy_warnings(recorded) == []
-    db_session.query(models.SalesReport).delete()
-    db_session.commit()
 
 
 def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
@@ -215,35 +217,39 @@ def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
                 "status",
                 "created_at",
                 "items",
+                "total_price",
             }
+            assert created_order["total_price"] == 23.0
 
             list_resp = client.get("/orders/", headers=headers)
             assert list_resp.status_code == 200
             summaries = list_resp.json()
             assert any(
-                s["id"] == order_id and set(s.keys()) == {"id", "status", "created_at"}
+                s["id"] == order_id
+                and set(s.keys()) == {"id", "status", "created_at", "total_price"}
+                and s["total_price"] == 23.0
                 for s in summaries
             )
 
             # Delete one Product row directly so OrderItem.product resolves to None
-            # (parity with test_order_mutations.py lines 439-468)
-            db_session.query(models.Product).filter(
-                models.Product.id == p2["id"]
-            ).delete()
+            # via ON DELETE SET NULL (parity with test_order_mutations.py)
+            db_session.execute(
+                delete(models.Product).where(models.Product.id == p2["id"])
+            )
             db_session.commit()
             db_session.expire_all()
 
-            orm_order = (
-                db_session.query(models.Order)
-                .filter(models.Order.id == order_id)
-                .first()
+            orm_order = db_session.scalar(
+                select(models.Order).where(models.Order.id == order_id)
             )
             assert orm_order is not None
             serialized_fallback = _serialize_order(orm_order)
-            by_product_id = {it.product_id: it for it in serialized_fallback.items}
+            by_product_id: dict[int | None, schemas.OrderItemOut] = {
+                it.product_id: it for it in serialized_fallback.items
+            }
             assert by_product_id[p1["id"]].product is not None
             assert by_product_id[p1["id"]].product.name == "Cortado V2"
-            assert by_product_id[p2["id"]].product is None
+            assert by_product_id[None].product is None
 
             sio_emit.reset_mock()
             cancel_resp = client.post(
@@ -260,7 +266,7 @@ def test_inventory_and_order_null_product_fallback_emit_zero_warnings(
                 "price": 4.0,
                 "stock": 20,
             }
-            assert cancelled_items[p2["id"]]["product"] is None
+            assert cancelled_items[None]["product"] is None
             assert sio_emit.await_count == 2
 
     assert _filter_pydantic_legacy_warnings(recorded) == []

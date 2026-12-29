@@ -1,21 +1,66 @@
 'use client'
-import { useRouter } from 'next/router'
-import { useAuth } from '../hooks/useAuth'
-import { memo, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useManagerGuard } from '../hooks/useManagerGuard'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import api from '../lib/api'
 import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
+import ConfirmDialog from '../components/ui/ConfirmDialog'
 import FormErrorBanner from '../components/ui/FormErrorBanner'
+import PaginationControls from '../components/ui/PaginationControls'
 import { toast } from '../components/ui/use-toast'
-import { useFocusHandoff } from '../hooks/useFocusHandoff'
-import { getApiErrorDetail, type UserOut } from '../types/api'
+import { FocusHandoffHandle, useFocusHandoff } from '../hooks/useFocusHandoff'
+import { isCanceledRequest, useLatestRequest } from '../hooks/useLatestRequest'
+import { useCursorPagination } from '../hooks/useCursorPagination'
+import { useSubmitGuard } from '../hooks/useSubmitGuard'
+import {
+  getApiErrorDetail,
+  getApiErrorStatus,
+  type UserOut,
+} from '../types/api'
 
 export type UserItem = UserOut
 
+const DEFAULT_PAGE_SIZE = 20
+
+export function toUserItem(raw: unknown): UserItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null
+  }
+  const record = raw as Record<string, unknown>
+  if (typeof record.id !== 'number' || !Number.isFinite(record.id)) {
+    return null
+  }
+  if (typeof record.username !== 'string' || !record.username.trim()) {
+    return null
+  }
+  if (
+    record.is_manager !== undefined &&
+    record.is_manager !== null &&
+    typeof record.is_manager !== 'boolean'
+  ) {
+    return null
+  }
+  return {
+    id: record.id,
+    username: record.username,
+    is_manager: Boolean(record.is_manager),
+  }
+}
+
 export const CreateUserForm = memo(function CreateUserForm({
   onCreated,
+  onUnauthorized,
 }: {
-  onCreated: () => void
+  onCreated: (created?: unknown) => void
+  onUnauthorized?: (err?: unknown) => void
 }) {
   const managerCheckboxId = useId()
   const [form, setForm] = useState({
@@ -28,47 +73,54 @@ export const CreateUserForm = memo(function CreateUserForm({
     password?: string
   }>({})
   const [createError, setCreateError] = useState<string | null>(null)
+  const { isSubmitting, run } = useSubmitGuard()
 
-  const create = async () => {
-    setCreateError(null)
-    const missingUsername = !form.username.trim()
-    const missingPassword = !form.password.trim()
-    if (missingUsername || missingPassword) {
-      setErrors({
-        username: missingUsername ? 'Username is required.' : undefined,
-        password: missingPassword ? 'Password is required.' : undefined,
-      })
-      toast({
-        title: 'Error',
-        description: 'Username and password are required',
-        variant: 'destructive',
-      })
-      return
-    }
-
-    setErrors({})
-    try {
-      await api.post('/api/users', form)
+  const create = () => {
+    return run(async () => {
       setCreateError(null)
-      toast({ title: 'User created', description: form.username })
-      setForm({ username: '', password: '', is_manager: false })
-      onCreated()
-    } catch (e: unknown) {
-      const detail = getApiErrorDetail(e, '')
-      setCreateError(
-        detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
-      )
-      toast({
-        title: 'Error',
-        description: 'Failed to create',
-        variant: 'destructive',
-      })
-    }
+      const missingUsername = !form.username.trim()
+      const missingPassword = !form.password.trim()
+      if (missingUsername || missingPassword) {
+        setErrors({
+          username: missingUsername ? 'Username is required.' : undefined,
+          password: missingPassword ? 'Password is required.' : undefined,
+        })
+        toast({
+          title: 'Error',
+          description: 'Username and password are required',
+          variant: 'destructive',
+        })
+        return
+      }
+
+      setErrors({})
+      try {
+        const res = await api.post('/users/', form)
+        setCreateError(null)
+        toast({ title: 'User created', description: form.username })
+        setForm({ username: '', password: '', is_manager: false })
+        onCreated(res?.data)
+      } catch (e: unknown) {
+        if (getApiErrorStatus(e) === 401) {
+          onUnauthorized?.(e)
+          return
+        }
+        const detail = getApiErrorDetail(e, '')
+        setCreateError(
+          detail ? `Failed to create user: ${detail}` : 'Failed to create user.'
+        )
+        toast({
+          title: 'Error',
+          description: detail || 'Failed to create',
+          variant: 'destructive',
+        })
+      }
+    })
   }
 
   return (
-    <div className="border rounded p-4 space-y-3 max-w-lg">
-      <h2 className="font-semibold">Create</h2>
+    <div className="border rounded p-3 sm:p-4 flex flex-col gap-3 max-w-lg">
+      <h2 className="font-semibold text-lg">Create New User</h2>
       <Input
         label="Username"
         name="username"
@@ -108,7 +160,7 @@ export const CreateUserForm = memo(function CreateUserForm({
       />
       <label
         htmlFor={managerCheckboxId}
-        className="flex items-center gap-2 text-sm font-medium text-gray-800"
+        className="flex items-center gap-2 text-sm font-medium text-ink-secondary"
       >
         <input
           id={managerCheckboxId}
@@ -124,7 +176,15 @@ export const CreateUserForm = memo(function CreateUserForm({
         <span>Manager</span>
       </label>
       <FormErrorBanner id="users-create-error" message={createError} />
-      <Button onClick={create}>Create User</Button>
+      <Button
+        variant="primary"
+        className="self-start"
+        isLoading={isSubmitting}
+        loadingText="Creating User..."
+        onClick={create}
+      >
+        Create User
+      </Button>
     </div>
   )
 })
@@ -133,10 +193,14 @@ export const UserRow = memo(function UserRow({
   user,
   onDelete,
   onRegisterDeleteButton,
+  deleteDisabled = false,
+  deleteDisabledReason,
 }: {
   user: UserItem
   onDelete: (id: number) => void
   onRegisterDeleteButton?: (id: number, el: HTMLButtonElement | null) => void
+  deleteDisabled?: boolean
+  deleteDisabledReason?: string
 }) {
   const setDeleteButtonRef = useCallback(
     (el: HTMLButtonElement | null) => {
@@ -146,14 +210,21 @@ export const UserRow = memo(function UserRow({
   )
 
   return (
-    <li className="flex justify-between items-center">
-      <span>
+    <li className="flex flex-wrap justify-between items-center gap-2">
+      <span className="min-w-0 break-words">
         {user.username} {user.is_manager ? '(Manager)' : ''}
       </span>
       <Button
         ref={setDeleteButtonRef}
+        variant="destructive"
         contextLabel={`user ${user.username}`}
-        onClick={() => onDelete(user.id)}
+        disabled={deleteDisabled}
+        title={deleteDisabledReason}
+        onClick={() => {
+          if (!deleteDisabled) {
+            onDelete(user.id)
+          }
+        }}
       >
         Delete
       </Button>
@@ -162,21 +233,38 @@ export const UserRow = memo(function UserRow({
 })
 
 export default function Users() {
-  const user = useAuth()
-  const router = useRouter()
-  const routerRef = useRef(router)
-  routerRef.current = router
-  const hasRedirectedRef = useRef(false)
-  const isNonManager = user?.is_manager === false
-  const userKey = user && !isNonManager ? (user.sub ?? true) : null
+  const user = useManagerGuard()
+  const userKey = user ? (user.sub ?? true) : null
   const [users, setUsers] = useState<UserItem[]>([])
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<UserItem | null>(
+    null
+  )
+  const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const requestSeqRef = useRef(0)
+  const {
+    page,
+    currentCursor,
+    hasMore,
+    stateRef: paginationStateRef,
+    applyHeaders: applyUsersPaginationHeaders,
+    clearPageMeta: clearUsersPaginationMeta,
+    setHasMore,
+    rewindPage: rewindUsersPage,
+    advancePage: advanceUsersPage,
+  } = useCursorPagination()
+  const [pageSize] = useState<number>(DEFAULT_PAGE_SIZE)
+  const usersRequest = useLatestRequest()
   const usersRef = useRef<UserItem[]>(users)
   usersRef.current = users
+  const isAdvancingPageRef = useRef(false)
   const existingUsersHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const prevPageButtonRef = useRef<HTMLButtonElement>(null)
+  const nextPageButtonRef = useRef<HTMLButtonElement>(null)
+  const paginationHandoffRef = useRef<FocusHandoffHandle | null>(null)
   const deleteButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  const confirmDeleteButtonRef = useRef<HTMLButtonElement>(null)
+  const isDeletingRef = useRef(false)
   const { prepareFocusHandoff } = useFocusHandoff()
 
   const registerDeleteButton = useCallback(
@@ -190,57 +278,161 @@ export default function Users() {
     []
   )
 
-  const load = useCallback(() => {
-    const seq = ++requestSeqRef.current
-    setIsLoading(true)
-    setLoadError(null)
-    return api
-      .get('/api/users')
-      .then((r) => {
-        if (seq !== requestSeqRef.current) return
-        if (!Array.isArray(r?.data)) {
+  const load = useCallback(
+    (preserveError = false) => {
+      const { signal, isCurrent, settle } = usersRequest.begin()
+      setIsLoading(true)
+      if (!preserveError) {
+        setLoadError(null)
+      }
+      const params: Record<string, string | number> = {
+        limit: pageSize,
+      }
+      if (currentCursor) params.cursor = currentCursor
+      return api
+        .get('/users/', { params, signal })
+        .then((r) => {
+          settle()
+          if (!isCurrent()) return
+          if (!Array.isArray(r?.data)) {
+            usersRef.current = []
+            setUsers([])
+            clearUsersPaginationMeta()
+            setLoadError('Invalid users response from server')
+            setIsLoading(false)
+            if (paginationHandoffRef.current) {
+              paginationHandoffRef.current.commit()
+              paginationHandoffRef.current = null
+            }
+            return
+          }
+          const data: UserItem[] = r.data
+          usersRef.current = data
+          setUsers(data)
+          setLoadError(null)
+          applyUsersPaginationHeaders(r.headers, data.length, pageSize)
+          setIsLoading(false)
+          if (paginationHandoffRef.current) {
+            paginationHandoffRef.current.commit()
+            paginationHandoffRef.current = null
+          }
+        })
+        .catch((err: unknown) => {
+          settle()
+          if (isCanceledRequest(err) || !isCurrent()) return
+          if (getApiErrorStatus(err) === 401) {
+            setIsLoading(false)
+            return
+          }
+          const status = getApiErrorStatus(err)
+          const fallback =
+            status === 403
+              ? 'Manager permissions are required to view and manage users.'
+              : 'Failed to load users.'
+          const detail = getApiErrorDetail(err, fallback).trim() || fallback
           usersRef.current = []
           setUsers([])
-          setLoadError('Invalid users response from server')
+          clearUsersPaginationMeta()
+          setLoadError(detail)
           setIsLoading(false)
-          return
-        }
-        usersRef.current = r.data
-        setUsers(r.data)
-        setLoadError(null)
-        setIsLoading(false)
-      })
-      .catch((err: unknown) => {
-        if (seq !== requestSeqRef.current) return
-        const fallback =
-          'Manager permissions are required to view and manage users.'
-        const detail = getApiErrorDetail(err, fallback)
-        usersRef.current = []
-        setUsers([])
-        setLoadError(detail.trim() || fallback)
-        setIsLoading(false)
-        toast({
-          title: 'Error',
-          description: 'Manager only',
-          variant: 'destructive',
+          if (paginationHandoffRef.current) {
+            paginationHandoffRef.current.commit()
+            paginationHandoffRef.current = null
+          }
+          toast({
+            title: 'Error',
+            description: detail,
+            variant: 'destructive',
+          })
         })
-      })
-  }, [])
+    },
+    [
+      applyUsersPaginationHeaders,
+      clearUsersPaginationMeta,
+      currentCursor,
+      pageSize,
+      usersRequest,
+    ]
+  )
 
-  useEffect(() => {
-    if (!isNonManager) {
-      hasRedirectedRef.current = false
-      return
-    }
-    if (!hasRedirectedRef.current) {
-      hasRedirectedRef.current = true
-      routerRef.current?.push('/orders')
-    }
-  }, [isNonManager])
+  const handleRetryLoad = useCallback(() => {
+    load(true)
+  }, [load])
+
+  const loadRef = useRef(load)
+  loadRef.current = load
 
   useEffect(() => {
     if (userKey) load()
   }, [userKey, load])
+
+  const requestDeleteUser = useCallback((id: number) => {
+    const target = usersRef.current.find((u) => u.id === id)
+    if (target) {
+      setPendingDeleteUser(target)
+    }
+  }, [])
+
+  const handleDismissDeleteModal = useCallback(() => {
+    if (!isDeletingRef.current) {
+      setPendingDeleteUser(null)
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      paginationHandoffRef.current?.cancel()
+      paginationHandoffRef.current = null
+    }
+  }, [])
+
+  const handleCreated = useCallback(
+    (created?: unknown) => {
+      const parsed = toUserItem(created)
+      if (!parsed) {
+        loadRef.current()
+        return
+      }
+      setLoadError(null)
+      const { hasMore: currentHasMore } = paginationStateRef.current
+      const currentUsers = usersRef.current
+      const existingIndex = currentUsers.findIndex((u) => u.id === parsed.id)
+      if (existingIndex !== -1) {
+        setUsers((prev) => {
+          const idx = prev.findIndex((u) => u.id === parsed.id)
+          if (idx === -1) return prev
+          const existing = prev[idx]
+          if (
+            existing.username === parsed.username &&
+            Boolean(existing.is_manager) === Boolean(parsed.is_manager)
+          ) {
+            return prev
+          }
+          const next = [...prev]
+          next[idx] = parsed
+          usersRef.current = next
+          return next
+        })
+        return
+      }
+      if (!currentHasMore && currentUsers.length < pageSize) {
+        setUsers((prev) => {
+          if (prev.some((u) => u.id === parsed.id)) return prev
+          if (paginationStateRef.current.hasMore || prev.length >= pageSize) {
+            return prev
+          }
+          const next = [...prev, parsed]
+          usersRef.current = next
+          return next
+        })
+        return
+      }
+      if (!currentHasMore) {
+        setHasMore(true)
+      }
+    },
+    [pageSize, paginationStateRef, setHasMore]
+  )
 
   const del = useCallback(
     async (id: number) => {
@@ -252,7 +444,7 @@ export default function Users() {
         deletedIdx > 0 ? snapshot[deletedIdx - 1]?.id : undefined
 
       const handoff = prepareFocusHandoff(
-        deleteButtonRefs.current.get(id),
+        confirmDeleteButtonRef.current ?? deleteButtonRefs.current.get(id),
         () => {
           const currentUsers = usersRef.current
           const candidates: (HTMLElement | string | null | undefined)[] = []
@@ -269,6 +461,12 @@ export default function Users() {
           if (prevNeighborId !== undefined) {
             candidates.push(deleteButtonRefs.current.get(prevNeighborId))
           }
+          if (currentUsers.length > 0) {
+            const lastUser = currentUsers[currentUsers.length - 1]
+            if (lastUser) {
+              candidates.push(deleteButtonRefs.current.get(lastUser.id))
+            }
+          }
           candidates.push(
             existingUsersHeadingRef.current,
             '#existing-users-heading'
@@ -280,69 +478,204 @@ export default function Users() {
       try {
         await api.delete(`/api/users/${id}`)
         toast({ title: 'User deleted' })
-        await load()
+        setPendingDeleteUser(null)
+        const remaining = usersRef.current.filter((u) => u.id !== id)
+        if (remaining.length === 0 && paginationStateRef.current.page > 1) {
+          paginationHandoffRef.current?.cancel()
+          paginationHandoffRef.current = handoff
+          usersRef.current = []
+          setUsers([])
+          rewindUsersPage({ clearNextCursor: true })
+          return
+        }
+        if (remaining.length === 0 && paginationStateRef.current.hasMore) {
+          await loadRef.current()
+          handoff.commit()
+          return
+        }
+        setUsers((prev) => {
+          if (!prev.some((u) => u.id === id)) {
+            return prev
+          }
+          const next = prev.filter((u) => u.id !== id)
+          usersRef.current = next
+          return next
+        })
         handoff.commit()
-      } catch {
+      } catch (err: unknown) {
         handoff.cancel()
+        setPendingDeleteUser(null)
+        if (getApiErrorStatus(err) === 401) {
+          return
+        }
         toast({
           title: 'Error',
-          description: 'Failed to delete',
+          description: getApiErrorDetail(err, 'Failed to delete user'),
           variant: 'destructive',
         })
       }
     },
-    [load, prepareFocusHandoff]
+    [paginationStateRef, prepareFocusHandoff, rewindUsersPage]
   )
 
-  if (!user || isNonManager) return null
+  const handleConfirmDeleteUser = useCallback(async () => {
+    if (!pendingDeleteUser || isDeletingRef.current) return
+    isDeletingRef.current = true
+    setIsDeleting(true)
+    try {
+      await del(pendingDeleteUser.id)
+    } finally {
+      isDeletingRef.current = false
+      setIsDeleting(false)
+    }
+  }, [del, pendingDeleteUser])
+
+  const managerCount = useMemo(
+    () => users.filter((u) => Boolean(u.is_manager)).length,
+    [users]
+  )
+
+  const handlePrevPage = useCallback(() => {
+    if (paginationStateRef.current.page <= 1) return
+    paginationHandoffRef.current?.cancel()
+    paginationHandoffRef.current = prepareFocusHandoff(
+      prevPageButtonRef,
+      () => [
+        nextPageButtonRef,
+        existingUsersHeadingRef,
+        '#existing-users-heading',
+      ]
+    )
+    rewindUsersPage()
+  }, [paginationStateRef, prepareFocusHandoff, rewindUsersPage])
+
+  const handleNextPage = useCallback(async () => {
+    if (!paginationStateRef.current.hasMore || isAdvancingPageRef.current)
+      return
+    let cursorToUse = paginationStateRef.current.nextCursor
+    if (!cursorToUse) {
+      isAdvancingPageRef.current = true
+      try {
+        await loadRef.current()
+        cursorToUse = paginationStateRef.current.nextCursor
+      } finally {
+        isAdvancingPageRef.current = false
+      }
+      if (!paginationStateRef.current.hasMore || !cursorToUse) return
+    }
+    const resolvedCursor = cursorToUse
+    paginationHandoffRef.current?.cancel()
+    paginationHandoffRef.current = prepareFocusHandoff(
+      nextPageButtonRef,
+      () => [
+        prevPageButtonRef,
+        existingUsersHeadingRef,
+        '#existing-users-heading',
+      ]
+    )
+    advanceUsersPage(resolvedCursor)
+  }, [advanceUsersPage, paginationStateRef, prepareFocusHandoff])
+
+  if (!user) return null
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-bold">User Management</h1>
-      {user.is_manager !== false && <CreateUserForm onCreated={load} />}
-      <div className="border rounded p-4 space-y-2">
+      {user.is_manager !== false && (
+        <CreateUserForm onCreated={handleCreated} />
+      )}
+      <div className="border rounded p-3 sm:p-4 flex flex-col gap-2">
         <h2
           id="existing-users-heading"
           ref={existingUsersHeadingRef}
           tabIndex={-1}
-          className="font-semibold"
+          className="font-semibold text-lg"
         >
-          Existing
+          Existing Users
         </h2>
-        {isLoading && (
+        {isLoading && !loadError && (
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             Loading users...
           </div>
         )}
-        {!isLoading && loadError && (
-          <FormErrorBanner id="users-access-error" message={loadError} />
+        {loadError && (
+          <FormErrorBanner
+            id="users-access-error"
+            message={loadError}
+            onRetry={handleRetryLoad}
+            isRetrying={isLoading}
+          />
         )}
         {!isLoading && !loadError && users.length === 0 && (
           <div
             role="status"
             aria-live="polite"
-            className="text-sm text-gray-700"
+            className="text-sm text-ink-muted"
           >
             No users found.
           </div>
         )}
         {!loadError && (
-          <ul aria-labelledby="existing-users-heading" className="space-y-2">
-            {users.map((u) => (
-              <UserRow
-                key={u.id}
-                user={u}
-                onDelete={del}
-                onRegisterDeleteButton={registerDeleteButton}
-              />
-            ))}
+          <ul
+            aria-labelledby="existing-users-heading"
+            className="flex flex-col gap-2"
+          >
+            {users.map((u) => {
+              const isSelf =
+                (typeof user.user_id === 'number' && u.id === user.user_id) ||
+                u.username === user.sub
+              const isLastManager = Boolean(u.is_manager) && managerCount <= 1
+              const deleteDisabled = isSelf || isLastManager
+              const deleteDisabledReason = isSelf
+                ? 'You cannot delete your own account.'
+                : isLastManager
+                  ? 'At least one manager account must remain.'
+                  : undefined
+              return (
+                <UserRow
+                  key={u.id}
+                  user={u}
+                  onDelete={requestDeleteUser}
+                  onRegisterDeleteButton={registerDeleteButton}
+                  deleteDisabled={deleteDisabled}
+                  deleteDisabledReason={deleteDisabledReason}
+                />
+              )
+            })}
           </ul>
         )}
+        <PaginationControls
+          page={page}
+          itemCount={users.length}
+          singularLabel="user"
+          pluralLabel="users"
+          hasMore={hasMore}
+          onPrevPage={handlePrevPage}
+          onNextPage={handleNextPage}
+          prevButtonRef={prevPageButtonRef}
+          nextButtonRef={nextPageButtonRef}
+          announceStatus
+        />
       </div>
+
+      {pendingDeleteUser && (
+        <ConfirmDialog
+          open={Boolean(pendingDeleteUser)}
+          title={`Delete user ${pendingDeleteUser.username}?`}
+          description={`Removing "${pendingDeleteUser.username}" permanently deletes this account and revokes access to the system.`}
+          confirmLabel="Delete User"
+          cancelLabel="Keep User"
+          confirmVariant="destructive"
+          isPending={isDeleting}
+          confirmButtonRef={confirmDeleteButtonRef}
+          onConfirm={handleConfirmDeleteUser}
+          onCancel={handleDismissDeleteModal}
+        />
+      )}
     </div>
   )
 }

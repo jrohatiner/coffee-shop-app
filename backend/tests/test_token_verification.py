@@ -115,6 +115,8 @@ def test_login_encodes_role_claims_and_backend_enforces_db_role_not_jwt_claim(cl
         == 403
     )
     assert client.get("/users/", headers=escalated_headers).status_code == 403
+
+
 def test_password_hash_generates_2b_12_format_and_verifies():
     """Password helper produces unique $2b$12$ hashes and verifies matching secrets."""
     # Pre-existing passlib-compatible $2b$12$ hash for "manager123"

@@ -5,6 +5,9 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
+  eslint: {
+    dirs: ['.'],
+  },
 }
 
 module.exports = nextConfig
