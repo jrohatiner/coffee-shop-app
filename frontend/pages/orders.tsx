@@ -1663,7 +1663,7 @@ export default function Orders() {
       }
 
       try {
-        const res = await api.post(`/orders/${id}/cancel`)
+        const res = await api.post(`/api/orders/${id}/cancel`)
         const cancelPayload =
           res?.data &&
           typeof res.data === 'object' &&

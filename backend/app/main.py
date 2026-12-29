@@ -67,10 +67,28 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Build CORS origins list
+cors_origins = [
+    "http://localhost:3000",
+    "http://localhost:8000",
+    "https://localhost:3000",
+    "https://localhost:8000",
+]
+
+# Add Codespaces URLs if running in Codespaces
+codespace_name = os.getenv("CODESPACE_NAME")
+if codespace_name:
+    codespace_domain = f"{codespace_name}.app.github.dev"
+    cors_origins.extend([
+        f"https://{codespace_name}-3000.app.github.dev",
+        f"https://{codespace_name}-8000.app.github.dev",
+    ])
+    # In development with Codespaces, also allow all origins as fallback for forwarded URLs
+    cors_origins.append("*")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

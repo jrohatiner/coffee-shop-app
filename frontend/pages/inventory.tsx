@@ -848,7 +848,7 @@ export default function Inventory() {
         : null
 
       try {
-        const res = await api.put(`/inventory/${p.id}`, p)
+        const res = await api.put(`/api/inventory/${p.id}`, p)
         const updated = toProductItem(res?.data)
         draftsRef.current.delete(p.id)
         if (updated) {

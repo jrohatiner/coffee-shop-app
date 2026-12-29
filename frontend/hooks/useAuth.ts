@@ -166,7 +166,7 @@ export const resolveLegacyTokenClaims = (
   const existing = legacyRoleRequests.get(rawToken)
   if (existing) return existing
 
-  const request = Promise.resolve(api.get<UserOut>('/auth/me'))
+  const request = Promise.resolve(api.get<UserOut>('/api/auth/me'))
     .then((res) => {
       const latest = decodeValidCachedToken(rawToken)
       if (!latest) return null

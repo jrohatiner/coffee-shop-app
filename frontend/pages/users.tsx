@@ -476,7 +476,7 @@ export default function Users() {
       )
 
       try {
-        await api.delete(`/users/${id}`)
+        await api.delete(`/api/users/${id}`)
         toast({ title: 'User deleted' })
         setPendingDeleteUser(null)
         const remaining = usersRef.current.filter((u) => u.id !== id)
