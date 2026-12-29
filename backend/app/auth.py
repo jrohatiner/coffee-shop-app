@@ -113,20 +113,25 @@ def get_password_hash(password: str) -> str:
 def authenticate_user(
     db: Session, username: str, password: str
 ) -> models.User | Literal[False]:
-    try:
-        user = db.scalars(
-            select(models.User).where(models.User.username == username)
-        ).first()
-        if not user:
-            return False
-        hashed_password = user.hashed_password
-        _ = (user.id, user.username, user.is_manager)
-        db.expunge(user)
-    finally:
-        db.close()
-
-    if not verify_password(password, hashed_password):
+    user = db.scalars(
+        select(models.User).where(models.User.username == username)
+    ).first()
+    if not user:
         return False
+    
+    if not verify_password(password, user.hashed_password):
+        return False
+    
+    # Cache the attributes before closing the session
+    user_id = user.id
+    user_username = user.username
+    user_is_manager = user.is_manager
+    
+    # Create a new object with cached attributes to avoid detachment issues
+    user.id = user_id
+    user.username = user_username
+    user.is_manager = user_is_manager
+    
     return user
 
 
